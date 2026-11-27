@@ -20,7 +20,9 @@ fi
 
 workspace=$HOME
 for dir in \
+  "$HOME/Work/daytechnology-secmon" \
   "$HOME/work/daytechnology-secmon" \
+  "$HOME/Projects/secmon" \
   "$HOME/projects/secmon"
 do
   if [[ -d $dir ]]; then

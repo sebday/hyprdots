@@ -126,6 +126,7 @@ build_theme() {
     mkdir -p "$NEXT_PATH"
     cp -a "$source_path/." "$NEXT_PATH/"
     echo "$theme_name" > "$NEXT_PATH/.theme-name"
+    theme_stage_loops "$NEXT_PATH"
 
     theme_timing_step "build_theme templates"
     process_theme_templates "$NEXT_PATH"
@@ -209,9 +210,6 @@ activate_theme() {
     theme_timing_step "activate cursor"
     "$SCRIPT_DIR/evo-theme-cursor" apply
 
-    theme_timing_step "activate grok"
-    "$SCRIPT_DIR/evo-grok-bot" retheme || true
-
     theme_timing_step "activate webthemes"
     webthemes_sync
 
@@ -219,7 +217,7 @@ activate_theme() {
 }
 
 webthemes_sync() {
-    local setup="${WEBTHEMES_SETUP:-$HOME/projects/webthemes/setup}"
+    local setup="${WEBTHEMES_SETUP:-$HOME/Projects/webthemes/setup}"
     [[ -x $setup ]] || return 0
     "$setup" sync || true
 }
