@@ -455,23 +455,6 @@ theme_build_stamp() {
     printf '%s|%s|%s|%s' "$toml_hash" "$gtk_hash" "$tmpl_hash" "$loops_hash"
 }
 
-# Themes keep each loop beside its still. owed looks for <still dir>/loops/<stem>.mp4,
-# so the built tree files every mp4 that matches a still into loops/.
-theme_stage_loops() {
-    local wallpapers="$1/wallpapers"
-    local video stem still
-    [[ -d "$wallpapers" ]] || return 0
-    while IFS= read -r -d '' video; do
-        stem="$(basename "${video%.*}")"
-        for still in "$wallpapers/$stem".{png,jpg,jpeg,webp,PNG,JPG,JPEG,WEBP}; do
-            [[ -f "$still" ]] || continue
-            mkdir -p "$wallpapers/loops"
-            mv -f "$video" "$wallpapers/loops/$stem.mp4"
-            break
-        done
-    done < <(find "$wallpapers" -maxdepth 1 -type f -iname '*.mp4' -print0)
-}
-
 theme_build_cache_dir() {
     printf '%s/.build-cache/%s' "$THEME_DIR" "$1"
 }

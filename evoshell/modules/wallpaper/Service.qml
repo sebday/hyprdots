@@ -28,6 +28,7 @@ Item {
             stateHome = home + "/.local/state"
         return stateHome + "/omarchy/current/background"
     }
+    readonly property string oweLiveDir: Util.statePath(home, "owe-live")
 
     function syncBackdropFromToml() {
         var text = String(currentColorsFile.text() || "")
@@ -135,14 +136,31 @@ Item {
         queuedWrite = ""
         // Publish the still through a temp symlink and rename, so owed's
         // inotify sees one atomic replacement of the background link.
+        // owed only plays <realpath dir>/loops/<stem>.mp4, while themes keep
+        // the loop beside the still. So a still with a sibling mp4 is
+        // hardlinked into a staging dir that has that loops/ layout.
         writeStateProc.command = ["bash", "-c", [
             "state=" + Util.shellQuote(statePath),
             "path=" + Util.shellQuote(path),
             "link=" + Util.shellQuote(oweBackgroundLink),
+            "live=" + Util.shellQuote(oweLiveDir),
             "mkdir -p \"$(dirname \"$state\")\" \"$(dirname \"$link\")\"",
             "printf '%s' \"$path\" > \"$state\"",
+            "target=\"$path\"",
+            "name=\"$(basename \"$path\")\"",
+            "stem=\"${name%.*}\"",
+            "video=\"$(dirname \"$path\")/$stem.mp4\"",
+            "if [[ -f \"$video\" ]]; then",
+            "  dir=\"$live/$stem\"",
+            "  rm -rf \"$dir.tmp\" && mkdir -p \"$dir.tmp/loops\"",
+            "  ln -f \"$path\" \"$dir.tmp/$name\" 2>/dev/null || cp --reflink=auto \"$path\" \"$dir.tmp/$name\"",
+            "  ln -s \"$video\" \"$dir.tmp/loops/$stem.mp4\"",
+            "  rm -rf \"$dir\" && mv -T \"$dir.tmp\" \"$dir\" && target=\"$dir/$name\"",
+            "fi",
             "tmp=\"$(dirname \"$link\")/.background.owe.$$\"",
-            "ln -s \"$path\" \"$tmp\" && mv -Tf \"$tmp\" \"$link\""
+            "ln -s \"$target\" \"$tmp\" && mv -Tf \"$tmp\" \"$link\"",
+            "[[ -d \"$live\" ]] && find \"$live\" -mindepth 1 -maxdepth 1 ! -name \"$stem\" -exec rm -rf {} + 2>/dev/null",
+            "exit 0"
         ].join("\n")]
         writeStateProc.running = true
     }

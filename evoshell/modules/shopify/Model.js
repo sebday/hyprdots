@@ -23,7 +23,7 @@ var CHARTS = {
 
 var HIGHER_IS_WORSE = { cos: true, spend: true, refunds: true }
 
-var STORE_COLOR_NAMES = { DIY: "cyan", TGS: "blue" }
+var STORE_COLOR_NAMES = { DIY: "cyan", TGS: "blue", IN: "bright_green" }
 var STORE_COLOR_FALLBACK = ["cyan", "bright_green", "blue", "yellow", "magenta"]
 var COLOR_KEYS = [
   "cyan", "bright_green", "blue", "yellow", "magenta",
