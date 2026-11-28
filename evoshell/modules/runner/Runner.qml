@@ -41,6 +41,7 @@ Item {
 
     property bool gapsOn: false
     property bool animationsOn: false
+    property bool wallpaperAnimationsOn: true
     property bool roundingOn: false
     property bool fieldsetRoundingOn: true
 
@@ -56,6 +57,7 @@ Item {
     readonly property var settingsState: ({
         gapsOn: gapsOn,
         animationsOn: animationsOn,
+        wallpaperAnimationsOn: wallpaperAnimationsOn,
         roundingOn: roundingOn,
         fieldsetRoundingOn: fieldsetRoundingOn
     })
@@ -496,6 +498,7 @@ Item {
             var data = JSON.parse(String(raw || "{}"))
             gapsOn = data.gapsOn === true
             animationsOn = data.animationsOn === true
+            wallpaperAnimationsOn = data.wallpaperAnimationsOn !== false
             roundingOn = data.roundingOn === true
         } catch (e) {
         }

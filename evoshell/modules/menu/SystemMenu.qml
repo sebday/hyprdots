@@ -146,7 +146,6 @@ Item {
                 embeddedSettings.onActivated()
             })
         }
-        Qt.callLater(root.syncBackdrop)
     }
 
     function focusZone(zone) {
@@ -158,7 +157,6 @@ Item {
         actions.reset()
         if (next === "looks")
             Qt.callLater(function() { embeddedSettings.rebuildSettingsNav() })
-        Qt.callLater(root.syncBackdrop)
         Qt.callLater(function() { keyCatcher.forceActiveFocus() })
     }
 
@@ -258,7 +256,6 @@ Item {
         syncMenuSpecial(false)
         actions.reset()
         query = ""
-        backdrop.clear()
     }
 
     function dismiss() {
@@ -492,21 +489,6 @@ Item {
         menuSpecialProc.running = true
     }
 
-    function syncBackdrop() {
-        if (!opened || (view !== "themes" && view !== "wallpapers")) {
-            backdrop.clear()
-            return
-        }
-        var entry = selectedEntry
-        // Tiles use the cached thumb. The backdrop is the one full image.
-        var path = entry ? String(entry.image || entry.preview || "") : ""
-        if (!path) {
-            backdrop.clear()
-            return
-        }
-        backdrop.show(path, backdrop.basePath === "")
-    }
-
     onThemeResultsChanged: {
         if (themeIndex >= themeResults.length)
             themeIndex = Math.max(0, themeResults.length - 1)
@@ -520,8 +502,6 @@ Item {
             Qt.callLater(root.focusCurrentTheme)
     }
     onPreviewThemeNameChanged: Qt.callLater(root.focusCurrentWallpaper)
-    onSelectedEntryChanged: syncBackdrop()
-    onViewChanged: syncBackdrop()
 
     Process { id: menuSpecialProc }
 
@@ -599,96 +579,6 @@ Item {
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
         exclusionMode: ExclusionMode.Ignore
-
-        Item {
-            id: backdrop
-            anchors.fill: parent
-
-            property string basePath: ""
-            property string overlayPath: ""
-            property bool crossfading: false
-
-            function show(path, instant) {
-                path = String(path || "").trim()
-                if (!path)
-                    return
-                if (!basePath || instant) {
-                    crossfade.stop()
-                    crossfading = false
-                    overlayImage.opacity = 0
-                    overlayPath = ""
-                    basePath = path
-                    return
-                }
-                if (path === basePath && !crossfading)
-                    return
-                if (path === overlayPath && crossfading)
-                    return
-                overlayPath = path
-                crossfading = true
-                overlayImage.opacity = 0
-                if (overlayImage.status === Image.Ready)
-                    crossfade.start()
-            }
-
-            function clear() {
-                crossfade.stop()
-                crossfading = false
-                overlayImage.opacity = 0
-                overlayPath = ""
-                basePath = ""
-            }
-
-            Image {
-                id: baseImage
-                anchors.fill: parent
-                visible: backdrop.basePath !== ""
-                source: backdrop.basePath ? Util.fileUrl(backdrop.basePath) : ""
-                fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                cache: true
-                smooth: true
-            }
-
-            Image {
-                id: overlayImage
-                anchors.fill: parent
-                opacity: 0
-                visible: opacity > 0 || backdrop.crossfading
-                source: backdrop.overlayPath ? Util.fileUrl(backdrop.overlayPath) : ""
-                fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                cache: true
-                smooth: true
-                onStatusChanged: {
-                    if (backdrop.crossfading && status === Image.Ready && !crossfade.running)
-                        crossfade.start()
-                }
-            }
-
-            NumberAnimation {
-                id: crossfade
-                target: overlayImage
-                property: "opacity"
-                from: 0
-                to: 1
-                duration: 220
-                easing.type: Easing.InOutQuad
-                onFinished: {
-                    backdrop.basePath = backdrop.overlayPath
-                    overlayImage.opacity = 0
-                    backdrop.overlayPath = ""
-                    backdrop.crossfading = false
-                }
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                visible: backdrop.basePath !== ""
-                color: Theme.background
-                opacity: 0.55
-            }
-        }
 
         MouseArea {
             anchors.fill: parent

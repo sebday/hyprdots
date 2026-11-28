@@ -987,6 +987,7 @@ ShellRoot {
 
     Component.onCompleted: {
         discoveryProc.running = true
+        Quickshell.execDetached(["bash", evoshellBin + "/evo-hyprland", "apply-wallpaper"])
         applyPluginOverlay()
         var playerMeta = pluginTable["evo.panels.player"]
         if (playerMeta)

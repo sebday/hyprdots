@@ -91,12 +91,23 @@ function settingsActions(state) {
         {
             kind: "setting",
             id: "toggle-animations",
-            name: "Toggle animations",
+            name: "Toggle window animations",
             icon: "󰅁",
-            keywords: ["animations", "motion", "looks"],
+            keywords: ["animations", "window", "motion", "hyprland", "looks"],
             accessory: onOff(state.animationsOn === true),
             action: "toggleHypr",
             arg: "animations",
+            section: "Settings"
+        },
+        {
+            kind: "setting",
+            id: "toggle-wallpaper",
+            name: "Toggle wallpaper",
+            icon: "󰸉",
+            keywords: ["wallpaper", "animations", "background", "motion", "looks"],
+            accessory: onOff(state.wallpaperAnimationsOn !== false),
+            action: "toggleHypr",
+            arg: "wallpaper",
             section: "Settings"
         },
         {
