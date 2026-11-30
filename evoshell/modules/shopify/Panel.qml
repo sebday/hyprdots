@@ -448,6 +448,15 @@ Item {
         root.dismiss()
     }
 
+    // Window shortcut, so r reloads even when a card or the chart has focus.
+    Shortcut {
+      sequence: "r"
+      enabled: dashWindow.visible
+      context: Qt.WindowShortcut
+      autoRepeat: false
+      onActivated: root.refresh()
+    }
+
     Item {
       id: keyCatcher
       // Same outer inset as the player panel.
@@ -455,6 +464,7 @@ Item {
       anchors.fill: parent
       anchors.margins: panelPad
       focus: true
+      Keys.priority: Keys.BeforeItem
 
       MouseArea {
         anchors.fill: parent
@@ -481,7 +491,7 @@ Item {
           event.accepted = true
           return
         }
-        if (t === "r" || t === "R") {
+        if (t === "r" || t === "R" || event.key === Qt.Key_R) {
           root.refresh()
           event.accepted = true
           return
