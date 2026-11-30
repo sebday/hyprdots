@@ -17,7 +17,7 @@ Place one layout entry per market in `shell.json`:
 
 ## Headlines
 
-`bin/market-news` asks for three headlines and caches them for 24 hours. It runs `cursor-agent --print --mode ask` and does not pass `--model`. Cursor then uses the model selected in `~/.cursor/cli-config.json`. An untouched CLI config selects Auto, model id `default`.
+`bin/market-news` asks for three headlines and caches them for 24 hours. It runs `grok -p` on `grok-4.7[fast=true]` at xhigh effort. Shell and file edits are disallowed; web search stays on.
 
 This module ships with evoshell. The plugin id is `evo.stocks`. Widget ids are `evo.stocks.btc` and `evo.stocks.spcx`.
 

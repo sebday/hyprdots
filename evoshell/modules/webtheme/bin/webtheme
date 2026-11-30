@@ -677,7 +677,7 @@ cmd_theme_site() {
   [[ -n $host ]] || fail "could not parse host from $url"
   prompt=$(fill_theme_prompt "$url" "$title")
   if [[ $launch == true ]]; then
-    local agent=${WEBTHEME_AGENT:-cursor-agent --print --force --trust}
+    local agent=${WEBTHEME_AGENT:-grok -p --always-approve --trust --model grok-4.7[fast=true] --reasoning-effort xhigh}
     local -a agent_cmd
     read -r -a agent_cmd <<<"$agent"
     command -v "${agent_cmd[0]}" >/dev/null || fail "${agent_cmd[0]} is not on PATH (set WEBTHEME_AGENT)"
@@ -712,7 +712,7 @@ Commands:
   set-enabled <id> <true|false>
   save           Write a user site package from JSON on stdin
   theme-site [--launch] <url> [title]
-                 Print THEMEGEN.md prompt, or launch $WEBTHEME_AGENT (cursor-agent) in the background
+                 Print THEMEGEN.md prompt, or launch $WEBTHEME_AGENT (grok) in the background
 EOF
 }
 

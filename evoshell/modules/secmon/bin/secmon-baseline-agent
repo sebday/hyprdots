@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Open an interactive Cursor agent to review open secmon findings and accept intentional baseline changes.
+# Open an interactive Grok session to review open secmon findings and accept intentional baseline changes.
 set -euo pipefail
 
 host=${1:-}
@@ -8,13 +8,8 @@ host=${1:-}
   exit 1
 }
 
-agent=
-if command -v cursor-agent >/dev/null 2>&1; then
-  agent=cursor-agent
-elif command -v agent >/dev/null 2>&1; then
-  agent=agent
-else
-  printf '%s\n' "cursor-agent not found" >&2
+if ! command -v grok >/dev/null 2>&1; then
+  printf '%s\n' "grok not found" >&2
   exit 127
 fi
 
@@ -50,13 +45,13 @@ EOF
 prompt=${prompt//__HOST__/$host}
 
 # Trust the secmon repo. Do not auto-trust the whole home directory.
-args=(-- "$prompt")
+args=(--model 'grok-4.7[fast=true]' --reasoning-effort xhigh -- "$prompt")
 if [[ $workspace != "$HOME" ]]; then
-  args=(--trust --workspace "$workspace" -- "$prompt")
+  args=(--trust --cwd "$workspace" --model 'grok-4.7[fast=true]' --reasoning-effort xhigh -- "$prompt")
 fi
 
 set +e
-"$agent" "${args[@]}"
+grok "${args[@]}"
 status=$?
 set -e
 printf '\n[agent exited %s] press Enter to close\n' "$status"

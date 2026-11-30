@@ -38,7 +38,8 @@ repo_name() {
   exit 2
 }
 
-agent="${EVO_GITHUB_AGENT:-cursor-agent}"
+agent="${EVO_GITHUB_AGENT:-grok}"
+[[ $agent == cursor-agent ]] && agent=grok
 if ! command -v "$agent" >/dev/null 2>&1; then
   notify "GitHub" "Could not start agent: ${agent} not found"
   exit 1

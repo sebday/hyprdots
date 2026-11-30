@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one headless coding agent turn in the current directory.
-# EVO_GITHUB_AGENT picks the agent (bar setting `agent`); default cursor-agent.
-# Cursor commits use Composer 2.5 Fast, not the CLI selected model.
+# EVO_GITHUB_AGENT picks the agent (bar setting `agent`); default grok.
+# Grok commits use Grok 4.7, fast tier, xhigh effort.
 set -euo pipefail
 
 (($# > 0)) || {
@@ -9,10 +9,12 @@ set -euo pipefail
   exit 2
 }
 prompt="$*"
-agent="${EVO_GITHUB_AGENT:-cursor-agent}"
+agent="${EVO_GITHUB_AGENT:-grok}"
+# Saved bar settings may still name the removed Cursor CLI.
+[[ $agent == cursor-agent ]] && agent=grok
 
 case "$agent" in
-cursor-agent) command=(cursor-agent --print --force --trust --output-format text --model composer-2.5-fast -- "$prompt") ;;
+grok) command=(grok -p --always-approve --trust --output-format plain --model 'grok-4.7[fast=true]' --reasoning-effort xhigh -- "$prompt") ;;
 claude) command=(claude -p --permission-mode acceptEdits --allowedTools "Bash(git:*)" -- "$prompt") ;;
 codex) command=(codex exec --full-auto -- "$prompt") ;;
 opencode) command=(opencode run -- "$prompt") ;;

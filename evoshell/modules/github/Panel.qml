@@ -285,7 +285,7 @@ Panel {
   }
 
   function agentEnv() {
-    return "EVO_GITHUB_AGENT=" + String(setting("agent", "cursor-agent"))
+    return "EVO_GITHUB_AGENT=" + String(setting("agent", "grok"))
   }
 
   function runRepoAction(script, path) {

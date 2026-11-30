@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # One day's headlines for a single evo.stocks market.
-# Runs cursor-agent headless without --model, so the CLI selected model in
-# ~/.cursor/cli-config.json applies.
+# Runs grok headless on Grok 4.7, fast tier, xhigh effort.
 set -uo pipefail
 
 _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,18 +20,8 @@ CACHE_KEY="news-${market}"
 NEWS_TTL=86400
 NEWS_MAX=32768
 
-read_model() {
-  MODEL_ID="default"
-  MODEL_NAME="Auto"
-  local cfg_path="${HOME}/.cursor/cli-config.json"
-  local cfg
-  cfg="$(evo_read_bounded "$cfg_path" 65536 2>/dev/null || true)"
-  [[ -n "$cfg" ]] || return 0
-  MODEL_ID="$(jq -r '.selectedModel.modelId // "default"' <<<"$cfg" 2>/dev/null || printf '%s' 'default')"
-  MODEL_NAME="$(jq -r '.model.displayName // "Auto"' <<<"$cfg" 2>/dev/null || printf '%s' 'Auto')"
-  [[ "$MODEL_ID" =~ ^[A-Za-z0-9._:-]+$ ]] || MODEL_ID="default"
-  [[ ${#MODEL_NAME} -le 40 ]] || MODEL_NAME="Auto"
-}
+MODEL_ID="grok-4.7[fast=true]"
+MODEL_NAME="Grok 4.7 xhigh fast"
 
 emit_error() {
   jq -cn \
@@ -112,9 +101,9 @@ fail_reason=""
 
 fetch_news() {
   local agent_bin workspace prompt raw parsed fetched_at
-  agent_bin="$(command -v cursor-agent || true)"
+  agent_bin="$(command -v grok || true)"
   if [[ ! -x "$agent_bin" ]]; then
-    fail_reason="cursor-agent is not on PATH"
+    fail_reason="grok is not on PATH"
     return 1
   fi
   workspace="$(prepare_workspace)" || {
@@ -123,19 +112,20 @@ fetch_news() {
   }
   prompt="$(prompt_for)"
   fetched_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  # --mode ask is read-only. --yolo is what approves web search on an
-  # unattended run; autoAcceptWebSearch is off in the CLI config.
-  # No --model: cursor-agent uses the selected CLI model (Auto / default).
+  # Read-only for files: shell and edits are removed. --always-approve lets
+  # the built-in web search run unattended.
   raw="$(
     cd "$workspace" &&
       /usr/bin/timeout -k 5 150 \
         "$agent_bin" \
-        --print \
-        --mode ask \
-        --yolo \
+        -p \
+        --always-approve \
         --trust \
-        --output-format text \
-        --workspace "$workspace" \
+        --output-format plain \
+        --model 'grok-4.7[fast=true]' \
+        --reasoning-effort xhigh \
+        --cwd "$workspace" \
+        --disallowed-tools run_terminal_command,search_replace \
         -- "$prompt" \
       2>/dev/null | /usr/bin/head -c $((NEWS_MAX + 1))
   )" || true
@@ -151,8 +141,6 @@ fetch_news() {
   printf '%s\n' "$parsed" | evo_bar_cache_write "$CACHE_KEY" || true
   printf '%s\n' "$parsed"
 }
-
-read_model
 
 if cached="$(evo_bar_cache_read "$CACHE_KEY" "$NEWS_TTL" 2>/dev/null)"; then
   printf '%s\n' "$cached"

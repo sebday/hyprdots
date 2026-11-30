@@ -12,7 +12,7 @@ EvoShell discovers `modules/github/manifest.json` at startup. Add `{ "id": "evo.
 
 - `gh`, `jq`, `git` and `bash`
 - GitHub auth via `gh` (`gh` comes from mise)
-- `cursor-agent` (or another supported agent) for the commit buttons
+- `grok` (or another supported agent) for the commit buttons
 
 ## Auth
 
@@ -30,7 +30,7 @@ Inline on the `evo.github` bar entry:
 |---|---|---|
 | `refreshMinutes` | `15` | Background refresh interval for contributions and repos |
 | `repoRoots` | unset | Folders to scan for dirty git repos (`~/` is expanded) |
-| `agent` | `cursor-agent` | Agent for Commit: `cursor-agent`, `claude`, `codex` or `opencode` |
+| `agent` | `grok` | Agent for Commit: `grok`, `claude`, `codex` or `opencode` |
 
 ```json
 {

@@ -19,7 +19,7 @@
     "defaultSection": "right",
     "defaults": {
       "refreshMinutes": 15,
-      "agent": "cursor-agent"
+      "agent": "grok"
     }
   }
 }
