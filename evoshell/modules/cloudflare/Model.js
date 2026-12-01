@@ -1,17 +1,7 @@
+.pragma library
+.import "../../commons/TextUtil.js" as TextUtil
 
-function plain(value, maxLen) {
-  var s = String(value == null ? "" : value)
-  var max = maxLen || 240
-  var out = ""
-  for (var i = 0; i < s.length && out.length < max; i++) {
-    var code = s.charCodeAt(i)
-    if (code < 32 || (code >= 127 && code < 160)) continue
-    var c = s.charAt(i)
-    if (c === "<" || c === ">" || c === "&") continue
-    out += c
-  }
-  return out
-}
+function plain(value, maxLen) { return TextUtil.plain(value, maxLen) }
 // Formatting and row-shaping. Pure functions only — the panel renders whatever
 // the build* functions return and holds no knowledge of Cloudflare's response
 // shapes.
@@ -925,4 +915,100 @@ function sectionStarts(rows) {
   var starts = []
   for (var i = 0; i < rows.length; i++) if (rows[i].sectionTitle !== "") starts.push(i)
   return starts
+}
+
+function rowGlyph(row) {
+  if (!row) return ""
+  if (row.kind === "deploy")
+    return glyphFor(row.target === "pages" ? "pages" : "worker")
+  if (row.kind === "group")
+    return glyphFor(row.target === "token" ? "token" : row.target)
+  return glyphFor(row.kind)
+}
+
+function rowTitle(row) {
+  if (!row) return ""
+  if (row.kind === "usage") return String(row.title || "")
+  if (row.kind === "group" && row.target === "token") return String(row.name || "Create a token")
+  if (row.kind === "group") return String(row.name || "")
+  return String(row.name || row.title || "")
+}
+
+function usageStatValue(row, analytics) {
+  if (!analytics || !analytics.loaded) return "—"
+  if (row.metered && row.percent >= 0) return Math.round(row.percent * 100) + "%"
+  switch (String(row.id || "")) {
+  case "worker-requests": return formatCount(analytics.workerRequests)
+  case "worker-errors": return formatCount(analytics.workerErrors)
+  case "r2-storage": return formatBytes(analytics.r2Bytes)
+  case "d1-reads": return formatCount(analytics.d1RowsRead)
+  default: return "—"
+  }
+}
+
+function statValue(row, analytics) {
+  if (!row) return "—"
+  if (row.kind === "usage") return usageStatValue(row, analytics)
+  if (row.kind === "group") return String(row.count !== undefined ? row.count : "—")
+  return "—"
+}
+
+function usageStatLabel(row, analytics) {
+  if (!row) return ""
+  switch (String(row.id || "")) {
+  case "worker-requests": return "24h requests"
+  case "worker-errors": return "24h errors"
+  case "r2-storage":
+    if (!analytics || !analytics.loaded) return "R2 objects"
+    return formatCount(analytics.r2Objects) + " R2 objects"
+  case "d1-reads": return "24h D1 reads"
+  default: return ""
+  }
+}
+
+function statLabel(row, analytics) {
+  if (!row) return ""
+  if (row.kind === "usage") return usageStatLabel(row, analytics)
+  if (row.kind === "group") return String(row.name || "")
+  return ""
+}
+
+function rowClickable(row) {
+  return !!(row && row.selectable !== false && row.kind !== "empty" && row.kind !== "note")
+}
+
+function deployStatusLabel(row) {
+  if (!row || row.kind !== "deploy") return ""
+  if (row.failed) return "Failed"
+  if (row.building) return "Building"
+  var status = String(row.status || "deployed").toLowerCase()
+  if (status === "deployed" || status === "success") return "Deployed"
+  return status.charAt(0).toUpperCase() + status.slice(1)
+}
+
+function deployTimeLabel(row, nowMs) {
+  if (!row || row.kind !== "deploy" || !row.whenMs) return ""
+  return relativeTime(row.whenMs, nowMs)
+}
+
+function deployMetaLine(row, nowMs) {
+  if (!row || row.kind !== "deploy") return ""
+  var parts = [row.target === "pages" ? "Pages" : "Worker"]
+  if (row.via) parts.push(String(row.via))
+  var time = deployTimeLabel(row, nowMs)
+  if (time) parts.push(time)
+  return parts.join(" · ")
+}
+
+function activityStatusLabel(row) {
+  if (!row) return ""
+  if (row.kind === "deploy") return deployStatusLabel(row)
+  if (row.alarming) return "Alert"
+  return ""
+}
+
+function activityTimeLabel(row, nowMs) {
+  if (!row) return ""
+  if (row.kind === "deploy") return deployTimeLabel(row, nowMs)
+  return ""
 }

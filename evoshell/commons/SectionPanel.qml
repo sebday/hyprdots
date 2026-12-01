@@ -18,27 +18,37 @@ Item {
     property bool labelProminent: false
     property bool labelClickable: false
     property bool fillHeight: false
-    property bool notchLegend: false
-    property string legendText: ""
-    property string legendIcon: ""
-    property int legendFontSize: Theme.fontSizeS
-    property bool legendClickable: false
 
     signal labelClicked()
-    signal legendClicked()
-
-    readonly property bool showNotchLegend: notchLegend
-        && (legendText !== "" || legendIcon !== "")
 
     Layout.fillWidth: true
     Layout.fillHeight: fillHeight
     clip: false
-    implicitWidth: panel.implicitWidth
-    implicitHeight: panel.implicitHeight
-
-    readonly property int verticalChrome: panel.verticalChrome
 
     default property alias sectionContent: innerCol.data
+
+    property Item legendOverlay: null
+
+    readonly property bool hasLabel: label !== ""
+    readonly property bool hasLegendOverlay: !!legendOverlay && legendOverlay.visible
+    readonly property int legendOverlayHeight: hasLegendOverlay ? legendOverlay.implicitHeight : 0
+    readonly property int legendOverlayWidth: hasLegendOverlay ? legendOverlay.implicitWidth : 0
+    readonly property int legendTopInset: hasLegendOverlay ? 4 : 0
+    readonly property int legendLineOverlap: 7
+    readonly property int legendOverlap: legendOverlayHeight > 0
+        ? legendOverlayHeight + legendTopInset - legendLineOverlap : 0
+    readonly property int cornerRadius: Theme.fieldsetCornerRadius
+    readonly property int scaledPad: contentPad
+    readonly property int resolvedLegendPad: legendPad >= 0 ? legendPad : scaledPad
+    readonly property int contentWidth: Math.max(contentHost.childrenRect.width, 1)
+    readonly property int contentHeight: Math.max(contentHost.childrenRect.height, 1)
+    readonly property int labelRowHeight: hasLabel ? frameLabel.implicitHeight + Theme.spacingM : 0
+    readonly property int legendContentGap: hasLegendOverlay ? Theme.spacingS : 0
+    readonly property int verticalChrome: scaledPad * 2 + labelRowHeight + legendContentGap
+    readonly property int frameHeight: contentHeight + verticalChrome
+
+    implicitWidth: parent ? parent.width : contentWidth + scaledPad * 2
+    implicitHeight: Math.max(frameHeight + legendOverlap, 32)
 
     function syncLegendFill(child) {
         if (!child || child.fieldsetFill === undefined)
@@ -46,19 +56,23 @@ Item {
         child.fieldsetFill = Qt.binding(function() { return root.legendBackground })
     }
 
+    function syncLegendOverlay() {
+        if (!root.hasLegendOverlay)
+            return
+        legendOverlay.parent = root
+        var anchorPos = legendAnchor.mapToItem(root, 0, 0)
+        legendOverlay.x = anchorPos.x
+        legendOverlay.y = anchorPos.y - legendOverlay.implicitHeight + root.legendLineOverlap
+        legendOverlay.z = 10
+        legendBorderMask.x = legendAnchor.x - frameBox.x
+        legendBorderMask.width = legendOverlay.implicitWidth
+    }
+
     function adoptFieldsetLegend() {
         if (!root.parent)
             return
-        if (root.showNotchLegend) {
-            syncLegendFill(notchLegendPill)
-            panel.legendOverlay = notchLegendPill
-            panel.labelBackground = root.legendBackground
-            scheduleLegendOverlaySync()
-            return
-        }
-        if (panel.legendOverlay && panel.legendOverlay.fieldsetLegend === true) {
-            syncLegendFill(panel.legendOverlay)
-            panel.labelBackground = root.legendBackground
+        if (legendOverlay && legendOverlay.fieldsetLegend === true) {
+            syncLegendFill(legendOverlay)
             scheduleLegendOverlaySync()
             return
         }
@@ -67,12 +81,11 @@ Item {
             if (!child || child.fieldsetLegend !== true)
                 continue
             syncLegendFill(child)
-            panel.legendOverlay = child
-            panel.labelBackground = root.legendBackground
+            legendOverlay = child
             scheduleLegendOverlaySync()
             return
         }
-        panel.legendOverlay = null
+        legendOverlay = null
     }
 
     Timer {
@@ -80,9 +93,8 @@ Item {
         interval: 0
         repeat: false
         onTriggered: {
-            if (!root.parent || !panel || typeof panel.syncLegendOverlay !== "function")
-                return
-            panel.syncLegendOverlay()
+            if (root.parent)
+                root.syncLegendOverlay()
         }
     }
 
@@ -91,67 +103,133 @@ Item {
         interval: 0
         repeat: false
         onTriggered: {
-            if (!root.parent || typeof adoptFieldsetLegend !== "function")
-                return
-            adoptFieldsetLegend()
+            if (root.parent)
+                root.adoptFieldsetLegend()
         }
     }
 
-    function scheduleLegendOverlaySync() {
-        legendOverlayDefer.restart()
-    }
+    function scheduleLegendOverlaySync() { legendOverlayDefer.restart() }
+    function scheduleAdoptFieldsetLegend() { adoptLegendDefer.restart() }
 
-    function scheduleAdoptFieldsetLegend() {
-        adoptLegendDefer.restart()
+    onLegendOverlayChanged: {
+        legendOverlayConn.target = legendOverlay
+        syncLegendOverlay()
     }
-
+    onLegendOverlayHeightChanged: syncLegendOverlay()
+    onLegendOverlayWidthChanged: Qt.callLater(syncLegendOverlay)
+    onContentHeightChanged: Qt.callLater(syncLegendOverlay)
+    onLegendOverlapChanged: Qt.callLater(syncLegendOverlay)
+    onResolvedLegendPadChanged: Qt.callLater(syncLegendOverlay)
     onLegendBackgroundChanged: scheduleAdoptFieldsetLegend()
-    onNotchLegendChanged: scheduleAdoptFieldsetLegend()
-    onLegendTextChanged: scheduleAdoptFieldsetLegend()
-    onLegendIconChanged: scheduleAdoptFieldsetLegend()
     onVisibleChanged: if (visible) scheduleAdoptFieldsetLegend()
 
-    HoverPanelLabelPill {
-        id: notchLegendPill
-        visible: root.showNotchLegend
-        text: root.legendText
-        icon: root.legendIcon
-        fieldsetLegend: true
-        fieldsetFill: root.legendBackground
-        fontSize: root.legendFontSize
-        clickable: root.legendClickable
-        onClicked: root.legendClicked()
-    }
+    Item {
+        id: frameBox
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: root.legendOverlap
+        anchors.bottom: root.fillHeight ? parent.bottom : undefined
+        height: root.fillHeight ? undefined : root.frameHeight
 
-    FramedPanel {
-        id: panel
-        anchors.fill: root.fillHeight ? parent : undefined
-        width: root.fillHeight ? undefined : root.width
-        legendOverlayParent: root
-        label: root.label
-        labelAlign: root.labelAlign
-        labelFontSize: root.labelFontSize
-        contentPad: root.contentPad
-        legendPad: root.legendPad
-        labelBackground: root.legendBackground
-        frameBorder: root.frameBorder
-        filled: root.filled
-        fillColor: root.fillColor
-        labelOpacity: root.labelOpacity
-        labelProminent: root.labelProminent
-        labelClickable: root.labelClickable
-        contentFill: true
-        onLabelClicked: root.labelClicked()
+        Rectangle {
+            id: frameRect
+            anchors.fill: parent
+            color: root.filled ? root.fillColor : "transparent"
+            border.color: root.frameBorder
+            border.width: 1
+            radius: root.cornerRadius
+            antialiasing: true
+        }
+
+        Rectangle {
+            id: legendBorderMask
+            visible: root.hasLegendOverlay
+            z: 1
+            y: -1
+            height: 3
+            color: root.legendBackground
+        }
 
         ColumnLayout {
-            id: innerCol
-            width: parent.width
-            height: root.fillHeight ? parent.height : undefined
-            spacing: root.sectionSpacing
+            id: frameColumn
+            anchors.fill: parent
+            anchors.leftMargin: root.scaledPad
+            anchors.rightMargin: root.scaledPad
+            anchors.bottomMargin: root.scaledPad
+            anchors.topMargin: root.scaledPad + root.legendContentGap
+            spacing: Theme.spacingM
 
-            onChildrenChanged: scheduleAdoptFieldsetLegend()
+            Text {
+                id: frameLabel
+                visible: root.hasLabel
+                Layout.fillWidth: true
+                horizontalAlignment: root.labelAlign === "center"
+                    ? Text.AlignHCenter
+                    : Text.AlignLeft
+                text: root.label
+                color: Theme.foreground
+                font.family: Theme.fontFamily
+                font.pixelSize: root.labelProminent
+                    ? Math.max(8, root.labelFontSize - 1)
+                    : Math.max(8, root.labelFontSize - 2)
+                font.bold: Theme.fontBold
+                opacity: root.labelOpacity
+            }
+
+            Item {
+                id: contentHost
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                implicitHeight: 0
+
+                ColumnLayout {
+                    id: innerCol
+                    width: parent.width
+                    height: root.fillHeight ? parent.height : undefined
+                    spacing: root.sectionSpacing
+
+                    onChildrenChanged: root.scheduleAdoptFieldsetLegend()
+                }
+            }
+        }
+
+        MouseArea {
+            anchors.left: frameColumn.left
+            anchors.right: frameColumn.right
+            anchors.top: frameColumn.top
+            height: frameLabel.visible ? frameLabel.implicitHeight : 0
+            visible: root.labelClickable && frameLabel.visible
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.labelClicked()
         }
     }
 
-    Component.onCompleted: adoptFieldsetLegend()
+    Item {
+        id: legendAnchor
+        visible: root.hasLegendOverlay
+        x: frameBox.x + root.resolvedLegendPad
+        y: frameBox.y
+        width: Math.max(root.legendOverlayWidth, 1)
+        height: Math.max(root.legendOverlayHeight, 1)
+    }
+
+    Connections {
+        target: frameBox
+        function onYChanged() { Qt.callLater(root.syncLegendOverlay) }
+        function onXChanged() { Qt.callLater(root.syncLegendOverlay) }
+    }
+
+    Connections {
+        id: legendOverlayConn
+        ignoreUnknownSignals: true
+        function onImplicitHeightChanged() { root.syncLegendOverlay() }
+        function onImplicitWidthChanged() { root.syncLegendOverlay() }
+        function onVisibleChanged() { root.syncLegendOverlay() }
+    }
+
+    Component.onCompleted: {
+        adoptFieldsetLegend()
+        syncLegendOverlay()
+    }
 }

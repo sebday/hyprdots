@@ -150,21 +150,10 @@ Item {
     root.ensureMetric()
   }
 
-  function focusedScreen() {
-    var monitor = Hyprland.focusedMonitor
-    var name = monitor ? String(monitor.name || "") : ""
-    var screens = Quickshell.screens
-    for (var i = 0; i < screens.length; i++) {
-      if (screens[i] && String(screens[i].name) === name)
-        return screens[i]
-    }
-    return screens.length > 0 ? screens[0] : null
-  }
-
   function open(payloadJson) {
     var already = root.opened
     root.closingFromHost = false
-    var screen = root.focusedScreen()
+    var screen = Util.focusedScreen()
     if (screen)
       dashWindow.screen = screen
     root.opened = true

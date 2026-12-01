@@ -24,7 +24,8 @@ ToolTip {
   property string fontFamily: Theme.font.family
   property real fontSize: Theme.font.bodySmall
 
-  readonly property var panelBorderSpec: Border.localOrSurfaceSpec("tooltip", "border", panelBorder, Theme.tooltip.border, Theme.normalBorderWidth)
+  readonly property var panelBorderSpec: Border.flat(panelBorder || Theme.tooltip.border, Theme.normalBorderWidth)
+  readonly property real _borderWidth: Border.width(panelBorderSpec)
 
   delay: 400
   padding: 0
@@ -41,9 +42,9 @@ ToolTip {
     color: root.panelForeground
     font.family: root.fontFamily
     font.pixelSize: root.fontSize
-    leftPadding: Border.left(root.panelBorderSpec) + Theme.spacing.controlPaddingX
-    rightPadding: Border.right(root.panelBorderSpec) + Theme.spacing.controlPaddingX
-    topPadding: Border.top(root.panelBorderSpec) + Theme.spacing.controlPaddingY
-    bottomPadding: Border.bottom(root.panelBorderSpec) + Theme.spacing.controlPaddingY
+    leftPadding: root._borderWidth + Theme.spacing.controlPaddingX
+    rightPadding: root._borderWidth + Theme.spacing.controlPaddingX
+    topPadding: root._borderWidth + Theme.spacing.controlPaddingY
+    bottomPadding: root._borderWidth + Theme.spacing.controlPaddingY
   }
 }

@@ -6,12 +6,9 @@
   "author": "seb",
   "description": "Network stats",
   "kinds": [
-    "menu",
     "bar-widget"
   ],
-  "keepLoaded": true,
   "entryPoints": {
-    "menu": "Network.qml",
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {

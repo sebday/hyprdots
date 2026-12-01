@@ -13,7 +13,7 @@ Panel {
   id: root
   moduleName: "evo.cloudflare"
   ipcTarget: "evo.cloudflare"
-  manageIpc: false
+  manageIpc: !!root.hostWidget && root.hostWidget.ownsIpc
 
   property var anchorItem: null
   property var hostWidget: null
@@ -23,43 +23,12 @@ Panel {
   readonly property color urgent: bar ? bar.urgent : Theme.urgent
   readonly property color accent: Theme.accent
   readonly property color dim: Qt.darker(foreground, 1.4)
-  property color themeGreen: Theme.ansiFallback("green")
-  property color themeYellow: Theme.ansiFallback("yellow")
-  property color themeOrange: Theme.ansiFallback("orange")
-  property color themeMagenta: Theme.ansiFallback("magenta")
-  property color themeBlue: Theme.ansiFallback("blue")
-  property color themeCyan: Theme.ansiFallback("cyan")
-
-  function loadThemeColors(raw) {
-    var found = {}
-    var lines = String(raw || "").split("\n")
-    for (var i = 0; i < lines.length; i++) {
-      var match = lines[i].match(/^\s*(green|yellow|orange|magenta|pink|mauve|blue|purple|cyan|color[0-9]+)\s*=\s*["']?(#[0-9A-Fa-f]{6})/)
-      if (match) found[match[1]] = match[2]
-    }
-    // evoshell themes only carry ANSI color0..15; named keys win when present.
-    themeGreen = found.green || found.color2 || Theme.ansiFallback("green")
-    themeYellow = found.yellow || found.color3 || Theme.ansiFallback("yellow")
-    themeOrange = found.orange || found.color11 || Theme.ansiFallback("orange")
-    themeMagenta = found.magenta || found.pink || found.mauve || found.color5 || Theme.ansiFallback("magenta")
-    themeBlue = found.blue || found.purple || found.color4 || Theme.ansiFallback("blue")
-    themeCyan = found.cyan || found.color6 || Theme.ansiFallback("cyan")
-  }
-
-  property FileView themeColorsFile: FileView {
-    path: Theme.currentThemePath + "/colors.toml"
-    watchChanges: true
-    printErrors: false
-    onLoaded: root.loadThemeColors(text())
-    onFileChanged: reload()
-  }
-
-  Connections {
-    target: Theme
-    function onForegroundChanged() { root.themeColorsFile.reload() }
-    function onAccentChanged() { root.themeColorsFile.reload() }
-    function onBackgroundChanged() { root.themeColorsFile.reload() }
-  }
+  readonly property color themeGreen: Theme.green
+  readonly property color themeYellow: Theme.yellow
+  readonly property color themeOrange: Theme.orange
+  readonly property color themeMagenta: Theme.magenta
+  readonly property color themeBlue: Theme.blue
+  readonly property color themeCyan: Theme.cyan
   readonly property color surface: Theme.popups.background
   readonly property string fontFamily: bar ? bar.fontFamily : Theme.font.family
 
@@ -397,86 +366,14 @@ Panel {
       : null
   }
 
-  function rowGlyph(row) {
-    if (!row)
-      return ""
-    if (row.kind === "deploy")
-      return Model.glyphFor(row.target === "pages" ? "pages" : "worker")
-    if (row.kind === "group")
-      return Model.glyphFor(row.target === "token" ? "token" : row.target)
-    return Model.glyphFor(row.kind)
-  }
-
-  function rowTitle(row) {
-    if (!row)
-      return ""
-    if (row.kind === "usage")
-      return String(row.title || "")
-    if (row.kind === "group" && row.target === "token")
-      return String(row.name || "Create a token")
-    if (row.kind === "group")
-      return String(row.name || "")
-    return String(row.name || row.title || "")
-  }
-
-  function statValue(row) {
-    if (!row)
-      return "—"
-    if (row.kind === "usage")
-      return usageStatValue(row)
-    if (row.kind === "group")
-      return String(row.count !== undefined ? row.count : "—")
-    return "—"
-  }
-
-  function usageStatValue(row) {
-    if (!cf || !cf.analytics || !cf.analytics.loaded)
-      return "—"
-    if (row.metered && row.percent >= 0)
-      return Math.round(row.percent * 100) + "%"
-    var a = cf.analytics
-    switch (String(row.id || "")) {
-    case "worker-requests":
-      return Model.formatCount(a.workerRequests)
-    case "worker-errors":
-      return Model.formatCount(a.workerErrors)
-    case "r2-storage":
-      return Model.formatBytes(a.r2Bytes)
-    case "d1-reads":
-      return Model.formatCount(a.d1RowsRead)
-    default:
-      return "—"
-    }
-  }
-
-  function usageStatLabel(row) {
-    if (!row)
-      return ""
-    switch (String(row.id || "")) {
-    case "worker-requests":
-      return "24h requests"
-    case "worker-errors":
-      return "24h errors"
-    case "r2-storage":
-      if (!cf || !cf.analytics || !cf.analytics.loaded)
-        return "R2 objects"
-      return Model.formatCount(cf.analytics.r2Objects) + " R2 objects"
-    case "d1-reads":
-      return "24h D1 reads"
-    default:
-      return ""
-    }
-  }
-
-  function statLabel(row) {
-    if (!row)
-      return ""
-    if (row.kind === "usage")
-      return usageStatLabel(row)
-    if (row.kind === "group")
-      return String(row.name || "")
-    return ""
-  }
+  function rowGlyph(row) { return Model.rowGlyph(row) }
+  function rowTitle(row) { return Model.rowTitle(row) }
+  function statValue(row) { return Model.statValue(row, cf ? cf.analytics : null) }
+  function statLabel(row) { return Model.statLabel(row, cf ? cf.analytics : null) }
+  function rowClickable(row) { return Model.rowClickable(row) }
+  function deployMetaLine(row) { return Model.deployMetaLine(row, root.nowMs) }
+  function activityStatusLabel(row) { return Model.activityStatusLabel(row) }
+  function activityTimeLabel(row) { return Model.activityTimeLabel(row, root.nowMs) }
 
   function statTone(row) {
     if (!row)
@@ -500,78 +397,10 @@ Panel {
     return statTone(row)
   }
 
-  function rowClickable(row) {
-    return row && row.selectable !== false
-      && row.kind !== "empty"
-      && row.kind !== "note"
-  }
-
-  function deployStatusLabel(row) {
-    if (!row || row.kind !== "deploy")
-      return ""
-    if (row.failed)
-      return "Failed"
-    if (row.building)
-      return "Building"
-    var status = String(row.status || "deployed").toLowerCase()
-    if (status === "deployed" || status === "success")
-      return "Deployed"
-    return status.charAt(0).toUpperCase() + status.slice(1)
-  }
-
-  function deployStatusColor(row) {
-    if (!row)
-      return foreground
-    if (row.failed || row.alarming)
-      return urgent
-    if (row.building)
-      return accent
-    return accent
-  }
-
-  function deployMetaLine(row) {
-    if (!row || row.kind !== "deploy")
-      return ""
-    var parts = []
-    parts.push(row.target === "pages" ? "Pages" : "Worker")
-    if (row.via)
-      parts.push(String(row.via))
-    var time = deployTimeLabel(row)
-    if (time)
-      parts.push(time)
-    return parts.join(" · ")
-  }
-
-  function deployTimeLabel(row) {
-    if (!row || row.kind !== "deploy" || !row.whenMs)
-      return ""
-    return Model.relativeTime(row.whenMs, root.nowMs)
-  }
-
-  function activityStatusLabel(row) {
-    if (!row)
-      return ""
-    if (row.kind === "deploy")
-      return deployStatusLabel(row)
-    if (row.alarming)
-      return "Alert"
-    return ""
-  }
-
-  function activityTimeLabel(row) {
-    if (!row)
-      return ""
-    if (row.kind === "deploy")
-      return deployTimeLabel(row)
-    return ""
-  }
-
   function activityStatusColor(row) {
     if (!row)
       return foreground
-    if (row.kind === "deploy")
-      return deployStatusColor(row)
-    if (row.alarming)
+    if (row.failed || row.alarming)
       return urgent
     return accent
   }
@@ -622,18 +451,6 @@ Panel {
 
 
 
-  IpcHandler {
-    enabled: !!root.hostWidget && root.hostWidget.ownsIpc
-    target: root.ipcTarget
-
-    function open(): void { root.openFromHotkey() }
-    function close(): void { root.close() }
-    function show(): void { root.openFromHotkey() }
-    function hide(): void { root.close() }
-    function toggle(): void { root.toggle() }
-    function refresh(): string { root.refresh(); return "ok" }
-  }
-
   KeyboardPanel {
     id: panel
     anchorItem: root.anchorItem
@@ -643,7 +460,7 @@ Panel {
     focusTarget: keyCatcher
     contentWidth: root.detailOpen ? root.expandedWidth : root.mainWidth
     contentHeight: panel.fittedContentHeight(
-      Math.max(column.implicitHeight, root.detailOpen ? detailColumn.implicitHeight : 0),
+      Math.max(column.implicitHeight, root.detailOpen ? detailPane.contentImplicitHeight : 0),
       Theme.space(root.detailOpen ? 820 : 520))
 
     Behavior on contentWidth {
@@ -728,135 +545,18 @@ Panel {
             }
           }
 
-          Item {
+          RequestsChart {
             id: requestsChart
             visible: cf && cf.analytics && cf.analytics.loaded
             width: parent.width
-            implicitHeight: requestsFrame.height + (requestsLegend.visible ? requestsLegend.height / 2 : 0)
-            readonly property var hours: {
-              var series = cf && cf.analytics ? cf.analytics.requestHours : []
-              return series && series.length ? series : []
-            }
-            readonly property string totalText: cf && cf.analytics
-              ? Model.formatCount(cf.analytics.workerRequests)
-              : "—"
-            readonly property string errorText: cf && cf.analytics
-              ? Model.formatCount(cf.analytics.workerErrors)
-              : "—"
-            readonly property int errorCount: cf && cf.analytics ? (Number(cf.analytics.workerErrors) || 0) : 0
-
-            Rectangle {
-              id: requestsFrame
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.top: parent.top
-              anchors.topMargin: requestsLegend.visible ? requestsLegend.height / 2 : 0
-              height: Theme.font.display + Theme.space(72)
-              color: "transparent"
-              radius: Theme.space(8)
-              border.width: 1
-              border.color: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
-              antialiasing: true
-            }
-
-            Item {
-              id: requestsLegend
-              x: Theme.space(14)
-              y: 0
-              width: requestsLegendText.implicitWidth + Theme.space(8)
-              height: Math.max(1, requestsLegendText.implicitHeight)
-              visible: requestsChart.visible
-
-              Rectangle {
-                anchors.fill: parent
-                color: Theme.popups.background
-              }
-
-              Text {
-                id: requestsLegendText
-                x: Theme.space(4)
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: "24h requests"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Theme.font.caption
-                font.bold: true
-              }
-            }
-
-            Text {
-              id: requestTotal
-              anchors.left: requestsFrame.left
-              anchors.leftMargin: Theme.space(14)
-              anchors.top: requestsFrame.top
-              anchors.topMargin: Theme.space(10)
-              textFormat: Text.PlainText
-              text: requestsChart.totalText
-              color: root.accent
-              font.family: root.fontFamily
-              font.pixelSize: Theme.font.display
-              font.bold: true
-            }
-
-            Text {
-              anchors.right: requestsFrame.right
-              anchors.rightMargin: Theme.space(14)
-              anchors.verticalCenter: requestTotal.verticalCenter
-              textFormat: Text.PlainText
-              text: requestsChart.errorText
-              color: requestsChart.errorCount > 0 ? root.urgent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Theme.font.display
-              font.bold: true
-            }
-
-            Canvas {
-              id: requestBars
-              anchors.left: requestsFrame.left
-              anchors.right: requestsFrame.right
-              anchors.bottom: requestsFrame.bottom
-              anchors.leftMargin: Theme.space(14)
-              anchors.rightMargin: Theme.space(14)
-              anchors.bottomMargin: Theme.space(12)
-              height: Theme.space(36)
-              antialiasing: true
-
-              property var hours: requestsChart.hours
-              onHoursChanged: requestPaint()
-              onWidthChanged: requestPaint()
-              onHeightChanged: requestPaint()
-              onVisibleChanged: if (visible) requestPaint()
-              Component.onCompleted: requestPaint()
-
-              onPaint: {
-                var ctx = getContext("2d")
-                if (ctx.reset) ctx.reset()
-                ctx.clearRect(0, 0, width, height)
-                var series = hours || []
-                var n = series.length
-                if (n < 1 || width < 4 || height < 4) return
-                var maxV = 0
-                var i
-                for (i = 0; i < n; i++)
-                  maxV = Math.max(maxV, Number(series[i]) || 0)
-                var gap = 2
-                var barW = Math.max(1, (width - gap * (n - 1)) / n)
-                ctx.fillStyle = root.accent
-                for (i = 0; i < n; i++) {
-                  var value = Number(series[i]) || 0
-                  var barH = maxV > 0 ? Math.max(value > 0 ? 2 : 0, (value / maxV) * height) : 0
-                  var x = i * (barW + gap)
-                  if (barH > 0)
-                    ctx.fillRect(x, height - barH, barW, barH)
-                  else {
-                    ctx.globalAlpha = 0.35
-                    ctx.fillRect(x, height - 1, barW, 1)
-                    ctx.globalAlpha = 1
-                  }
-                }
-              }
-            }
+            hours: cf && cf.analytics && cf.analytics.requestHours ? cf.analytics.requestHours : []
+            totalText: cf && cf.analytics ? Model.formatCount(cf.analytics.workerRequests) : "—"
+            errorText: cf && cf.analytics ? Model.formatCount(cf.analytics.workerErrors) : "—"
+            errorCount: cf && cf.analytics ? (Number(cf.analytics.workerErrors) || 0) : 0
+            accent: root.accent
+            urgent: root.urgent
+            dim: root.dim
+            fontFamily: root.fontFamily
           }
 
           Flow {
@@ -1053,559 +753,15 @@ Panel {
         color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
       }
 
-      Item {
+      DetailPane {
         id: detailPane
+        panelRoot: root
         anchors.left: panelFlick.right
         anchors.leftMargin: root.detailGap
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         width: Math.max(0, keyCatcher.width - panelFlick.width - root.detailGap)
-        visible: width > 0
-        clip: true
-
-        readonly property string kind: root.shownDetail.kind
-        readonly property bool itemMode: root.shownDetail.name !== ""
-        readonly property color tone: itemMode && root.detailItem && root.detailItem.alarming
-          ? root.urgent : root.statTone({ target: kind })
-
-        Flickable {
-          id: detailFlick
-          width: root.detailInnerWidth
-          height: parent.height
-          contentWidth: width
-          contentHeight: detailColumn.implicitHeight
-          clip: true
-          boundsBehavior: Flickable.StopAtBounds
-          flickableDirection: Flickable.VerticalFlick
-          interactive: contentHeight > height
-          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-          Column {
-            id: detailColumn
-            width: detailFlick.width
-            spacing: Theme.space(12)
-
-            RowLayout {
-              width: parent.width
-              spacing: Theme.spacing.md
-
-              PaneButton {
-                visible: detailPane.itemMode && root.shownDetail.from !== ""
-                glyph: "\uf053"
-                onClicked: root.stepBack()
-              }
-
-              Item {
-                Layout.preferredWidth: 34
-                Layout.preferredHeight: 34
-
-                Rectangle {
-                  anchors.fill: parent
-                  radius: Theme.cornerRadius
-                  color: Qt.rgba(detailPane.tone.r, detailPane.tone.g, detailPane.tone.b, 0.14)
-                }
-
-                Text {
-                  anchors.centerIn: parent
-                  textFormat: Text.PlainText
-                  text: Model.glyphFor(detailPane.kind)
-                  color: detailPane.tone
-                  font.family: root.fontFamily
-                  font.pixelSize: Theme.font.title
-                  font.bold: true
-                }
-              }
-
-              ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 0
-
-                Text {
-                  Layout.fillWidth: true
-                  textFormat: Text.PlainText
-                  text: detailPane.itemMode ? root.shownDetail.name : Model.typeLabel(detailPane.kind)
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Theme.font.title
-                  font.bold: true
-                  elide: Text.ElideRight
-                }
-
-                Text {
-                  Layout.fillWidth: true
-                  textFormat: Text.PlainText
-                  text: detailPane.itemMode
-                    ? Model.typeName(detailPane.kind)
-                    : root.detailListRows.length + " total, busiest first"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Theme.font.caption
-                  font.bold: true
-                  elide: Text.ElideRight
-                }
-              }
-
-              PaneButton {
-                glyph: "\uf00d"
-                onClicked: root.detail = null
-              }
-            }
-
-            Column {
-              width: parent.width
-              spacing: 0
-              visible: !detailPane.itemMode
-
-              Repeater {
-                model: root.detailListRows
-
-                ResourceEntry {
-                  required property var modelData
-                  required property int index
-                  width: detailColumn.width
-                  row: modelData
-                  pills: root.detailListPills[index] || []
-                  showDivider: index < root.detailListRows.length - 1
-                }
-              }
-            }
-
-            Column {
-              width: parent.width
-              spacing: Theme.space(10)
-              visible: detailPane.itemMode
-
-              Repeater {
-                model: root.detailFieldRows
-
-                RowLayout {
-                  required property var modelData
-                  width: detailColumn.width
-                  spacing: Theme.spacing.md
-
-                  Text {
-                    Layout.preferredWidth: Theme.space(96)
-                    Layout.alignment: Qt.AlignTop
-                    textFormat: Text.PlainText
-                    text: modelData.label
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Theme.font.caption
-                    font.bold: true
-                    elide: Text.ElideRight
-                  }
-
-                  Text {
-                    Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignTop
-                    textFormat: Text.PlainText
-                    text: modelData.value
-                    color: modelData.alarming ? root.urgent : root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Theme.font.body
-                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                  }
-                }
-              }
-
-              Text {
-                width: parent.width
-                visible: root.detailFieldRows.length === 0
-                textFormat: Text.PlainText
-                text: root.detailItem ? "Nothing more to show" : "No longer exists"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Theme.font.body
-              }
-            }
-
-            Column {
-              width: parent.width
-              spacing: Theme.space(8)
-              visible: detailPane.itemMode && detailPane.kind === "zone"
-
-              PanelSectionHeader {
-                width: parent.width
-                text: root.zoneInfoEntry && root.zoneInfoEntry.loading ? "SECURITY  \u2026" : "SECURITY"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
-
-              Grid {
-                id: securityGrid
-                width: parent.width
-                columns: 2
-                columnSpacing: Theme.spacing.lg
-                rowSpacing: Theme.space(6)
-
-                Repeater {
-                  model: root.securityRows
-
-                  RowLayout {
-                    required property var modelData
-                    width: (securityGrid.width - securityGrid.columnSpacing) / 2
-                    spacing: Theme.spacing.md
-
-                    Text {
-                      Layout.preferredWidth: root.securityLabelWidth
-                      textFormat: Text.PlainText
-                      text: modelData.label
-                      color: root.dim
-                      font: root.pillMetrics.font
-                      elide: Text.ElideRight
-                    }
-
-                    PillRow {
-                      pills: [modelData.pill]
-                      widths: [root.securityPillWidth]
-                    }
-
-                    Item { Layout.fillWidth: true }
-                  }
-                }
-              }
-
-              Text {
-                width: parent.width
-                visible: !!(root.zoneInfoEntry && root.zoneInfoEntry.error)
-                textFormat: Text.PlainText
-                text: root.zoneInfoEntry ? root.zoneInfoEntry.error : ""
-                color: root.urgent
-                font.family: root.fontFamily
-                font.pixelSize: Theme.font.caption
-                wrapMode: Text.WordWrap
-              }
-            }
-
-            Column {
-              width: parent.width
-              spacing: 0
-              visible: detailPane.itemMode && root.detailHosts.length > 0
-
-              RowLayout {
-                width: parent.width
-                spacing: Theme.spacing.md
-
-                PanelSectionHeader {
-                  Layout.fillWidth: true
-                  text: "UPTIME"
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                }
-
-                PaneButton {
-                  glyph: "\uf021"
-                  onClicked: root.recheckAll()
-                }
-              }
-
-              Repeater {
-                model: root.detailHosts
-
-                HostEntry {
-                  required property var modelData
-                  required property int index
-                  width: detailColumn.width
-                  host: modelData.host
-                  proxied: modelData.proxied
-                  pills: root.hostPills[index] || []
-                }
-              }
-            }
-          }
-        }
       }
-    }
-  }
-
-  component PaneButton: Rectangle {
-    id: paneButton
-    property string glyph: ""
-    signal clicked()
-
-    Layout.preferredWidth: 28
-    Layout.preferredHeight: 28
-    Layout.alignment: Qt.AlignVCenter
-    radius: Theme.cornerRadius
-    color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, buttonMouse.containsMouse ? 0.12 : 0.06)
-
-    Text {
-      anchors.centerIn: parent
-      textFormat: Text.PlainText
-      text: paneButton.glyph
-      color: root.foreground
-      font.family: root.fontFamily
-      font.pixelSize: Theme.font.caption
-    }
-
-    MouseArea {
-      id: buttonMouse
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: paneButton.clicked()
-    }
-  }
-
-  component PillRow: Row {
-    id: pillRow
-    property var pills: []
-    property var widths: []
-    spacing: Theme.space(4)
-
-    Repeater {
-      model: pillRow.pills
-
-      Rectangle {
-        id: pillBox
-        required property var modelData
-        required property int index
-        readonly property color tone: root.toneColor(modelData.tone)
-        width: pillRow.widths[index] || 0
-        height: pillLabel.implicitHeight + Theme.space(4)
-        visible: width > 0
-        radius: Theme.cornerRadius
-        color: modelData.text === ""
-          ? "transparent"
-          : Qt.rgba(tone.r, tone.g, tone.b, modelData.tone ? 0.16 : 0.08)
-
-        Text {
-          id: pillLabel
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: pillBox.modelData.text
-          color: pillBox.tone
-          opacity: pillBox.modelData.tone ? 1 : 0.75
-          font: root.pillMetrics.font
-        }
-      }
-    }
-  }
-
-  component HostEntry: Item {
-    id: hostEntry
-    property string host: ""
-    property bool proxied: true
-    property var pills: []
-
-    implicitHeight: hostLayout.implicitHeight + Theme.spacing.md
-
-    Rectangle {
-      anchors.fill: parent
-      radius: Theme.cornerRadius
-      visible: hostMouse.containsMouse
-      color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
-    }
-
-    RowLayout {
-      id: hostLayout
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      spacing: Theme.spacing.md
-
-      Text {
-        Layout.fillWidth: true
-        textFormat: Text.PlainText
-        text: hostEntry.host
-        color: root.foreground
-        opacity: hostEntry.proxied ? 1 : 0.6
-        font.family: root.fontFamily
-        font.pixelSize: Theme.font.body
-        elide: Text.ElideMiddle
-      }
-
-      PillRow {
-        pills: hostEntry.pills
-        widths: root.hostColumnWidths
-      }
-    }
-
-    MouseArea {
-      id: hostMouse
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: if (cf) cf.checkHosts([hostEntry.host], true)
-    }
-  }
-
-  component ResourceEntry: Item {
-    id: entry
-    property var row: null
-    property var pills: []
-    property bool showDivider: true
-    readonly property color tone: row && row.alarming ? root.urgent : root.statTone({ target: row ? row.kind : "" })
-    readonly property string subtitle: row && row.liveHost && row.liveHost !== row.name ? String(row.liveHost) : ""
-
-    implicitHeight: entryLayout.implicitHeight + Theme.spacing.lg + (showDivider ? 1 : 0)
-
-    Rectangle {
-      anchors.fill: parent
-      anchors.bottomMargin: entry.showDivider ? 1 : 0
-      radius: Theme.cornerRadius
-      visible: entryMouse.containsMouse
-      color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
-    }
-
-    RowLayout {
-      id: entryLayout
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.top: parent.top
-      anchors.topMargin: Theme.spacing.sm
-      spacing: Theme.spacing.md
-
-      Item {
-        Layout.preferredWidth: 28
-        Layout.preferredHeight: 28
-        Layout.alignment: Qt.AlignVCenter
-
-        Rectangle {
-          anchors.fill: parent
-          radius: Theme.cornerRadius
-          color: Qt.rgba(entry.tone.r, entry.tone.g, entry.tone.b, 0.14)
-        }
-
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: Model.glyphFor(entry.row ? entry.row.kind : "")
-          color: entry.tone
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.body
-          font.bold: true
-        }
-      }
-
-      ColumnLayout {
-        Layout.fillWidth: true
-        Layout.alignment: Qt.AlignVCenter
-        spacing: 0
-
-        Text {
-          Layout.fillWidth: true
-          textFormat: Text.PlainText
-          text: entry.row ? String(entry.row.name || "") : ""
-          color: entry.row && entry.row.alarming ? root.urgent : root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.body
-          font.bold: true
-          elide: Text.ElideRight
-        }
-
-        Text {
-          Layout.fillWidth: true
-          visible: entry.subtitle !== ""
-          textFormat: Text.PlainText
-          text: entry.subtitle
-          color: root.dim
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.caption
-          elide: Text.ElideRight
-        }
-      }
-
-      PillRow {
-        Layout.alignment: Qt.AlignVCenter
-        pills: entry.pills
-        widths: root.listColumnWidths
-      }
-    }
-
-    Rectangle {
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.bottom: parent.bottom
-      visible: entry.showDivider
-      height: 1
-      color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
-    }
-
-    MouseArea {
-      id: entryMouse
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: root.showItem(entry.row, root.shownDetail.kind)
-    }
-  }
-
-  component StatTile: Item {
-    id: tile
-    property string value: ""
-    property string label: ""
-    property color valueColor: root.accent
-    property bool clickable: false
-    property bool selected: false
-
-    signal clicked()
-
-    implicitWidth: Theme.space(108)
-    implicitHeight: Theme.font.heading + Theme.space(56)
-
-    Rectangle {
-      id: frame
-      anchors.fill: parent
-      anchors.topMargin: legendChip.visible ? legendChip.height / 2 : 0
-      color: "transparent"
-      radius: Theme.space(8)
-      border.width: tile.selected ? 2 : 1
-      border.color: tile.selected ? tile.valueColor : Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
-      antialiasing: true
-    }
-
-    Item {
-      id: legendChip
-      x: Theme.space(8)
-      y: 0
-      width: Math.min(legendTextItem.implicitWidth + Theme.space(8), Math.max(Theme.space(28), tile.width - Theme.space(12)))
-      height: Math.max(1, legendTextItem.implicitHeight)
-      visible: tile.label !== ""
-
-      Rectangle {
-        anchors.fill: parent
-        color: Theme.popups.background
-      }
-
-      Text {
-        id: legendTextItem
-        x: Theme.space(4)
-        width: Math.max(1, parent.width - Theme.space(8))
-        anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
-        text: tile.label
-        color: root.dim
-        font.family: root.fontFamily
-        font.pixelSize: Theme.font.caption
-        font.bold: true
-        elide: Text.ElideRight
-      }
-    }
-
-    Text {
-      anchors.fill: frame
-      anchors.leftMargin: Theme.space(8)
-      anchors.rightMargin: Theme.space(8)
-      textFormat: Text.PlainText
-      text: tile.value
-      color: tile.valueColor
-      font.family: root.fontFamily
-      font.pixelSize: Theme.font.display
-      font.bold: true
-      horizontalAlignment: Text.AlignHCenter
-      verticalAlignment: Text.AlignVCenter
-      elide: Text.ElideRight
-      fontSizeMode: Text.HorizontalFit
-      minimumPixelSize: Theme.font.body
-    }
-
-    MouseArea {
-      anchors.fill: parent
-      enabled: tile.clickable
-      hoverEnabled: enabled
-      cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-      onClicked: tile.clicked()
     }
   }
 }

@@ -12,8 +12,6 @@ Item {
     property var shell: null
     property int hoverPanelWidth: 0
 
-    readonly property string cacheKey: "evo.panels.network.stats"
-
     readonly property string script: Util.evoshellScript(Quickshell.env("HOME"), shell, "evo-bar-network")
     readonly property bool active: host && host.opened === true
     readonly property int bodyFont: Theme.fontSize3xl
@@ -162,17 +160,16 @@ Item {
             upHistory = data.upHistory.slice()
     }
 
+    property var cachedData: null
+
     function syncFromBar() {
         if (lastByteSampleMs > 0)
             return
-        if (shell)
-            applyThroughputCache(Util.hoverPanelCacheRead(shell, cacheKey))
+        applyThroughputCache(cachedData)
     }
 
     function bootstrapFromCache() {
-        if (!shell)
-            return
-        var cached = Util.hoverPanelCacheRead(shell, cacheKey)
+        var cached = cachedData
         if (!cached || typeof cached !== "object")
             return
         if (cached.iface) {
@@ -185,7 +182,7 @@ Item {
     }
 
     function publishCache(data) {
-        if (!shell || !data || typeof data !== "object" || !data.iface)
+        if (!data || typeof data !== "object" || !data.iface)
             return
         if (hasTransferStats && lastByteSampleMs > 0) {
             data.network_download_bps = networkDownloadRate
@@ -193,22 +190,19 @@ Item {
             data.downHistory = downHistory
             data.upHistory = upHistory
             data.connected = true
-        } else {
-            var existing = Util.hoverPanelCacheRead(shell, cacheKey)
-            if (existing && typeof existing === "object") {
-                if (existing.downHistory)
-                    data.downHistory = existing.downHistory
-                if (existing.upHistory)
-                    data.upHistory = existing.upHistory
-                if (existing.network_download_bps !== undefined)
-                    data.network_download_bps = existing.network_download_bps
-                if (existing.network_upload_bps !== undefined)
-                    data.network_upload_bps = existing.network_upload_bps
-                if (existing.connected !== undefined)
-                    data.connected = existing.connected
-            }
+        } else if (cachedData && typeof cachedData === "object") {
+            if (cachedData.downHistory)
+                data.downHistory = cachedData.downHistory
+            if (cachedData.upHistory)
+                data.upHistory = cachedData.upHistory
+            if (cachedData.network_download_bps !== undefined)
+                data.network_download_bps = cachedData.network_download_bps
+            if (cachedData.network_upload_bps !== undefined)
+                data.network_upload_bps = cachedData.network_upload_bps
+            if (cachedData.connected !== undefined)
+                data.connected = cachedData.connected
         }
-        Util.hoverPanelCacheWrite(shell, cacheKey, data)
+        cachedData = data
     }
 
     function onDeactivated() {

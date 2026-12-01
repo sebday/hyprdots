@@ -1,4 +1,5 @@
 module qs.ui
+ActionHintsBar 1.0 ActionHintsBar.qml
 ActionsMenu 1.0 ActionsMenu.qml
 singleton Border 1.0 Border.qml
 BarIconButton 1.0 BarIconButton.qml
@@ -6,10 +7,10 @@ BarWidget 1.0 BarWidget.qml
 PanelHost 1.0 PanelHost.qml
 BorderSurface 1.0 BorderSurface.qml
 Button 1.0 Button.qml
+FieldsetBox 1.0 FieldsetBox.qml
 OpticalGlyph 1.0 OpticalGlyph.qml
 Panel 1.0 Panel.qml
 PanelActionButton 1.0 PanelActionButton.qml
-PanelController 1.0 PanelController.qml
 PanelHero 1.0 PanelHero.qml
 PanelKeyCatcher 1.0 PanelKeyCatcher.qml
 PanelSectionHeader 1.0 PanelSectionHeader.qml
@@ -18,6 +19,8 @@ PanelSlider 1.0 PanelSlider.qml
 SlideLifecycle 1.0 SlideLifecycle.qml
 PanelToolTip 1.0 PanelToolTip.qml
 PopupCard 1.0 PopupCard.qml
+StatTile 1.0 StatTile.qml
+StatusPill 1.0 StatusPill.qml
 TextField 1.0 TextField.qml
 Toggle 1.0 Toggle.qml
 ToggleSwitch 1.0 ToggleSwitch.qml

@@ -11,27 +11,8 @@ Item {
     property bool opened: false
     property var openScreen: null
 
-    // Qt names screens by model, so identical panels never match a connector.
-    function focusedScreen() {
-        var screens = Quickshell.screens
-        var monitor = Hyprland.focusedMonitor
-        if (!monitor)
-            return screens.length > 0 ? screens[0] : null
-        var name = String(monitor.name || "")
-        for (var i = 0; i < screens.length; i++) {
-            if (screens[i] && String(screens[i].name || "") === name)
-                return screens[i]
-        }
-        for (var j = 0; j < screens.length; j++) {
-            var screen = screens[j]
-            if (screen && screen.x === monitor.x && screen.y === monitor.y)
-                return screen
-        }
-        return screens.length > 0 ? screens[0] : null
-    }
-
     function open(payloadJson) {
-        openScreen = focusedScreen()
+        openScreen = Util.focusedScreen()
         opened = true
         calcContent.onActivated()
     }

@@ -12,11 +12,6 @@ source "$SCRIPT_DIR/evo-theme-lib"
 
 BRAVE_POLICY_DIR="${BRAVE_POLICY_DIR:-/etc/brave/policies/managed}"
 
-hex_strip() {
-    local value="$1"
-    printf '%s' "${value#\#}" | tr '[:upper:]' '[:lower:]'
-}
-
 hex_to_rgb_csv() {
     local hex="$1"
     hex=$(hex_strip "$hex")

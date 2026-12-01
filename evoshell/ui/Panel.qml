@@ -2,10 +2,9 @@ import QtQuick
 import Quickshell.Io
 import qs.commons
 
-// Base item for plugin popup widgets. Many first-party plugins expose a bar
-// button plus a popup from one QML entry point; this base owns the shared
-// IPC-backed open/close lifecycle while implementations own button behavior,
-// keyboard navigation, and content.
+// Base item for plugin popup widgets. Owns the shared open/close lifecycle
+// and IPC wiring while implementations own button behavior, keyboard
+// navigation, and content.
 Item {
   id: root
 
@@ -14,25 +13,32 @@ Item {
   property var settings: ({})
   property string ipcTarget: ""
   property bool manageIpc: true
-  property alias controller: panelController
   property bool popoutSwitching: false
   property bool popoutSwitchClosing: false
 
-  readonly property bool opened: panelController.open
+  property bool _opened: false
+  readonly property bool opened: _opened
   readonly property color barForeground: bar ? bar.barForeground : Theme.foreground
 
-  function open() { panelController.show() }
-  function close() { panelController.hide() }
+  // Compatibility shim for panels calling root.controller.show()/hide().
+  readonly property QtObject controller: QtObject {
+    readonly property bool open: root._opened
+    function show() { if (!root._opened) root._opened = true }
+    function hide() { root._opened = false }
+    function toggle() { root._opened = !root._opened }
+  }
+
+  function open() { controller.show() }
+  function openFromHotkey() { open() }
+  function close() { controller.hide() }
+  function refresh() {}
   function closeForPopoutSwitch() {
     popoutSwitchClosing = true
     close()
     Qt.callLater(function() { popoutSwitchClosing = false })
   }
   function toggle() { opened ? close() : open() }
-  function switchPanel(direction) {
-    if (bar && typeof bar.switchPanelFrom === "function") return bar.switchPanelFrom(root, direction)
-    return false
-  }
+  function switchPanel(direction) { return false }
 
   // Read a single value from this panel's inline shell.json entry, with a
   // fallback for missing/null values. Matches BarWidget.setting().
@@ -41,19 +47,15 @@ Item {
     return value === undefined || value === null ? fallback : value
   }
 
-  PanelController {
-    id: panelController
-  }
-
   IpcHandler {
     enabled: root.manageIpc && root.ipcTarget !== ""
     target: root.ipcTarget
 
-    function open(): void { root.open() }
+    function open(): void { root.openFromHotkey() }
     function close(): void { root.close() }
-    function show(): void { root.open() }
+    function show(): void { root.openFromHotkey() }
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
+    function refresh(): string { root.refresh(); return "ok" }
   }
-
 }

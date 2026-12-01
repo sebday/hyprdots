@@ -22,8 +22,8 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Theme.font.family
 
-  readonly property string statusScript: Qt.resolvedUrl("bin/secmon-status").toString().replace("file://", "")
-  readonly property string agentScript: Qt.resolvedUrl("bin/secmon-baseline-agent").toString().replace("file://", "")
+  readonly property string statusScript: Util.localPath(Qt.resolvedUrl("bin/secmon-status"))
+  readonly property string agentScript: Util.localPath(Qt.resolvedUrl("bin/secmon-baseline-agent"))
   readonly property string host: String(setting("host", "zotac"))
   readonly property int backgroundPollMs: Math.max(60, parseInt(setting("refreshIntervalSec", 300), 10) || 300) * 1000
   readonly property int openPollMs: 60000
@@ -364,60 +364,9 @@ Panel {
     }
   }
 
-  component Fieldset: Item {
-    id: fieldset
-    property string legend: ""
-    property real contentHeight: 0
-    default property alias contentData: body.data
-
-    implicitHeight: contentHeight + Theme.space(32) + (legendChip.visible ? legendChip.height / 2 : 0)
-
-    Rectangle {
-      id: frame
-      anchors.fill: parent
-      anchors.topMargin: legendChip.visible ? legendChip.height / 2 : 0
-      color: "transparent"
-      radius: Theme.space(8)
-      border.width: 1
-      border.color: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
-      antialiasing: true
-    }
-
-    Item {
-      id: legendChip
-      x: Theme.space(14)
-      width: legendText.implicitWidth + Theme.space(8)
-      height: Math.max(1, legendText.implicitHeight)
-      visible: fieldset.legend !== ""
-
-      Rectangle {
-        anchors.fill: parent
-        color: Theme.popups.background
-      }
-
-      Text {
-        id: legendText
-        x: Theme.space(4)
-        anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
-        text: fieldset.legend
-        color: root.dim
-        font.family: root.fontFamily
-        font.pixelSize: Theme.font.caption
-        font.bold: true
-      }
-    }
-
-    Item {
-      id: body
-      anchors.left: frame.left
-      anchors.right: frame.right
-      anchors.top: frame.top
-      anchors.leftMargin: Theme.space(12)
-      anchors.rightMargin: Theme.space(12)
-      anchors.topMargin: Theme.space(16)
-      height: fieldset.contentHeight
-    }
+  component Fieldset: FieldsetBox {
+    legendColor: root.dim
+    fontFamily: root.fontFamily
   }
 
   component HeaderIconButton: MouseArea {

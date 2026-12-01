@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Shared evoshell storage paths and JSON helpers.
 
+[[ -n "${_EVO_STORAGE_LIB_LOADED:-}" ]] && return 0
+_EVO_STORAGE_LIB_LOADED=1
+
 _evo_storage_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 source "${_evo_storage_lib_dir}/evo-paths-lib"

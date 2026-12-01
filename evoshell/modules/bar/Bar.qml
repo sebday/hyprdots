@@ -279,8 +279,6 @@ Scope {
     property var activePopout: null
 
     function requestPopout(owner) {
-        if (shell && shell.hoverPanelId && typeof shell.hide === "function")
-            shell.hide(shell.hoverPanelId)
         if (activePopout && activePopout !== owner && typeof activePopout.close === "function")
             activePopout.close()
         activePopout = owner
@@ -381,14 +379,12 @@ Scope {
             Rectangle {
                 anchors.fill: parent
                 color: Theme.background
-                opacity: root.shell && root.shell.hoverPanelId ? 1.0 : Theme.surfaceOpacityInactive
+                opacity: Theme.surfaceOpacityInactive
             }
 
             MouseArea {
                 anchors.fill: parent
                 onClicked: {
-                    if (root.shell && root.shell.hoverPanelId && typeof root.shell.hide === "function")
-                        root.shell.hide(root.shell.hoverPanelId)
                     if (root.activePopout && typeof root.activePopout.close === "function")
                         root.activePopout.close()
                 }

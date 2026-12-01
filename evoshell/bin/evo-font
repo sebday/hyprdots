@@ -6,7 +6,7 @@ set -euo pipefail
 
 _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
-source "${_bin_dir}/evo-storage-lib"
+source "${_bin_dir}/evo-theme-lib"
 
 STATE_FILE="${FONT_CONFIG_JSON}"
 THEME_JSON="${EVOSHELL_STATE}/theme.json"
@@ -136,16 +136,7 @@ apply_gtk() {
     font_name=$(gtk_font_name "$family" "$size")
 
     for ini in "$HOME/.config/gtk-3.0/settings.ini" "$HOME/.config/gtk-4.0/settings.ini"; do
-        mkdir -p "$(dirname "$ini")"
-        if [[ -f "$ini" ]]; then
-            if grep -q '^gtk-font-name=' "$ini"; then
-                sed -i "s/^gtk-font-name=.*/gtk-font-name=${font_name}/" "$ini"
-            else
-                printf '\ngtk-font-name=%s\n' "$font_name" >>"$ini"
-            fi
-        else
-            printf '[Settings]\ngtk-font-name=%s\n' "$font_name" >"$ini"
-        fi
+        themes_ini_set "$ini" gtk-font-name "$font_name"
     done
 
     gsettings set "$GKEY_SCHEMA" font-name "$font_name" 2>/dev/null || true

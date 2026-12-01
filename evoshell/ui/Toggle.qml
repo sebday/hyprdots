@@ -18,11 +18,14 @@ BorderSurface {
   property string label: ""
   property string description: ""
   property bool checked: false
+  property bool enabled: true
+  property bool compact: false
 
   // Panel-cursor flag. Same role as Button.hasCursor:
   // panels with their own keyboard cursor bind this to drive the highlight
   // separately from activeFocus. Visuals use the same hover-cursor tokens.
   property bool hasCursor: false
+  property bool keyboardSelected: false
 
   // Switch shape follows the theme by default: pill on round, square on sharp.
   // Override per-instance if a caller wants the opposite.
@@ -37,16 +40,19 @@ BorderSurface {
   signal clicked()
   signal hovered(bool isHovered)
 
-  activeFocusOnTab: true
-  Keys.onReturnPressed: root.clicked()
-  Keys.onEnterPressed: root.clicked()
-  Keys.onSpacePressed: root.clicked()
+  activeFocusOnTab: enabled
+  Keys.onReturnPressed: if (enabled) root.clicked()
+  Keys.onEnterPressed: if (enabled) root.clicked()
+  Keys.onSpacePressed: if (enabled) root.clicked()
 
-  implicitHeight: Math.max(54, content.implicitHeight + Theme.spacing.huge)
+  implicitHeight: compact
+    ? Math.max(Theme.space(34), content.implicitHeight + Theme.spacing.md * 2)
+    : Math.max(54, content.implicitHeight + Theme.spacing.huge)
   implicitWidth: Theme.space(240)
   radius: Theme.cornerRadius
+  opacity: enabled ? 1 : Theme.opacityDisabled
 
-  readonly property bool _hot: hasCursor || mouse.containsMouse
+  readonly property bool _hot: hasCursor || keyboardSelected || (enabled && mouse.containsMouse)
   readonly property var _borderSpec: Border.controlSpec(activeFocus ? "focus" : (_hot ? "hover-cursor" : "normal"), foreground, accent)
 
   color: Theme.controlFill(activeFocus, _hot, foreground, accent)
@@ -106,6 +112,7 @@ BorderSurface {
   MouseArea {
     id: mouse
     anchors.fill: parent
+    enabled: root.enabled
     hoverEnabled: true
     cursorShape: Qt.PointingHandCursor
     onClicked: root.clicked()

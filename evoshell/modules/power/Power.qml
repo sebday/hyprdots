@@ -37,32 +37,9 @@ Item {
     { name: "Shutdown", icon: "󰐥", command: [evo, "system", "shutdown"] }
   ]
 
-  function focusedScreen() {
-    var screens = Quickshell.screens
-    var monitor = Hyprland.focusedMonitor
-    if (!monitor)
-      return screens.length > 0 ? screens[0] : null
-    var name = String(monitor.name || "")
-    for (var i = 0; i < screens.length; i++) {
-      if (screens[i] && String(screens[i].name || "") === name)
-        return screens[i]
-    }
-    for (var j = 0; j < screens.length; j++) {
-      var screen = screens[j]
-      if (screen && screen.x === monitor.x && screen.y === monitor.y)
-        return screen
-    }
-    return screens.length > 0 ? screens[0] : null
-  }
-
   function open(payloadJson) {
-    if (shell) {
-      shell.hide("evo.sys.menu")
-      shell.hide("evo.sys.clipboard")
-      shell.hide("evo.sys.runner")
-      shell.hide("evo.dock")
-    }
-    hostScreen = focusedScreen()
+    if (shell) shell.hideExclusiveOverlays("evo.power")
+    hostScreen = Util.focusedScreen()
     selectedIndex = 0
     life.show()
   }

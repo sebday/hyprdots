@@ -1,9 +1,5 @@
 .pragma library
 
-function namespaceFromId(id) {
-    return String(id || "").replace(/\./g, "-")
-}
-
 // Path discovery cannot see: the player lives in the evoplayer repo.
 var plugins = {
     "evo.panels.player": {
@@ -16,12 +12,6 @@ var plugins = {
         keepLoaded: true
     }
 }
-
-var panelPluginIds = [
-    "evo.sys.menu",
-    "evo.panels.network.stats",
-    "evo.panels.notifications"
-]
 
 var dashboardIds = ["evo.panels.player"]
 
@@ -152,8 +142,8 @@ function discoveredIdsWhere(discovered, predicate) {
     return out
 }
 
-function mergePanelPluginIds(base, overlay, discovered) {
-    var out = appendUnique(base.slice(), overlayObject(overlay).panelPluginIds)
+function mergePanelPluginIds(overlay, discovered) {
+    var out = appendUnique([], overlayObject(overlay).panelPluginIds)
     return appendUnique(out, discoveredIdsWhere(discovered, isPopupPlugin))
 }
 
@@ -170,211 +160,15 @@ function discoveredBarWidgets(discovered) {
     })
 }
 
-function extensionSettingsTabs(base, overlay) {
-    var out = base.slice()
-    var extra = overlayObject(overlay).settingsTabs
-    if (!Array.isArray(extra))
-        return out
-    var i
-    for (i = 0; i < extra.length; i++) {
-        if (extra[i])
-            out.push(extra[i])
-    }
-    return out
-}
-
-function extensionDashboardIds(base, overlay, discovered) {
-    var all = mergeDashboardIds(base, overlay, discovered)
-    var out = []
-    var i
-    for (i = 0; i < all.length; i++) {
-        if (all[i] !== "evo.panels.player")
-            out.push(all[i])
-    }
-    return out
-}
-
-function extensionTrayWidgets(overlay) {
-    var widgets = overlayObject(overlay).trayWidgets
-    if (!widgets || typeof widgets !== "object")
-        return {}
-    return widgets
-}
-
-var builtinTrayWidgetOrder = [
-    "volume",
-    "media",
-    "workspaces",
-    "notifications",
-    "network"
-]
-
-var builtinTrayWidgetLabels = {
-    workspaces: "Workspace",
-    volume: "Volume",
-    media: "Media",
-    audio: "Volume",
-    weather: "Weather",
-    github: "GitHub",
-    cursor: "Cursor",
-    notifications: "Notifications",
-    stocks: "Stocks",
-    cloudflare: "Cloudflare",
-    network: "Network"
-}
-
-var builtinTrayWidgetIcons = {
-    workspaces: "󰍹",
-    volume: "󰕾",
-    media: "󰍹",
-    weather: "󰖕",
-    github: "󰊤",
-    cursor: "󰍽",
-    notifications: "󰂚",
-    stocks: "󰄖",
-    cloudflare: "󰑐",
-    network: "󰛖"
-}
-
-var builtinBarChromeWidgetOrder = [
-    "workspaces"
-]
-
-var builtinBarChromeWidgetLabels = {
-    workspaces: "Workspace"
-}
-
-var builtinBarChromeWidgetIcons = {
-    workspaces: "󰍹"
-}
-
-function isBarChromeWidgetId(id) {
-    return builtinBarChromeWidgetOrder.indexOf(String(id || "")) >= 0
-}
-
-function barChromeWidgetSettingsLabel(id) {
-    var key = String(id || "")
-    if (builtinBarChromeWidgetLabels[key])
-        return builtinBarChromeWidgetLabels[key]
-    return key
-}
-
-function barChromeWidgetSettingsIcon(id) {
-    var key = String(id || "")
-    if (builtinBarChromeWidgetIcons[key])
-        return builtinBarChromeWidgetIcons[key]
-    return ""
-}
-
-function defaultBarChromeWidgetOrder() {
-    return builtinBarChromeWidgetOrder.slice()
-}
-
-function normalizeTrayWidgetId(id) {
-    var key = String(id || "")
-    if (key === "audio")
-        return "volume"
-    return key
-}
-
-var trayWidgetSecretIds = {
-    github: true,
-    cursor: true,
-    cloudflare: true
-}
-
-function trayWidgetSettingsOrder(overlay, configOrder) {
-    return resolveTrayWidgetOrder(overlay, configOrder)
-}
-
-function defaultTrayWidgetOrder(overlay) {
-    var order = builtinTrayWidgetOrder.slice()
-    var ext = extensionTrayWidgets(overlay)
-    var keys = Object.keys(ext)
-    var i, id
-    for (i = 0; i < keys.length; i++) {
-        id = keys[i]
-        if (order.indexOf(id) < 0)
-            order.push(id)
-    }
-    return order
-}
-
-function resolveTrayWidgetOrder(overlay, configOrder) {
-    var defaults = defaultTrayWidgetOrder(overlay)
-    if (!Array.isArray(configOrder) || configOrder.length === 0)
-        return defaults
-    var valid = {}
-    var out = []
-    var i, id
-    for (i = 0; i < defaults.length; i++)
-        valid[defaults[i]] = true
-    valid.volume = true
-    valid.media = true
-    for (i = 0; i < configOrder.length; i++) {
-        id = normalizeTrayWidgetId(configOrder[i])
-        if (valid[id] && out.indexOf(id) < 0)
-            out.push(id)
-    }
-    for (i = 0; i < defaults.length; i++) {
-        id = defaults[i]
-        if (out.indexOf(id) < 0)
-            out.push(id)
-    }
-    return out
-}
-
-function trayWidgetSettingsIcon(id, overlay) {
-    var key = normalizeTrayWidgetId(id)
-    var ext = extensionTrayWidgets(overlay)
-    if (ext[key] && ext[key].icon)
-        return String(ext[key].icon)
-    if (builtinTrayWidgetIcons[key])
-        return builtinTrayWidgetIcons[key]
-    return ""
-}
-
-function trayWidgetSettingsLabel(id, overlay) {
-    var key = String(id || "")
-    var ext = extensionTrayWidgets(overlay)
-    if (ext[key] && ext[key].label)
-        return String(ext[key].label)
-    if (builtinTrayWidgetLabels[key])
-        return builtinTrayWidgetLabels[key]
-    if (!key)
-        return ""
-    return key.charAt(0).toUpperCase() + key.slice(1)
-}
-
-function trayWidgetHasSecret(id) {
-    return trayWidgetSecretIds[String(id || "")] === true
-}
-
 function startupDashboardLabel(id, overlay) {
     var labels = overlayObject(overlay).startupDashboards
     if (labels && labels[id] && labels[id].label)
         return String(labels[id].label)
-    var kind = dashboardPinKind(id, overlay)
-    if (kind)
-        return kind.charAt(0).toUpperCase() + kind.slice(1)
     var parts = String(id || "").split(".")
     var last = parts[parts.length - 1] || String(id || "")
     if (!last)
         return String(id || "")
     return last.charAt(0).toUpperCase() + last.slice(1)
-}
-
-function extensionStartupDashboards(base, overlay, discovered) {
-    var ids = extensionDashboardIds(base, overlay, discovered)
-    var out = []
-    var i
-    for (i = 0; i < ids.length; i++) {
-        out.push({
-            id: ids[i],
-            label: startupDashboardLabel(ids[i], overlay)
-        })
-    }
-    return out
 }
 
 function evoBin(home) {
@@ -413,12 +207,4 @@ function systemMenuPanelEntries(home, overlay, discovered) {
         })
     }
     return out
-}
-
-function dashboardPinKind(id, overlay) {
-    if (id === "evo.panels.player") return "player"
-    var pins = overlayObject(overlay).dashboardPinKinds
-    if (pins && pins[id])
-        return String(pins[id])
-    return ""
 }

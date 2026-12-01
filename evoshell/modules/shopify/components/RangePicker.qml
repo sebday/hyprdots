@@ -1,6 +1,6 @@
 import QtQuick
 import qs.commons
-import "../Model.js" as Model
+import "../DateRange.js" as DateRange
 
 // Same control as the dashboard: a preset list and a calendar.
 // The first day click starts a range, the second completes it.
@@ -21,7 +21,7 @@ Item {
 
   signal chosen(string preset, string from, string to)
 
-  readonly property string today: Model.isoToday()
+  readonly property string today: DateRange.isoToday()
   readonly property int presetWidth: presetMetrics.advanceWidth("Last 30 days") + Theme.space(22)
 
   FontMetrics {
@@ -30,8 +30,8 @@ Item {
     font.pixelSize: Theme.font.body
     font.bold: true
   }
-  readonly property var shown: preset ? Model.rangeForPreset(preset, today) : ({ from: from, to: to })
-  readonly property string label: Model.rangeButtonLabel(preset, shown.from, shown.to)
+  readonly property var shown: preset ? DateRange.rangeForPreset(preset, today) : ({ from: from, to: to })
+  readonly property string label: DateRange.rangeButtonLabel(preset, shown.from, shown.to)
   property string pending: ""
   property string calMonth: ""
 
@@ -44,18 +44,18 @@ Item {
       return
     }
     root.pending = ""
-    root.calMonth = Model.startOfMonth(root.shown.to || root.today)
+    root.calMonth = DateRange.startOfMonth(root.shown.to || root.today)
     root.open = true
   }
 
   function shiftMonth(delta) {
-    var next = Model.addMonths(Model.startOfMonth(root.calMonth), delta)
-    if (!next || next > Model.startOfMonth(root.today)) return
+    var next = DateRange.addMonths(DateRange.startOfMonth(root.calMonth), delta)
+    if (!next || next > DateRange.startOfMonth(root.today)) return
     root.calMonth = next
   }
 
   function pickPreset(kind) {
-    var range = Model.rangeForPreset(kind, root.today)
+    var range = DateRange.rangeForPreset(kind, root.today)
     root.pending = ""
     root.open = false
     root.chosen(kind, range.from, range.to)
@@ -162,7 +162,7 @@ Item {
         spacing: Theme.space(2)
 
         Repeater {
-          model: Model.RANGE_PRESETS
+          model: DateRange.RANGE_PRESETS
 
           Rectangle {
             required property var modelData
@@ -226,7 +226,7 @@ Item {
           Text {
             width: parent.width
             textFormat: Text.PlainText
-            text: Model.monthTitle(root.calMonth)
+            text: DateRange.monthTitle(root.calMonth)
             horizontalAlignment: Text.AlignHCenter
             color: root.textColor
             font.family: root.fontFamily
@@ -237,7 +237,7 @@ Item {
           Text {
             width: parent.width
             textFormat: Text.PlainText
-            text: root.pending ? Model.formatDayLong(root.pending) + " –" : Model.rangeButtonLabel("", root.shown.from, root.shown.to)
+            text: root.pending ? DateRange.formatDayLong(root.pending) + " –" : DateRange.rangeButtonLabel("", root.shown.from, root.shown.to)
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
             color: root.mutedColor
@@ -249,8 +249,8 @@ Item {
         Text {
           id: nextMonth
           readonly property bool blocked: {
-            var next = Model.addMonths(Model.startOfMonth(root.calMonth), 1)
-            return !next || next > Model.startOfMonth(root.today)
+            var next = DateRange.addMonths(DateRange.startOfMonth(root.calMonth), 1)
+            return !next || next > DateRange.startOfMonth(root.today)
           }
           width: Theme.space(28)
           height: parent.height
@@ -296,7 +296,7 @@ Item {
         rowSpacing: Theme.space(2)
 
         Repeater {
-          model: Model.calendarDays(root.calMonth, root.shown.from, root.shown.to, root.pending, root.today)
+          model: DateRange.calendarDays(root.calMonth, root.shown.from, root.shown.to, root.pending, root.today)
 
           Rectangle {
             required property var modelData

@@ -134,31 +134,7 @@ Item {
       id: panel
       required property var modelData
       readonly property string screenName: modelData ? String(modelData.name || "") : ""
-      // Qt names screens by model, so three identical panels never match a
-      // Hyprland connector like "DP-1". Fall back to layout position.
-      function focusedScreen() {
-        var screens = Quickshell.screens
-        var monitor = Hyprland.focusedMonitor
-        if (!monitor)
-          return screens.length > 0 ? screens[0] : null
-        var name = String(monitor.name || "")
-        for (var i = 0; i < screens.length; i++) {
-          if (screens[i] && String(screens[i].name || "") === name)
-            return screens[i]
-        }
-        for (var j = 0; j < screens.length; j++) {
-          var screen = screens[j]
-          if (screen && screen.x === monitor.x && screen.y === monitor.y)
-            return screen
-        }
-        return screens.length > 0 ? screens[0] : null
-      }
-      readonly property bool showHere: {
-        var target = focusedScreen()
-        if (!target || !modelData) return false
-        return modelData === target
-          || (modelData.x === target.x && modelData.y === target.y)
-      }
+      readonly property bool showHere: Util.screenMatches(modelData, Util.focusedScreen())
 
       screen: modelData
       visible: root.opened && showHere
@@ -180,7 +156,7 @@ Item {
       anchors.bottom: parent.bottom
       anchors.bottomMargin: Theme.space(67)
       color: Util.alpha(Theme.background, 0.97)
-      borderSpec: Border.surfaceSpec("popups", "border", Theme.popups.border, Math.max(1, Theme.space(2)))
+      borderSpec: Border.flat(Theme.popups.border, Math.max(1, Theme.space(2)))
       radius: Theme.cornerRadius
       opacity: root.opened ? 1 : 0
 

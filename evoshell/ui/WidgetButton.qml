@@ -30,7 +30,6 @@ Item {
   property bool hasVisualContent: text !== ""
   property var revealHost: bar
   property string tooltipText: ""
-  property var registeredBar: null
 
   signal pressed(int button)
   signal wheelMoved(int delta)
@@ -44,18 +43,9 @@ Item {
     if (root.bar) root.bar.hideTooltip(root)
   }
 
-  function syncClickRegistration() {
-    if (registeredBar && registeredBar.unregisterClickTarget) registeredBar.unregisterClickTarget(root)
-    registeredBar = root.bar
-    if (registeredBar && registeredBar.registerClickTarget) registeredBar.registerClickTarget(root)
-  }
-
-  onBarChanged: syncClickRegistration()
   onVisibleChanged: if (!visible) hideOwnTooltip()
   onInteractiveChanged: if (!interactive) hideOwnTooltip()
   onConcealedChanged: if (concealed) hideOwnTooltip()
-  Component.onCompleted: syncClickRegistration()
-  Component.onDestruction: if (registeredBar && registeredBar.unregisterClickTarget) registeredBar.unregisterClickTarget(root)
 
   readonly property bool vertical: bar ? bar.vertical : false
   readonly property int barSize: bar ? bar.barSize : Theme.bar.sizeHorizontal

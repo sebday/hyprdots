@@ -1,6 +1,7 @@
 pragma Singleton
 
 import Quickshell
+import Quickshell.Hyprland
 import QtQuick
 import "."
 
@@ -51,10 +52,6 @@ Singleton {
 
     function isVideoPath(path) {
         return /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(String(path || ""))
-    }
-
-    function execDetached(command) {
-        Quickshell.execDetached(["bash", "-lc", command])
     }
 
     // argv stays in positional parameters, so untrusted values are never re-tokenized.
@@ -129,10 +126,6 @@ Singleton {
         return cacheDir(home) + "/" + String(relative || "")
     }
 
-    function configPath(home, relative) {
-        return configDir(home) + "/" + String(relative || "")
-    }
-
     function evoBinPath(home) {
         return String(home || Quickshell.env("HOME") || "") + "/.local/bin/evo"
     }
@@ -176,42 +169,6 @@ Singleton {
         return evoCommand(home, ipcArgs)
     }
 
-    function hoverPanelCacheRead(shell, cacheKey) {
-        if (!shell || !cacheKey)
-            return null
-        return shell.hoverPanelDataFor(String(cacheKey))
-    }
-
-    function hoverPanelCacheWrite(shell, cacheKey, json) {
-        if (!shell || !cacheKey || !isPlainObject(json))
-            return
-        shell.setHoverPanelData(String(cacheKey), json)
-    }
-
-    function pinHoverPanelFromBarIfActive(shell, popupId) {
-        if (!shell || !popupId)
-            return false
-        var id = String(popupId)
-        if (shell.hoverPanelId !== id && !shell.isHoverPanelPinned(id))
-            return false
-        return shell.toggleHoverPanelPinFromBar(id)
-    }
-
-    function openBarPanelFromClick(shell, popupId, item, barPanel) {
-        if (!shell || !popupId || typeof shell.openBarPanelFromClick !== "function")
-            return false
-        return shell.openBarPanelFromClick(popupId, item, barPanel) === true
-    }
-
-    function dismissHoverPanelFromBar(shell, popupId) {
-        if (!shell || !popupId)
-            return
-        var id = String(popupId)
-        shell.hoverLeave(id)
-        if (shell.hoverPanelId === id)
-            shell.hide(id)
-    }
-
     function screenForOutput(outputName, fallbackOutput) {
         var screens = Quickshell.screens
         if (!screens || screens.length === 0)
@@ -225,6 +182,57 @@ Singleton {
             var screen = screens[i]
             if (screen && String(screen.name) === output)
                 return screen
+        }
+        return null
+    }
+
+    function screenMatches(a, b) {
+        if (!a || !b)
+            return false
+        if (a === b)
+            return true
+        return a.x === b.x && a.y === b.y
+    }
+
+    // Qt names screens by model, so identical panels never match a Hyprland
+    // connector like "DP-1". Fall back to layout position.
+    function focusedScreen() {
+        var screens = Quickshell.screens
+        var monitor = Hyprland.focusedMonitor
+        if (!monitor)
+            return screens.length > 0 ? screens[0] : null
+        var name = String(monitor.name || "")
+        for (var i = 0; i < screens.length; i++) {
+            if (screens[i] && String(screens[i].name || "") === name)
+                return screens[i]
+        }
+        for (var j = 0; j < screens.length; j++) {
+            var screen = screens[j]
+            if (screen && screen.x === monitor.x && screen.y === monitor.y)
+                return screen
+        }
+        return screens.length > 0 ? screens[0] : null
+    }
+
+    function monitorForScreen(screen) {
+        if (!screen)
+            return null
+        var found = Hyprland.monitorFor(screen)
+        if (found)
+            return found
+        var monitors = Hyprland.monitors
+        var values = monitors ? monitors.values : null
+        if (!values)
+            return null
+        var name = String(screen.name || "")
+        for (var i = 0; i < values.length; i++) {
+            var monitor = values[i]
+            if (!monitor)
+                continue
+            if (name !== "" && String(monitor.name || "") === name)
+                return monitor
+            if (monitor.x === screen.x && monitor.y === screen.y)
+                return monitor
         }
         return null
     }
@@ -287,57 +295,6 @@ Singleton {
         return themedAppIconSource(themed)
     }
 
-    function isThemedIconPath(path) {
-        var value = String(path || "")
-        return value.indexOf("/evo-current/") !== -1
-            || value.indexOf("/evo-icons/") !== -1
-            || value.indexOf("/Papirus") !== -1
-    }
-
-    // A path only counts when it is one of the recoloured Papirus icons.
-    // Brand art in hicolor stays out of the dock.
-    function themedIconCandidate(iconName) {
-        var name = String(iconName || "").trim()
-        if (!name || name.indexOf("/") !== -1 || name.indexOf(" ") !== -1)
-            return ""
-        var path = Quickshell.iconPath(name, true)
-        if (!isThemedIconPath(path))
-            return ""
-        return normalizeIconSource(path)
-    }
-
-    function themedIconFallbackName(iconName) {
-        var name = String(iconName || "").toLowerCase()
-        if (name.indexOf("steam_icon_") === 0 || name.indexOf("game") !== -1)
-            return "applications-games"
-        if (name.indexOf("photo") !== -1)
-            return "multimedia-photo-manager"
-        if (name.indexOf("vector") !== -1 || name.indexOf("graphic") !== -1)
-            return "applications-graphics"
-        if (name.indexOf("ads") !== -1 || name.indexOf("google") !== -1)
-            return "google"
-        return ""
-    }
-
-    // Dock icons. Prefer the active theme's recoloured Papirus art, then a
-    // themed stand-in for apps that only ship a full-colour logo.
-    function themedIconSource(iconName) {
-        var names = iconLookupNames(iconName)
-        var i
-        for (i = 0; i < names.length; i++) {
-            var found = themedIconCandidate(names[i])
-            if (found)
-                return found
-        }
-        var fallback = themedIconFallbackName(iconName)
-        if (fallback) {
-            var themed = themedIconCandidate(fallback)
-            if (themed)
-                return themed
-        }
-        return iconSourceForName(iconName)
-    }
-
     function iconSourceForName(iconName) {
         var name = String(iconName || "").trim()
         if (!name)
@@ -368,14 +325,5 @@ Singleton {
 
         var fallback = Quickshell.iconPath(name, "application-x-executable")
         return fallback ? normalizeIconSource(fallback) : ""
-    }
-
-    function execDetachedTui(cmd) {
-        var argv = ["systemd-run", "--user", "--scope", "--collect", "--"]
-        if (Array.isArray(cmd)) {
-            for (var i = 0; i < cmd.length; i++)
-                argv.push(String(cmd[i]))
-        }
-        Quickshell.execDetached(argv)
     }
 }

@@ -13,7 +13,7 @@ Item {
   property var manifest: null
   property var settingsOverride: null
 
-  readonly property string tokenScript: Qt.resolvedUrl("bin/load-token").toString().replace("file://", "")
+  readonly property string tokenScript: Util.localPath(Qt.resolvedUrl("bin/load-token"))
   readonly property string passTokenPath: "evoshell/cloudflare/read-all"
   property string passToken: ""
   property bool passTokenLoaded: false
@@ -136,27 +136,13 @@ Item {
     }
   }
 
-  Process {
+  CommandRunner {
     id: passTokenLoad
-    onStarted: { stdoutBuf = ""; stderrBuf = "" }
-
-    property string stdoutBuf: ""
-    property string stderrBuf: ""
     command: ["bash", root.tokenScript]
-    stdout: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        passTokenLoad.stdoutBuf += chunk
-        if (passTokenLoad.stdoutBuf.length > 262144) {
-          passTokenLoad.signal(15)
-          passTokenLoad.stdoutBuf = ""
-        }
-      }
-    }
-    onExited: root.notePassToken(String(passTokenLoad.stdoutBuf || ""))
+    onFinished: function(exitCode, stdoutText) { root.notePassToken(stdoutText) }
   }
 
-  Component.onCompleted: passTokenLoad.running = true
+  Component.onCompleted: passTokenLoad.run()
 
   function notePassToken(text) {
     root.passToken = String(text || "").trim()
@@ -516,34 +502,10 @@ Item {
     return next
   }
 
-  Process {
+  CommandRunner {
     id: projectScan
-    onStarted: { stdoutBuf = ""; stderrBuf = "" }
-
-    property string stdoutBuf: ""
-    property string stderrBuf: ""
-    stdout: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        projectScan.stdoutBuf += chunk
-        if (projectScan.stdoutBuf.length > 262144) {
-          projectScan.signal(15)
-          projectScan.stdoutBuf = ""
-        }
-      }
-    }
-    stderr: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        projectScan.stderrBuf += chunk
-        if (projectScan.stderrBuf.length > 4096) {
-          projectScan.signal(15)
-          projectScan.stderrBuf = ""
-        }
-      }
-    }
-    onExited: function(exitCode) {
-      if (exitCode === 0) root.projectDirs = Api.parseProjectScan(String(projectScan.stdoutBuf || ""))
+    onFinished: function(exitCode, stdoutText) {
+      if (exitCode === 0) root.projectDirs = Api.parseProjectScan(stdoutText)
     }
   }
 
@@ -554,8 +516,7 @@ Item {
     var cmd = ["bash", "-c", Api.projectScanScript, "_"]
     for (var i = 0; i < roots.length; i++)
       cmd.push(String(roots[i]))
-    projectScan.command = cmd
-    projectScan.running = true
+    projectScan.run(cmd)
   }
 
   function projectDirFor(name) {

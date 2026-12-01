@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -IB
 # Duotone the dock's pinned brand icons into the active theme colours.
 import hashlib
 import json
@@ -8,12 +8,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
-
-from PIL import Image
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PINS_PATH = SCRIPT_DIR.parent / "modules" / "dock" / "pins.json"
+CUSTOM_ICONS_DIR = SCRIPT_DIR.parent / "modules" / "dock" / "icons"
 OUT_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "evo-icons" / "dock"
 TOML = Path(os.environ.get("EVOSHELL_THEME_COLORS", Path.home() / ".themes" / "current" / "colors.toml"))
 RENDER_PX = 256
@@ -41,13 +41,12 @@ def die(message):
 
 
 def read_colors(path):
-    colors = {}
-    for match in re.finditer(r'^([A-Za-z0-9_]+)\s*=\s*"([^"]*)"', path.read_text(), re.M):
-        colors[match.group(1)] = match.group(2)
-    missing = [key for key in ("background", "icon_highlight", "foreground") if key not in colors]
+    with path.open("rb") as handle:
+        data = tomllib.load(handle)
+    missing = [key for key in ("background", "icon_highlight", "foreground") if not isinstance(data.get(key), str)]
     if missing:
         die(f"missing {', '.join(missing)} in {path}")
-    return {key: parse_hex(colors[key]) for key in ("background", "icon_highlight", "foreground")}
+    return {key: parse_hex(data[key]) for key in ("background", "icon_highlight", "foreground")}
 
 
 def parse_hex(value):
@@ -117,6 +116,11 @@ def match_pin(pin, entries):
 def find_icon(name):
     if not name:
         return None
+    if CUSTOM_ICONS_DIR.is_dir():
+        for ext in (".svg", ".png"):
+            custom = CUSTOM_ICONS_DIR / f"{name}{ext}"
+            if custom.is_file():
+                return str(custom)
     if os.path.isabs(name) and os.path.isfile(name):
         return name
     for root in HICOLOR_ROOTS:
@@ -152,57 +156,53 @@ def safe_filename(name):
     return (cleaned or "icon") + ".png"
 
 
-def load_raster(path):
-    if path.lower().endswith(".svg"):
-        if not shutil.which("rsvg-convert"):
+def duotone_channel(shadow, mid, highlight):
+    return (
+        f"if(lt(val,128),"
+        f"{shadow}+({mid}-{shadow})*val/127.5,"
+        f"{mid}+({highlight}-{mid})*(val-127.5)/127.5)"
+    )
+
+
+def render_duotone(source, dest, shadow, mid, highlight):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is not installed")
+    raster = source
+    tmp_path = None
+    if source.lower().endswith(".svg"):
+        rsvg = shutil.which("rsvg-convert")
+        if not rsvg:
             raise RuntimeError("rsvg-convert is not installed")
         handle = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
         handle.close()
-        try:
-            subprocess.run(
-                ["rsvg-convert", "-w", str(RENDER_PX), "-h", str(RENDER_PX), "-o", handle.name, path],
-                check=True,
-            )
-            image = Image.open(handle.name).convert("RGBA")
-            image.load()
-            return image
-        finally:
-            os.unlink(handle.name)
-    image = Image.open(path).convert("RGBA")
-    image.load()
-    return image
-
-
-def mix(start, end, amount):
-    amount = max(0.0, min(1.0, amount))
-    return tuple(int(start[i] + (end[i] - start[i]) * amount) for i in range(3))
-
-
-def duotone(image, shadow, mid, highlight):
-    gradient = []
-    for level in range(256):
-        amount = level / 255
-        if amount < 0.5:
-            gradient.append(mix(shadow, mid, amount * 2))
-        else:
-            gradient.append(mix(mid, highlight, (amount - 0.5) * 2))
-    red = image.getchannel("R")
-    green = image.getchannel("G")
-    blue = image.getchannel("B")
-    alpha = image.getchannel("A")
-    # Rec. 709 luminance, then a theme gradient. Alpha stays the brand's own.
-    luminance = Image.merge("RGB", (red, green, blue)).convert("L")
-    colored = Image.merge("RGB", (
-        luminance.point([color[0] for color in gradient]),
-        luminance.point([color[1] for color in gradient]),
-        luminance.point([color[2] for color in gradient]),
-    ))
-    colored.putalpha(alpha)
-    return colored
+        tmp_path = handle.name
+        subprocess.run(
+            [rsvg, "-w", str(RENDER_PX), "-h", str(RENDER_PX), "-o", tmp_path, source],
+            check=True,
+        )
+        raster = tmp_path
+    try:
+        r_expr = duotone_channel(shadow[0], mid[0], highlight[0])
+        g_expr = duotone_channel(shadow[1], mid[1], highlight[1])
+        b_expr = duotone_channel(shadow[2], mid[2], highlight[2])
+        graph = (
+            f"format=rgba,split[rgb][a];"
+            f"[rgb]format=gray,format=rgb24,lutrgb=r='{r_expr}':g='{g_expr}':b='{b_expr}'[duo];"
+            f"[a]alphaextract[alpha];"
+            f"[duo][alpha]alphamerge"
+        )
+        subprocess.run(
+            [ffmpeg, "-y", "-v", "error", "-i", raster, "-vf", graph, "-frames:v", "1", str(dest)],
+            check=True,
+        )
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
 
 def stamp_for(colors, pins_text, sources):
-    lines = [hex_of(colors[key]) for key in ("background", "icon_highlight", "foreground")]
+    lines = ["v3-ffmpeg-alpha"] + [hex_of(colors[key]) for key in ("background", "icon_highlight", "foreground")]
     lines.append(pins_text)
     for icon_name, source in sources:
         mtime = os.path.getmtime(source) if source else 0
@@ -245,13 +245,18 @@ def main():
     for icon_name, source in planned:
         if not source:
             continue
+        filename = safe_filename(icon_name)
         try:
-            image = duotone(load_raster(source), colors["background"], colors["icon_highlight"], colors["foreground"])
+            render_duotone(
+                source,
+                OUT_DIR / filename,
+                colors["background"],
+                colors["icon_highlight"],
+                colors["foreground"],
+            )
         except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
             print(f"evo-dock-icons: {icon_name}: {error}", file=sys.stderr)
             continue
-        filename = safe_filename(icon_name)
-        image.save(OUT_DIR / filename)
         index[icon_name] = filename
 
     index_path.write_text(json.dumps(index, sort_keys=True))

@@ -102,36 +102,9 @@ Item {
         selectSection(pills[next].id)
     }
 
-    function focusedScreen() {
-        var screens = Quickshell.screens
-        var monitor = Hyprland.focusedMonitor
-        if (!monitor)
-            return screens.length > 0 ? screens[0] : null
-        var name = String(monitor.name || "")
-        for (var i = 0; i < screens.length; i++) {
-            if (screens[i] && String(screens[i].name || "") === name)
-                return screens[i]
-        }
-        for (var j = 0; j < screens.length; j++) {
-            var screen = screens[j]
-            if (screen && screen.x === monitor.x && screen.y === monitor.y)
-                return screen
-        }
-        return screens.length > 0 ? screens[0] : null
-    }
-
-    function hideSiblings() {
-        if (!shell)
-            return
-        shell.hide("evo.dock")
-        shell.hide("evo.power")
-        shell.hide("evo.sys.menu")
-        shell.hide("evo.sys.runner")
-    }
-
     function open(payloadJson) {
-        hideSiblings()
-        openScreen = focusedScreen()
+        if (shell) shell.hideExclusiveOverlays("evo.sys.clipboard")
+        openScreen = Util.focusedScreen()
         var next = parsePayload(payloadJson)
         opened = true
         applyView(next.view, next.query)
@@ -188,28 +161,6 @@ Item {
 
     function toggleActions() {
         actions.toggle(actionItems.length)
-    }
-
-    function actionIndexForEvent(event, fieldText) {
-        var items = actionItems
-        var empty = String(fieldText || "").length === 0
-        var alt = (event.modifiers & Qt.AltModifier) !== 0
-        var shift = (event.modifiers & Qt.ShiftModifier) !== 0
-        var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
-        if (!items || ctrl)
-            return -1
-        for (var i = 0; i < items.length; i++) {
-            var key = items[i] && items[i].key ? String(items[i].key) : ""
-            if (!key)
-                continue
-            if (key === "backspace" && event.key === Qt.Key_Backspace)
-                return empty ? i : -1
-            if (key.length === 1 && !shift && event.text && String(event.text).toLowerCase() === key) {
-                if (alt || (empty && !items[i].alt))
-                    return i
-            }
-        }
-        return -1
     }
 
     function runVisibleAction(index) {
@@ -532,7 +483,7 @@ Item {
                                     event.accepted = true
                                     return
                                 }
-                                var shortcut = root.actionIndexForEvent(event, text)
+                                var shortcut = actions.actionIndexForEvent(root.actionItems, event, text)
                                 if (shortcut >= 0) {
                                     root.runVisibleAction(shortcut)
                                     event.accepted = true
@@ -662,71 +613,16 @@ Item {
                     color: Theme.background
                 }
 
-                Row {
+                ActionHintsBar {
                     id: hintRow
                     visible: root.actionItems.length > 0
                     anchors.right: parent.right
                     anchors.rightMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 10
-
-                    Repeater {
-                        model: root.actionItems
-
-                        delegate: Item {
-                            id: actionChip
-                            required property var modelData
-                            required property int index
-                            readonly property bool armed: root.actionsOpen
-                                ? index === root.actionIndex
-                                : index === 0
-                            readonly property string keyText: {
-                                if (index === 0)
-                                    return "⏎"
-                                var key = modelData && modelData.key ? String(modelData.key) : ""
-                                if (key === "backspace")
-                                    return "⌫"
-                                if (key && modelData.alt)
-                                    return "alt+" + key
-                                return key
-                            }
-                            width: chipRow.implicitWidth
-                            height: chipRow.implicitHeight
-
-                            Row {
-                                id: chipRow
-                                spacing: 4
-
-                                Text {
-                                    visible: actionChip.keyText !== ""
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: actionChip.keyText
-                                    color: Theme.accent
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSizeS
-                                    font.bold: Theme.fontBold
-                                }
-
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: actionChip.modelData
-                                        ? String(actionChip.modelData.label || "").toLowerCase()
-                                        : ""
-                                    color: Theme.foreground
-                                    opacity: actionChip.armed ? Theme.opacitySecondary : Theme.opacityMuted
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSizeS
-                                }
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                anchors.margins: -4
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.runVisibleAction(actionChip.index)
-                            }
-                        }
-                    }
+                    items: root.actionItems
+                    actionsOpen: root.actionsOpen
+                    actionIndex: root.actionIndex
+                    onTriggered: function(index) { root.runVisibleAction(index) }
                 }
             }
         }

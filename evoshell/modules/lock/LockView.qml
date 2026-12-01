@@ -40,8 +40,8 @@ Item {
   readonly property bool showPasswordCursor: inputEnabled && !authenticatingPassword && failureMessage.length === 0
   readonly property bool errorState: failureMessage.length > 0
   readonly property var inputBorderSpec: errorState
-    ? Border.surfaceSpec("lock", "border-error", Theme.lock.borderError, root.outlineThickness, "border-alpha")
-    : Border.surfaceSpec("lock", "border-active", Theme.lock.borderActive, root.outlineThickness, "border-alpha")
+    ? Border.flat(Theme.lock.borderError, root.outlineThickness)
+    : Border.flat(Theme.lock.borderActive, root.outlineThickness)
 
   readonly property bool video: Util.isVideoPath(root.backgroundPath)
   readonly property bool feedActive: root.video && root.loadBackground && !root.displaysBlank

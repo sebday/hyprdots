@@ -4,18 +4,15 @@ import Quickshell.Io
 import qs.commons
 import qs.ui
 
-Item {
+PanelHost {
     id: root
+    moduleName: "evo.panels.network.stats"
+    panelUrl: Qt.resolvedUrl("Panel.qml")
+    anchor: button
 
-    property var bar: null
-    property var barPanel: null
     property var shell: null
-    property var settings: ({})
-
-    readonly property string hoverPanelId: settings.onHover
-        ? String(settings.onHover)
-        : "evo.panels.network.stats"
-    readonly property string script: Util.evoshellScript(Quickshell.env("HOME"), shell, "evo-bar-network")
+    readonly property var effectiveShell: shell || (bar ? bar.shell : null)
+    readonly property string script: Util.evoshellScript(Quickshell.env("HOME"), effectiveShell, "evo-bar-network")
     // Same MiB the panel uses when it labels a rate "MB/s".
     readonly property real fastDownloadBps: 1048576
     property real downloadBps: 0
@@ -23,14 +20,10 @@ Item {
     property real lastSampleMs: 0
     readonly property bool downloadingFast: downloadBps > fastDownloadBps
 
-    implicitWidth: Theme.bar.iconSlot
-    implicitHeight: Theme.barHeight
+    implicitWidth: button.implicitWidth
+    implicitHeight: button.implicitHeight
     width: implicitWidth
-    height: Theme.barHeight
-
-    function openPanel() {
-        Util.openBarPanelFromClick(shell, hoverPanelId, root, barPanel)
-    }
+    height: implicitHeight
 
     function sampleRx() {
         if (!rxProc.running)
@@ -83,41 +76,25 @@ Item {
         }
     }
 
-    Item {
-        anchors.centerIn: parent
-        width: Theme.bar.iconCanvas
-        height: Theme.bar.iconCanvas
+    BarIconButton {
+        id: button
+        anchors.fill: parent
+        bar: root.bar
+        text: "󰈀"
+        tooltipText: "Network"
+        active: root.downloadingFast
+        activeColor: Theme.green
         opacity: root.downloadingFast ? iconPulse.pulseOpacity : Theme.barIconOpacity
-
-        OpticalGlyph {
-            id: glyph
-            anchors.fill: parent
-            text: "󰈀"
-            fontSize: Theme.bar.iconFont
-            color: Theme.barIconColor
-        }
 
         BarIconPulse {
             id: iconPulse
             running: root.downloadingFast
-            bindColor: true
-            target: glyph
-            restColor: Theme.barIconColor
-            activeColor: Theme.green
         }
-    }
 
-    MouseArea {
-        anchors.fill: parent
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
-        cursorShape: Qt.PointingHandCursor
-        onClicked: function(mouse) {
-            if (mouse.button === Qt.RightButton) {
-                if (Util.pinHoverPanelFromBarIfActive(root.shell, root.hoverPanelId))
-                    return
-            }
-            if (mouse.button === Qt.LeftButton)
-                root.openPanel()
+        onPressed: function(b) {
+            if (!root.bar) return
+            if (b === Qt.LeftButton)
+                root.togglePanel()
         }
     }
 }

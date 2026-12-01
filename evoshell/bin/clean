@@ -20,7 +20,7 @@ fi
 
 cache="${XDG_CACHE_HOME:-$HOME/.cache}"
 trash="${XDG_DATA_HOME:-$HOME/.local/share}/Trash"
-bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bin_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 
 labels=()
 kinds=()

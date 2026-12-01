@@ -65,23 +65,30 @@ Singleton {
         }
     }
 
-    // ANSI green from the active theme pack. Named `green` wins over color2.
+    // ANSI palette colors from the active theme pack. Named keys win over color0..15.
     property color green: ansiFallback("green")
+    property color blue: ansiFallback("blue")
+    property color orange: ansiFallback("orange")
+    property color yellow: ansiFallback("yellow")
+    property color red: ansiFallback("red")
+    property color magenta: ansiFallback("magenta")
+    property color cyan: ansiFallback("cyan")
 
     function applyPaletteFile(raw) {
-        var named = ""
-        var ansi = ""
+        var found = {}
         var lines = String(raw || "").split("\n")
         for (var i = 0; i < lines.length; i++) {
-            var match = lines[i].match(/^\s*(green|color2)\s*=\s*["']?(#[0-9A-Fa-f]{6})/)
-            if (!match)
-                continue
-            if (match[1] === "green")
-                named = match[2]
-            else if (!ansi)
-                ansi = match[2]
+            var match = lines[i].match(/^\s*(green|yellow|orange|red|magenta|pink|mauve|blue|purple|cyan|color[0-9]+)\s*=\s*["']?(#[0-9A-Fa-f]{6})/)
+            if (match)
+                found[match[1]] = match[2]
         }
-        green = named || ansi || ansiFallback("green")
+        green = found.green || found.color2 || ansiFallback("green")
+        yellow = found.yellow || found.color3 || ansiFallback("yellow")
+        orange = found.orange || found.color11 || found.yellow || ansiFallback("orange")
+        red = found.red || found.color1 || ansiFallback("red")
+        magenta = found.magenta || found.pink || found.mauve || found.color5 || ansiFallback("magenta")
+        blue = found.blue || found.purple || found.color4 || ansiFallback("blue")
+        cyan = found.cyan || found.color6 || ansiFallback("cyan")
     }
 
     FileView {
@@ -162,10 +169,7 @@ Singleton {
     readonly property color accent: themeColor("accent", "#7fbbb3")
     readonly property color urgent: themeColor("urgent", "#e67e80")
     readonly property color highlight: themeColor("highlight", "#bd93f9")
-    // Hyprland general:col.inactive_border default when unset (ff444444).
-    readonly property color inactiveBorder: themeColor("inactiveBorder", "#444444")
     readonly property color mantle: themeColor("mantle", "#252b30")
-    readonly property string iconThemeName: themeColor("iconTheme", "")
     // Match hyprland decoration.active_opacity / inactive_opacity (settings → hypr-looks.json)
     readonly property real surfaceOpacity: {
         var value = looksData.activeOpacity
@@ -183,7 +187,6 @@ Singleton {
     }
     readonly property bool roundingOn: looksData.roundingOn === true
     readonly property bool gapsOn: looksData.gapsOn === true
-    readonly property int gapsOut: gapsOn ? 16 : 0
     readonly property int shellCornerRadiusPx: {
         var value = looksData.rounding
         if (value !== undefined && value !== null && value !== "") {
@@ -198,7 +201,6 @@ Singleton {
     readonly property int fieldsetCornerRadius: !fieldsetRoundingOn ? 0
         : (roundingOn ? shellCornerRadiusPx : space(8))
     readonly property color overlaySurface: withOpacity(mantle, surfaceOpacity)
-    readonly property color overlaySurfaceInactive: withOpacity(mantle, surfaceOpacityInactive)
     readonly property color panelBackground: overlaySurface
     readonly property real panelMantleLift: themeNumber("panelMantleLift", 0.12)
     readonly property color panelMantle: mixColors(mantle, foreground, panelMantleLift)
@@ -239,37 +241,19 @@ Singleton {
             return foreground
         }
     }
-    readonly property color recapArtistsTint: mixColors(mantle, accent, 0.52)
-    readonly property color recapAlbumsTint: mixColors(mantle, urgent, 0.52)
-    readonly property color recapTracksTint: mixColors(mantle, highlight, 0.52)
-    readonly property var chartPalette: [
-        accent,
-        mixColors(accent, foreground, 0.4),
-        mixColors(mantle, foreground, 0.5),
-        mixColors(accent, urgent, 0.35)
-    ]
-
-    // Bar poll intervals (fixed; not user-configurable)
-    readonly property int pollGithubSec: 60
-    readonly property int pollCloudflareSec: 60
-    readonly property int pollWeatherSec: 300
-    readonly property int pollNetworkSec: 2
 
     // Motion
     readonly property int motionFast: 120
     readonly property int motionNormal: 180
-    readonly property int motionSlow: 220
 
     // Semantic surface fills
     readonly property color fillNeutralSubtle: foregroundFaint
     readonly property color fillAccentSubtle: withOpacity(accent, 0.14)
-    readonly property color fillUrgentSubtle: withOpacity(urgent, 0.14)
     readonly property real opacityBodyText: 0.85
 
     // Opacity scale
     readonly property real opacityDisabled: 0.45
     readonly property real opacityMuted: 0.55
-    readonly property real opacityHover: 0.65
     readonly property real opacitySecondary: 0.72
     readonly property real opacityEmphasis2: 0.82
     readonly property real opacityEmphasis: opacityEmphasis2
@@ -279,33 +263,18 @@ Singleton {
     readonly property color barIconColorActive: accent
     readonly property real barIconOpacity: opacityEmphasis2
     readonly property real barIconOpacityActive: 1
-    readonly property real barIconOpacityDim: 0.45
     readonly property real barIconPulseMin: 0.55
     readonly property real barIconPulseMax: 1
     readonly property int barIconPulseDuration: 700
-
-    // Fieldset tokens
-    readonly property color fieldsetBorderColor: foregroundBorder
-    readonly property int fieldsetBorderWidth: 1
-    readonly property int fieldsetLegendInset: spacingS
-    readonly property int fieldsetLegendMinHeight: fontSizeS + spacingS
-
-    // Hover popup stat grid tokens
-    readonly property int hoverPanelStatColumnSpacing: spacingM
-    readonly property int hoverPanelStatRowSpacing: spacingS
-    readonly property int hoverPanelStatValueFont: fontSizeL
-    readonly property int hoverPanelStatLabelFont: fontSizeS
 
     // Foreground alpha colours
     readonly property color foregroundGhost: withOpacity(foreground, 0.05)
     readonly property color foregroundWash: withOpacity(foreground, 0.06)
     readonly property color foregroundFaint: withOpacity(foreground, 0.08)
     readonly property color foregroundHoverWash: withOpacity(foreground, 0.1)
-    readonly property color foregroundRaised: withOpacity(foreground, 0.12)
     readonly property color foregroundDivider: withOpacity(foreground, 0.14)
     readonly property color foregroundSubtle: withOpacity(foreground, 0.16)
     readonly property color foregroundTrack: withOpacity(foreground, 0.18)
-    readonly property color foregroundPickerBorder: withOpacity(foreground, 0.22)
     readonly property color foregroundBorder: withOpacity(foreground, 0.32)
 
     // Spacing scale
@@ -319,14 +288,10 @@ Singleton {
     // Radius scale
     readonly property int radiusS: 2
     readonly property int radiusM: 3
-    readonly property int radiusL: fieldsetCornerRadius
-    readonly property int radiusToggleTrack: 12
-    readonly property int radiusToggleThumb: 9
 
     readonly property string fontFamily: themeColor("fontFamily", "CaskaydiaMono Nerd Font")
     readonly property bool fontBold: true
     readonly property int fontPixelSize: themeNumber("fontPixelSize", 13)
-    readonly property int fontSizeXxs: Math.max(8, fontPixelSize - 3)
     readonly property int fontSizeXs: Math.max(9, fontPixelSize - 2)
     readonly property int fontSizeS: Math.max(9, fontPixelSize - 1)
     readonly property int fontSizeM: fontPixelSize
@@ -337,37 +302,23 @@ Singleton {
     readonly property int fontSize4xl: fontPixelSize + 7
     readonly property int fontSize5xl: fontPixelSize + 8
     readonly property int fontSize6xl: fontPixelSize + 9
-    readonly property int fontSize7xl: fontSizeS * 2
-    readonly property int fontSize8xl: fontPixelSize * 2
-    readonly property int fontSize9xl: fontPixelSize + 15
-    readonly property int fontSizeHero: fontPixelSize * 3
-    readonly property int fontSizeHeroLg: fontPixelSize * 4
     readonly property int hoverPanelSectionSpacing: 10
-    readonly property int panelSectionSpacing: 14
     readonly property int hoverPanelContentPad: 16
     readonly property int panelContentPad: 10
     readonly property int hoverPanelMargin: 16
-    readonly property int hoverPanelTopPad: hoverPanelMargin - 10
     readonly property int hoverPanelBorderWidth: 2
     readonly property int hoverPanelRevealDuration: motionNormal
     readonly property int hoverPanelRevealOffset: 10
     readonly property int hoverPanelRevealMaxWait: 200
     readonly property int barHoverTopPad: 10
-    readonly property int barHoverContentTopPad: barHoverTopPad - 10
     readonly property int overlayWidthDefault: hoverPanelWidthStandard
-    readonly property int overlayMargin: hoverPanelMargin
     readonly property int overlayContentInset: hoverPanelMargin + hoverPanelBorderWidth
-    readonly property int overlayTopInset: hoverPanelTopPad + hoverPanelBorderWidth
     readonly property int overlaySideInset: overlayContentInset
-    readonly property real specialWorkspaceDim: 0.6
     readonly property int screenEdgeInset: barHoverTopPad
     readonly property int hoverPanelWidthStandard: 440
     readonly property int hoverPanelWidthWide: 580
-    readonly property int overlayPanelWidth: 600
     readonly property int systemPanelWidth: 800
     readonly property int menuPanelWidthPx: 400
-    readonly property int settingsSideTabWidth: 152
-    readonly property int settingsSideTabIconWidth: 24
 
     function menuPanelWidth(screenWidth) {
         return menuPanelWidthPx
@@ -376,7 +327,6 @@ Singleton {
     readonly property int launcherWidth: 780
     readonly property int launcherHeight: 520
     readonly property int launcherSearchHeight: 44
-    readonly property int launcherFooterHeight: 36
     readonly property int launcherRowHeight: 40
     readonly property int launcherIconSize: 22
     readonly property int launcherPad: 12
@@ -387,14 +337,6 @@ Singleton {
     readonly property int barHeight: 28
     readonly property int barPaddingX: 16
     readonly property int barGap: 8
-    readonly property int barSectionGap: 14
-    readonly property int sparklineGap: 6
-    readonly property int sparklineChartMargin: 10
-    readonly property int hoverPanelChartPadH: sparklineChartMargin + spacingS
-    readonly property int sparklineHeight: 12
-    readonly property int sparklineWideBarWidth: 8
-    readonly property int sparklineCellSize: 7
-    readonly property int sparklineBarSpacing: 1
     readonly property int sparklineExpandedHeight: 52
     readonly property int sparklineExpandedBarWidth: 10
     readonly property int sparklineExpandedBarSpacing: 3
@@ -402,7 +344,6 @@ Singleton {
     readonly property int notificationPadding: 14
     readonly property int notificationArtSize: 84
     readonly property int notificationMediaPad: 16
-    readonly property int notificationStackSlot: 104
 
     // Plugin UI scale (qs.ui). Every token derives from uiBaseSize, set in ui.json.
     readonly property color muted: mixColors(background, foreground, 0.45)
@@ -447,47 +388,34 @@ Singleton {
         readonly property int heading: root.uiPx(1.333)
         readonly property int display: root.uiPx(2.0)
         readonly property int displayLarge: root.uiPx(2.333)
-        readonly property int iconSmall: bodySmall
         readonly property int icon: title
         readonly property int iconLarge: root.uiPx(1.5)
     }
 
     readonly property QtObject spacing: QtObject {
         readonly property int hairline: root.space(1)
-        readonly property int xxs: root.space(2)
         readonly property int xs: root.space(3)
         readonly property int sm: root.space(4)
         readonly property int md: root.space(6)
         readonly property int lg: root.space(8)
-        readonly property int xl: root.space(10)
-        readonly property int xxl: root.space(12)
-        readonly property int xxxl: root.space(14)
         readonly property int huge: root.space(18)
         readonly property int controlGap: root.space(8)
         readonly property int controlPaddingX: root.space(10)
         readonly property int controlPaddingY: root.space(6)
         readonly property int inputPaddingY: root.space(7)
         readonly property int controlHeight: root.space(28)
-        readonly property int popupRowHeight: root.space(28)
-        readonly property int rowGap: root.space(8)
         readonly property int rowPaddingX: root.space(12)
         readonly property int labelGap: root.space(4)
-        readonly property int panelGap: root.space(14)
-        readonly property int panelPadding: root.space(18)
         readonly property int popupPadding: root.space(14)
     }
 
-    // Bar geometry plus bar surface colours.
+    // Bar geometry.
     readonly property QtObject bar: QtObject {
         readonly property int sizeHorizontal: Math.round(26 * root.uiScale)
         readonly property int sizeVertical: Math.round(28 * root.uiScale)
         readonly property int iconSlot: Math.round(27 * root.uiScale)
         readonly property int iconCanvas: Math.round(16 * root.uiScale)
         readonly property int iconFont: Math.round(13 * root.uiScale)
-        readonly property int statusSlot: Math.round(21 * root.uiScale)
-        readonly property color background: root.background
-        readonly property color text: root.foreground
-        readonly property color active: root.urgent
     }
 
     readonly property QtObject popups: QtObject {
@@ -514,7 +442,6 @@ Singleton {
         readonly property color text: root.foreground
         readonly property color placeholder: root.withOpacity(root.foreground, 0.66)
         readonly property color textError: root.urgent
-        readonly property color border: root.foreground
         readonly property color borderActive: root.accent
         readonly property color borderError: root.urgent
         readonly property color selection: root.withOpacity(root.accent, 0.45)
@@ -553,28 +480,6 @@ Singleton {
         if (hot) return hoverFillFor(fg, ac)
         return normalFillFor(fg, ac)
     }
-
-    function controlBorder(focused, hot, fg, ac) {
-        if (focused) return focusBorderFor(fg, ac)
-        if (hot) return hoverBorderFor(fg, ac)
-        return normalBorderFor(fg, ac)
-    }
-
-    function controlBorderWidth(focused, hot) {
-        if (focused) return focusBorderWidth
-        if (hot) return hoverBorderWidth
-        return normalBorderWidth
-    }
-
-    readonly property color normalFill: normalFillFor(foreground)
-    readonly property color hoverFill: hoverFillFor(foreground)
-    readonly property color selectedFill: selectedFillFor(foreground)
-    readonly property color pressedFill: pressedFillFor(foreground)
-    readonly property color normalBorderColor: normalBorderFor(foreground)
-    readonly property color hoverBorderColor: hoverBorderFor(foreground)
-    readonly property color selectedBorderColor: selectedBorderFor(foreground)
-    readonly property color selectedAccentFill: withOpacity(accent, selectedFillAlpha)
-    readonly property color selectionFill: selectionFillFor(foreground)
 
     Component.onCompleted: {
         applyThemeFile()

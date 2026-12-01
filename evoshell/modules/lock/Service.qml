@@ -221,6 +221,7 @@ Item {
   function finishUnlock() {
     if (!root.holdLock && !lockRequested) return
 
+    armUnlockRecovery()
     lockRequested = false
     pendingSessionLock = false
     sessionLockStabilizeTimer.stop()
@@ -228,16 +229,16 @@ Item {
     resetAuthenticationState()
     sessionLock.locked = false
     logEvent("unlocked")
-    afterUnlock()
+    runWake()
   }
 
   // Outputs often drop to 0x0 after the lock surfaces unmap rather than during
   // the lock, so recovery keeps retrying for a few seconds after unlock.
-  function afterUnlock() {
+  // Arm before clearing lockRequested so phase steps locked -> recovering -> idle.
+  function armUnlockRecovery() {
     lastUnlockAt = Date.now()
     recoverAfterUnlockTimer.remaining = 8
     recoverAfterUnlockTimer.start()
-    runWake()
   }
 
   function recoverMonitors() {
@@ -364,12 +365,13 @@ Item {
       }
 
       if (!locked && root.lockRequested) {
+        root.armUnlockRecovery()
         root.lockRequested = false
         root.pendingSessionLock = false
         sessionLockStabilizeTimer.stop()
         pendingSessionLockTimer.stop()
         root.resetAuthenticationState()
-        root.afterUnlock()
+        root.runWake()
       }
     }
 

@@ -1,4 +1,3 @@
-import Quickshell.Io
 import QtQuick
 import "."
 
@@ -14,28 +13,18 @@ Item {
     property bool loading: false
     property bool active: true
     property bool autoStart: true
-    property string cacheKey: ""
     property bool keepStale: true
     property int maxStdoutBytes: 262144
     // Opt-in sandbox. Left unset, the process keeps the shell environment.
     property bool clearEnvironment: false
     property var processEnvironment: ({})
-    readonly property bool running: proc.running
+    readonly property bool running: runner.running
 
     signal polled(var json)
     signal exited(int exitCode, string stdoutText, string stderrText)
 
-    function run(command) {
-        if (!command || command.length === 0 || proc.running)
-            return false
-        if (root.clearEnvironment) {
-            proc.clearEnvironment = true
-            proc.environment = root.processEnvironment
-        }
-        proc.execCommand = command
-        startPollWatchdog()
-        proc.running = true
-        return true
+    function run(cmd) {
+        return runner.run(cmd)
     }
 
     function parseJson(raw) {
@@ -50,42 +39,12 @@ Item {
         return value && typeof value === "object" && Object.keys(value).length > 0
     }
 
-    function restoreFromCache() {
-        if (!shell || !cacheKey)
-            return false
-        var cached = Util.hoverPanelCacheRead(shell, cacheKey)
-        if (!cached || typeof cached !== "object" || Object.keys(cached).length === 0)
-            return false
-        value = cached
-        polled(cached)
-        return true
-    }
-
-    function publishCache(json) {
-        if (!shell || !cacheKey || !json || typeof json !== "object")
-            return
-        Util.hoverPanelCacheWrite(shell, cacheKey, json)
-    }
-
-    function stopPollWatchdog() {
-        pollWatchdog.stop()
-    }
-
-    function startPollWatchdog() {
-        var ms = Math.max(1000, (parseInt(timeoutSec, 10) || 30) * 1000)
-        pollWatchdog.interval = ms
-        pollWatchdog.stop()
-        pollWatchdog.start()
-    }
-
     function runPoll() {
         if (!active || !command || command.length === 0)
             return
         if (!(keepStale && hasValue()))
             loading = true
-        proc.running = false
-        proc.running = true
-        startPollWatchdog()
+        runner.restart(command)
     }
 
     function restartPolling() {
@@ -97,60 +56,21 @@ Item {
             intervalTimer.start()
     }
 
-    Process {
-        id: proc
-        property var execCommand: root.command
-        command: execCommand
-        onStarted: {
-            stdoutBuf = ""
-            stderrBuf = ""
-        }
-
-        property string stdoutBuf: ""
-        property string stderrBuf: ""
-
-        stdout: SplitParser {
-            splitMarker: ""
-            onRead: function(chunk) {
-                proc.stdoutBuf += chunk
-                if (proc.stdoutBuf.length > root.maxStdoutBytes) {
-                    proc.signal(15)
-                    proc.stdoutBuf = ""
-                }
-            }
-        }
-        stderr: SplitParser {
-            splitMarker: ""
-            onRead: function(chunk) {
-                proc.stderrBuf += chunk
-                if (proc.stderrBuf.length > 4096) {
-                    proc.signal(15)
-                    proc.stderrBuf = ""
-                }
-            }
-        }
-        onExited: function(exitCode) {
-            root.stopPollWatchdog()
+    CommandRunner {
+        id: runner
+        command: root.command
+        timeoutSec: root.timeoutSec
+        maxStdoutBytes: root.maxStdoutBytes
+        clearEnvironment: root.clearEnvironment
+        processEnvironment: root.processEnvironment
+        onTimedOutChanged: if (timedOut) root.loading = false
+        onFinished: function(exitCode, out, err) {
             root.loading = false
-            var out = String(proc.stdoutBuf || "")
-            var err = String(proc.stderrBuf || "")
             root.exited(exitCode, out, err)
             if (exitCode === 0 && String(out).trim() !== "") {
                 root.value = root.parseJson(out)
-                root.publishCache(root.value)
                 root.polled(root.value)
             }
-        }
-    }
-
-    Timer {
-        id: pollWatchdog
-        repeat: false
-        onTriggered: {
-            if (!proc.running)
-                return
-            proc.running = false
-            root.loading = false
         }
     }
 
@@ -162,28 +82,20 @@ Item {
 
     onSettingsChanged: if (active) restartPolling()
     onCommandChanged: if (active) restartPolling()
-    onShellChanged: {
-        if (shell && !hasValue())
-            restoreFromCache()
-    }
     onActiveChanged: {
         if (!autoStart)
             return
         if (active) {
-            if (!hasValue())
-                restoreFromCache()
             restartPolling()
         } else {
             intervalTimer.stop()
-            stopPollWatchdog()
+            runner.stop()
         }
     }
 
     Component.onCompleted: {
         if (!autoStart)
             return
-        if (!hasValue())
-            restoreFromCache()
         if (active)
             restartPolling()
     }

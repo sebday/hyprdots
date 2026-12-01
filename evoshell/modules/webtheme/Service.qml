@@ -1,6 +1,5 @@
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import qs.commons
 
 Item {
@@ -13,49 +12,23 @@ Item {
   property string lastError: ""
   property int siteCount: 0
 
-  readonly property string webthemeScript: Qt.resolvedUrl("bin/webtheme").toString().replace("file://", "")
+  readonly property string webthemeScript: Util.localPath(Qt.resolvedUrl("bin/webtheme"))
 
   function setup() {
-    if (!webthemeScript || setupProc.running) return
-    setupProc.command = [webthemeScript, "setup"]
-    setupProc.running = true
+    if (!webthemeScript) return
+    setupProc.run([webthemeScript, "setup"])
   }
 
   function assemble() {
-    if (!webthemeScript || setupProc.running) return
-    setupProc.command = [webthemeScript, "assemble"]
-    setupProc.running = true
+    if (!webthemeScript) return
+    setupProc.run([webthemeScript, "assemble"])
   }
 
-  Process {
+  CommandRunner {
     id: setupProc
-    onStarted: { stdoutBuf = ""; stderrBuf = "" }
-
-    property string stdoutBuf: ""
-    property string stderrBuf: ""
-    stdout: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        setupProc.stdoutBuf += chunk
-        if (setupProc.stdoutBuf.length > 262144) {
-          setupProc.signal(15)
-          setupProc.stdoutBuf = ""
-        }
-      }
-    }
-    stderr: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        setupProc.stderrBuf += chunk
-        if (setupProc.stderrBuf.length > 4096) {
-          setupProc.signal(15)
-          setupProc.stderrBuf = ""
-        }
-      }
-    }
-      onExited: function(exitCode) {
-      var raw = String(stdoutBuf || "").trim()
-        if (!raw) return
+    onFinished: function(exitCode, stdoutText, stderrText) {
+      var raw = String(stdoutText || "").trim()
+      if (raw) {
         try {
           var parsed = JSON.parse(raw)
           root.flagsChanged = parsed.flagsChanged === true
@@ -64,8 +37,9 @@ Item {
         } catch (e) {
           root.lastError = "could not parse webtheme setup"
         }
-      var err = String(stderrBuf || "").trim()
-        if (err) root.lastError = err
+      }
+      var err = String(stderrText || "").trim()
+      if (err) root.lastError = err
     }
   }
 
@@ -77,8 +51,7 @@ Item {
       syncTimer.restart()
       return
     }
-    syncProc.command = [webthemeScript, "sync-theme"]
-    syncProc.running = true
+    syncProc.run([webthemeScript, "sync-theme"])
   }
 
   Timer {
@@ -94,13 +67,11 @@ Item {
     function onAccentChanged() { syncTimer.restart() }
   }
 
-  Process {
+  CommandRunner {
     id: syncProc
-    stderr: StdioCollector {
-      onStreamFinished: {
-        var err = String(text || "").trim()
-        if (err) root.lastError = err.slice(0, 400)
-      }
+    onFinished: function(exitCode, stdoutText, stderrText) {
+      var err = String(stderrText || "").trim()
+      if (err) root.lastError = err.slice(0, 400)
     }
   }
 

@@ -19,7 +19,6 @@ Item {
     // Keyboard zone. Everything is on screen; this is which part arrows act on.
     property string lastView: "themes"
     property string view: "themes"
-    property string query: ""
     property int themeIndex: 0
     property int wallpaperIndex: 0
     ActionsMenu { id: actions }
@@ -34,7 +33,7 @@ Item {
 
     readonly property string home: Quickshell.env("HOME")
     readonly property string hyprScript: Util.evoshellScript(home, shell, "evo-hyprland")
-    readonly property var themeResults: LauncherSources.filterThemes(themeEntries, query, currentThemeName)
+    readonly property var themeResults: LauncherSources.filterThemes(themeEntries, "", currentThemeName)
     readonly property string previewThemeName: {
         var list = themeResults
         if (!list || list.length === 0)
@@ -46,9 +45,8 @@ Item {
         return entry ? String(entry.name || "") : currentThemeName
     }
     // Highlighted theme's wallpapers come first, then every other theme.
-    // A query searches across all of them by score.
     readonly property var wallpaperResults: LauncherSources.filterWallpapers(
-        wallpaperEntries, query, "all", previewThemeName, currentWallpaperPath)
+        wallpaperEntries, "", "all", previewThemeName, currentWallpaperPath)
     readonly property var selectedEntry: {
         var list = view === "wallpapers" ? wallpaperResults : themeResults
         var index = view === "wallpapers" ? wallpaperIndex : themeIndex
@@ -62,8 +60,6 @@ Item {
         return LauncherSources.actionsFor(selectedEntry)
     }
     readonly property int wallpaperColumns: Math.max(1, wallpaperGrid.columnCount)
-    readonly property bool looksFilteredEmpty: String(query || "").trim() !== ""
-        && embeddedSettings.settingsNavItems.length === 0
     readonly property string themeColorsPath: {
         if (view !== "themes" || !selectedEntry || selectedEntry.kind !== "theme")
             return ""
@@ -98,7 +94,7 @@ Item {
             return { forward: JSON.stringify({ view: viewName, query: nextQuery }) }
         if (viewName !== "looks" && viewName !== "themes" && viewName !== "wallpapers")
             viewName = "themes"
-        return { view: viewName, query: nextQuery }
+        return { view: viewName }
     }
 
     function applyThemeColors(raw) {
@@ -132,15 +128,13 @@ Item {
         }
     }
 
-    function applyView(nextView, nextQuery) {
+    function applyView(nextView) {
         view = nextView
         lastView = nextView
-        query = String(nextQuery || "")
         themeIndex = 0
         wallpaperIndex = 0
         actions.reset()
-        if (String(query).trim() === "")
-            Qt.callLater(root.focusCurrentTheme)
+        Qt.callLater(root.focusCurrentTheme)
         if (nextView === "looks") {
             Qt.callLater(function() {
                 embeddedSettings.onActivated()
@@ -169,8 +163,6 @@ Item {
     }
 
     function focusCurrentTheme() {
-        if (String(query).trim() !== "")
-            return
         var name = String(currentThemeName || "")
         var list = themeResults
         for (var i = 0; i < list.length; i++) {
@@ -182,8 +174,6 @@ Item {
     }
 
     function focusCurrentWallpaper() {
-        if (String(query).trim() !== "")
-            return
         var list = wallpaperResults
         var theme = String(previewThemeName || "")
         var next = 0
@@ -201,33 +191,6 @@ Item {
             wallpaperIndex = next
     }
 
-    function focusedScreen() {
-        var screens = Quickshell.screens
-        var monitor = Hyprland.focusedMonitor
-        if (!monitor)
-            return screens.length > 0 ? screens[0] : null
-        var name = String(monitor.name || "")
-        for (var i = 0; i < screens.length; i++) {
-            if (screens[i] && String(screens[i].name || "") === name)
-                return screens[i]
-        }
-        for (var j = 0; j < screens.length; j++) {
-            var screen = screens[j]
-            if (screen && screen.x === monitor.x && screen.y === monitor.y)
-                return screen
-        }
-        return screens.length > 0 ? screens[0] : null
-    }
-
-    function hideSiblings() {
-        if (!shell)
-            return
-        shell.hide("evo.dock")
-        shell.hide("evo.power")
-        shell.hide("evo.sys.clipboard")
-        shell.hide("evo.sys.runner")
-    }
-
     function open(payloadJson) {
         var next = parsePayload(payloadJson)
         if (next.forward) {
@@ -237,11 +200,11 @@ Item {
             }
             return
         }
-        hideSiblings()
-        openScreen = focusedScreen()
+        if (shell) shell.hideExclusiveOverlays("evo.sys.menu")
+        openScreen = Util.focusedScreen()
         opened = true
         syncMenuSpecial(true)
-        applyView(next.view, next.query)
+        applyView(next.view)
         refreshCatalogs()
         embeddedSettings.refresh()
         Qt.callLater(function() {
@@ -255,7 +218,6 @@ Item {
         opened = false
         syncMenuSpecial(false)
         actions.reset()
-        query = ""
     }
 
     function dismiss() {
@@ -275,22 +237,13 @@ Item {
                 shell.summon("evo.sys.clipboard", next.forward)
             return true
         }
-        if (next.view === view && next.query === query)
+        if (next.view === view)
             return false
-        applyView(next.view, next.query)
+        applyView(next.view)
         Qt.callLater(function() {
             keyCatcher.forceActiveFocus()
         })
         return true
-    }
-
-    function setQuery(text) {
-        var next = String(text || "")
-        if (query !== next)
-            query = next
-        themeIndex = 0
-        wallpaperIndex = 0
-        actions.reset()
     }
 
     function handleEscape() {
@@ -307,28 +260,6 @@ Item {
 
     function toggleActions() {
         actions.toggle(actionItems.length)
-    }
-
-    function actionIndexForEvent(event, fieldText) {
-        var items = actionItems
-        var empty = String(fieldText || "").length === 0
-        var alt = (event.modifiers & Qt.AltModifier) !== 0
-        var shift = (event.modifiers & Qt.ShiftModifier) !== 0
-        var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
-        if (!items || ctrl)
-            return -1
-        for (var i = 0; i < items.length; i++) {
-            var key = items[i] && items[i].key ? String(items[i].key) : ""
-            if (!key)
-                continue
-            if (key === "backspace" && event.key === Qt.Key_Backspace)
-                return empty ? i : -1
-            if (key.length === 1 && !shift && event.text && String(event.text).toLowerCase() === key) {
-                if (alt || (empty && !items[i].alt))
-                    return i
-            }
-        }
-        return -1
     }
 
     function runVisibleAction(index) {
@@ -497,10 +428,7 @@ Item {
         if (wallpaperIndex >= wallpaperResults.length)
             wallpaperIndex = Math.max(0, wallpaperResults.length - 1)
     }
-    onThemeEntriesChanged: {
-        if (String(query).trim() === "")
-            Qt.callLater(root.focusCurrentTheme)
-    }
+    onThemeEntriesChanged: Qt.callLater(root.focusCurrentTheme)
     onPreviewThemeNameChanged: Qt.callLater(root.focusCurrentWallpaper)
 
     Process { id: menuSpecialProc }
@@ -662,7 +590,7 @@ Item {
                         event.accepted = true
                         return
                     }
-                    var shortcut = root.actionIndexForEvent(event, "")
+                    var shortcut = actions.actionIndexForEvent(root.actionItems, event, "")
                     if (shortcut >= 0) {
                         root.runVisibleAction(shortcut)
                         event.accepted = true
@@ -741,7 +669,7 @@ Item {
                                 Text {
                                     anchors.centerIn: parent
                                     visible: root.themeResults.length === 0
-                                    text: root.query.trim() === "" ? "No themes" : "No matches"
+                                    text: "No themes"
                                     color: panelPalette.foreground
                                     opacity: Theme.opacityMuted
                                     font.family: Theme.fontFamily
@@ -797,7 +725,7 @@ Item {
                                 Text {
                                     anchors.centerIn: parent
                                     visible: root.wallpaperResults.length === 0
-                                    text: root.query.trim() === "" ? "No wallpapers" : "No matches"
+                                    text: "No wallpapers"
                                     color: panelPalette.foreground
                                     opacity: Theme.opacityMuted
                                     font.family: Theme.fontFamily
@@ -838,22 +766,8 @@ Item {
                             SettingsModule {
                                 id: embeddedSettings
                                 anchors.fill: parent
-                                showTabBar: false
-                                tabIndex: 0
-                                menuFilterText: root.query
                                 host: settingsHost
                                 shell: root.shell
-                            }
-
-                            Text {
-                                anchors.centerIn: parent
-                                visible: root.looksFilteredEmpty
-                                text: "No matches"
-                                color: panelPalette.foreground
-                                opacity: Theme.opacityMuted
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeS
-                                font.bold: Theme.fontBold
                             }
                         }
                     }
@@ -877,71 +791,18 @@ Item {
                     color: panelPalette.background
                 }
 
-                Row {
+                ActionHintsBar {
                     id: hintRow
                     visible: root.actionItems.length > 0
                     anchors.right: parent.right
                     anchors.rightMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 10
-
-                    Repeater {
-                        model: root.actionItems
-
-                        delegate: Item {
-                            id: actionChip
-                            required property var modelData
-                            required property int index
-                            readonly property bool armed: root.actionsOpen
-                                ? index === root.actionIndex
-                                : index === 0
-                            readonly property string keyText: {
-                                if (index === 0)
-                                    return "⏎"
-                                var key = modelData && modelData.key ? String(modelData.key) : ""
-                                if (key === "backspace")
-                                    return "⌫"
-                                if (key && modelData.alt)
-                                    return "alt+" + key
-                                return key
-                            }
-                            width: chipRow.implicitWidth
-                            height: chipRow.implicitHeight
-
-                            Row {
-                                id: chipRow
-                                spacing: 4
-
-                                Text {
-                                    visible: actionChip.keyText !== ""
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: actionChip.keyText
-                                    color: panelPalette.accent
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSizeS
-                                    font.bold: Theme.fontBold
-                                }
-
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: actionChip.modelData
-                                        ? String(actionChip.modelData.label || "").toLowerCase()
-                                        : ""
-                                    color: panelPalette.foreground
-                                    opacity: actionChip.armed ? Theme.opacitySecondary : Theme.opacityMuted
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSizeS
-                                }
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                anchors.margins: -4
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.runVisibleAction(actionChip.index)
-                            }
-                        }
-                    }
+                    items: root.actionItems
+                    actionsOpen: root.actionsOpen
+                    actionIndex: root.actionIndex
+                    accentColor: panelPalette.accent
+                    foregroundColor: panelPalette.foreground
+                    onTriggered: function(index) { root.runVisibleAction(index) }
                 }
             }
         }

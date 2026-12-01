@@ -11,9 +11,6 @@ Item {
 
     property var host: null
     property var shell: null
-    property bool showTabBar: true
-    readonly property bool compactLayout: !showTabBar
-    property alias tabIndex: settingsTabs.currentIndex
     property string menuFilterText: ""
     property int settingsKeyIndex: 0
     property var settingsNavItems: []
@@ -42,19 +39,6 @@ Item {
         }
         if (host)
             host.dismiss()
-    }
-    Keys.onPressed: function(event) {
-        if (!root.showTabBar)
-            return
-        if (event.key !== Qt.Key_Tab && event.key !== Qt.Key_Backtab)
-            return
-        if (!(event.modifiers & Qt.ControlModifier) && focusInTextInput())
-            return
-        if (event.modifiers & Qt.ShiftModifier || event.key === Qt.Key_Backtab)
-            settingsTabs.currentIndex = (settingsTabs.currentIndex + looksTabModel.length - 1) % looksTabModel.length
-        else
-            settingsTabs.currentIndex = (settingsTabs.currentIndex + 1) % looksTabModel.length
-        event.accepted = true
     }
 
     function focusInTextInput() {
@@ -135,8 +119,6 @@ Item {
     }
 
     function rebuildSettingsNav() {
-        if (!root.compactLayout)
-            return
         var out = []
         root.collectSettingsNavItems(root.activeTabContent(), out)
         root.clearSettingsNavHighlights()
@@ -170,8 +152,6 @@ Item {
     }
 
     function moveSettingsFocus(delta) {
-        if (!root.compactLayout)
-            return
         root.releaseTextFocus()
         root.rebuildSettingsNav()
         var count = root.settingsNavItems.length
@@ -182,7 +162,7 @@ Item {
     }
 
     function adjustSettingsNavHorizontal(delta) {
-        if (!root.compactLayout || root.focusInTextInput())
+        if (root.focusInTextInput())
             return false
         root.rebuildSettingsNav()
         var entry = root.currentSettingsNavEntry()
@@ -200,8 +180,6 @@ Item {
     }
 
     function activateSettingsFocus() {
-        if (!root.compactLayout)
-            return
         root.rebuildSettingsNav()
         var entry = root.currentSettingsNavEntry()
         if (!entry || !entry.target || entry.target.enabled === false)
@@ -361,55 +339,24 @@ Item {
         onExited: Theme.reloadUi()
     }
 
-    readonly property var looksTabModel: [
-        { label: "Settings", icon: "󰒠" }
-    ]
+    implicitHeight: parent && parent.height > 0 ? parent.height : looksTabScroll.implicitHeight
+    implicitWidth: host && host.width > 0
+        ? host.width
+        : Theme.menuPanelWidth(Quickshell.screens.length > 0 ? Quickshell.screens[0].width : 1920)
 
-    implicitHeight: parent && parent.height > 0 ? parent.height : settingsLayout.implicitHeight
-    implicitWidth: root.compactLayout
-        ? (host && host.width > 0
-            ? host.width
-            : Theme.menuPanelWidth(Quickshell.screens.length > 0 ? Quickshell.screens[0].width : 1920))
-        : Theme.settingsPanelWidth
-
-    RowLayout {
-        id: settingsLayout
+    Flickable {
+        id: looksTabScroll
         anchors.fill: parent
-        spacing: root.showTabBar ? Theme.spacingM : 0
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        contentWidth: width
+        contentHeight: looksTab.implicitHeight
+        implicitHeight: looksTab.implicitHeight
 
-        SettingsTabBar {
-            id: settingsTabs
-            visible: root.showTabBar
-            vertical: true
-            Layout.preferredWidth: root.showTabBar ? Theme.settingsSideTabWidth : 0
-            Layout.fillHeight: true
-            Layout.alignment: Qt.AlignTop
-            tabs: root.looksTabModel
-            onTabActivated: function(index) {
-                settingsTabs.currentIndex = index
-            }
-        }
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 0
-
-            Flickable {
-                id: looksTabScroll
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                contentWidth: width
-                contentHeight: looksTab.implicitHeight
-
-                LooksTab {
-                    id: looksTab
-                    width: parent.width
-                    module: root
-                }
-            }
+        LooksTab {
+            id: looksTab
+            width: parent.width
+            module: root
         }
     }
 }

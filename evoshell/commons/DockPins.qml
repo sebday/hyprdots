@@ -67,10 +67,6 @@ Singleton {
         return -1
     }
 
-    function isPinned(appId) {
-        return pinIndexOf(appId) >= 0
-    }
-
     function save(next) {
         pins = next
         pinsFile.setText(JSON.stringify(next, null, 2) + "\n")
@@ -102,10 +98,6 @@ Singleton {
         var moved = next.splice(from, 1)[0]
         next.splice(insertAt, 0, moved)
         save(next)
-    }
-
-    function moveApp(appId, targetAppId, after) {
-        movePin(pinIndexOf(appId), pinIndexOf(targetAppId), after)
     }
 
     function applyText(raw) {

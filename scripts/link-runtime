@@ -93,7 +93,7 @@ link_core_binaries() {
   mkdir -p "$EVOSHELL_LIB"
 
   for script in "${repo_bin}"/*; do
-    [[ -e "$script" ]] || continue
+    [[ -f "$script" ]] || continue
     name="$(basename "$script")"
     if [[ -L "$script" ]]; then
       echo "link-runtime: skipping symlink in repo bin (restore from git): ${name}" >&2
@@ -124,6 +124,7 @@ link_core_binaries
 link_path "${LOCAL_BIN}/evo" "${EVOSHELL_ROOT}/bin/evo"
 link_path "${LOCAL_BIN}/omarchy-shell" "${EVOSHELL_ROOT}/bin/omarchy-shell"
 link_path "${LOCAL_BIN}/clean" "${EVOSHELL_ROOT}/bin/clean"
+link_path "${LOCAL_BIN}/fastfetch-hyprdots" "${EVOSHELL_ROOT}/bin/fastfetch-hyprdots"
 
 # Remove legacy public symlinks.
 rm -f "${LOCAL_BIN}/evoshell"

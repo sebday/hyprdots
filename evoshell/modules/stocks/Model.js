@@ -1,20 +1,8 @@
 .pragma library
 .import qs.commons as Commons
+.import "../../commons/TextUtil.js" as TextUtil
 
-
-function plain(value, maxLen) {
-  var s = String(value == null ? "" : value)
-  var max = maxLen || 240
-  var out = ""
-  for (var i = 0; i < s.length && out.length < max; i++) {
-    var code = s.charCodeAt(i)
-    if (code < 32 || (code >= 127 && code < 160)) continue
-    var c = s.charAt(i)
-    if (c === "<" || c === ">" || c === "&") continue
-    out += c
-  }
-  return out
-}
+function plain(value, maxLen) { return TextUtil.plain(value, maxLen) }
 
 function formatRevenue(val, symbol) {
   return Commons.Format.formatRevenue(val, symbol)

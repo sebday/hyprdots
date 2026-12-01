@@ -10,7 +10,7 @@ Panel {
   id: root
   moduleName: "evo.steam"
   ipcTarget: "evo.steam"
-  manageIpc: false
+  manageIpc: !!root.hostWidget && root.hostWidget.ownsIpc
 
   property var anchorItem: null
   property var hostWidget: null
@@ -37,7 +37,7 @@ Panel {
     var games = data && Array.isArray(data.playedGames) ? data.playedGames : []
     return games.slice(0, maxPlayedGames)
   }
-  readonly property string statusScript: Qt.resolvedUrl("bin/steam-status").toString().replace("file://", "")
+  readonly property string statusScript: Util.localPath(Qt.resolvedUrl("bin/steam-status"))
   readonly property bool iconActive: Model.iconActive(data)
   readonly property bool iconError: !loading && !!(data && data.error)
   readonly property bool iconBusy: iconActive
@@ -114,18 +114,6 @@ Panel {
   }
 
 
-
-  IpcHandler {
-    enabled: !!root.hostWidget && root.hostWidget.ownsIpc
-    target: root.ipcTarget
-
-    function open(): void { root.openFromHotkey() }
-    function close(): void { root.close() }
-    function show(): void { root.openFromHotkey() }
-    function hide(): void { root.close() }
-    function toggle(): void { root.toggle() }
-    function refresh(): string { root.refresh(); return "ok" }
-  }
 
   KeyboardPanel {
     id: panel
@@ -309,29 +297,6 @@ Panel {
     }
   }
 
-  component StatusPill: Rectangle {
-    property string text: ""
-    property color textColor: foreground
-    property color foreground: Theme.foreground
-    property string fontFamily: Theme.font.family
-
-    implicitWidth: pillText.implicitWidth + Theme.spacing.lg * 2
-    implicitHeight: pillText.implicitHeight + Theme.spacing.sm * 2
-    radius: implicitHeight / 2
-    color: Qt.rgba(textColor.r, textColor.g, textColor.b, 0.14)
-
-    Text {
-      textFormat: Text.PlainText
-      id: pillText
-      anchors.centerIn: parent
-      text: parent.text
-      color: parent.textColor
-      font.family: parent.fontFamily
-      font.pixelSize: Theme.font.caption
-      font.bold: true
-    }
-  }
-
   component GameRow: Item {
     id: gameRow
     property var game: null
@@ -467,67 +432,4 @@ Panel {
     }
   }
 
-  component StatTile: Item {
-    id: tile
-    property string value: ""
-    property string label: ""
-    property color valueColor: root.accent
-
-    implicitWidth: Theme.space(108)
-    implicitHeight: Theme.font.heading + Theme.space(56)
-
-    Rectangle {
-      id: frame
-      anchors.fill: parent
-      anchors.topMargin: legendChip.visible ? legendChip.height / 2 : 0
-      color: "transparent"
-      radius: Theme.space(8)
-      border.width: 1
-      border.color: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
-      antialiasing: true
-    }
-
-    Item {
-      id: legendChip
-      x: Theme.space(14)
-      y: 0
-      width: legendTextItem.implicitWidth + Theme.space(8)
-      height: Math.max(1, legendTextItem.implicitHeight)
-      visible: tile.label !== ""
-
-      Rectangle {
-        anchors.fill: parent
-        color: Theme.popups.background
-      }
-
-      Text {
-        id: legendTextItem
-        x: Theme.space(4)
-        anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
-        text: tile.label
-        color: root.dim
-        font.family: root.fontFamily
-        font.pixelSize: Theme.font.caption
-        font.bold: true
-      }
-    }
-
-    Text {
-      anchors.fill: frame
-      anchors.leftMargin: Theme.space(8)
-      anchors.rightMargin: Theme.space(8)
-      textFormat: Text.PlainText
-      text: tile.value
-      color: tile.valueColor
-      font.family: root.fontFamily
-      font.pixelSize: Theme.font.display
-      font.bold: true
-      horizontalAlignment: Text.AlignHCenter
-      verticalAlignment: Text.AlignVCenter
-      elide: Text.ElideRight
-      fontSizeMode: Text.HorizontalFit
-      minimumPixelSize: Theme.font.body
-    }
-  }
 }

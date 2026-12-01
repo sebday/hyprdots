@@ -44,7 +44,7 @@ PanelWindow {
   property int padding: Theme.spacing.popupPadding
   property int contentWidth: Theme.space(280)
   property int contentHeight: Theme.space(200)
-  property var borderSpec: Border.surfaceSpec("popups", "border", Theme.popups.border, Math.max(1, Theme.space(2)))
+  property var borderSpec: Border.flat(Theme.popups.border, Math.max(1, Theme.space(2)))
   property bool centerOnBar: false
   property bool open: false
   property int gap: Theme.popupMargin  // distance between bar edge and panel
@@ -113,14 +113,6 @@ PanelWindow {
     right: true
   }
 
-  // Clickable region is the whole screen. Clicks in the bar strip are
-  // forwarded to registered bar buttons so switching between panel icons
-  // works in one click even when the overlay surface is above the bar.
-  readonly property real _barStripSize: {
-    if (!bar) return 0
-    var actual = (root.barPos === "top" || root.barPos === "bottom") ? root.barH : root.barW
-    return Math.max(bar.barSize, actual) + root.gap
-  }
   mask: Region {
     width: root.screenW
     height: root.screenH
@@ -156,7 +148,7 @@ PanelWindow {
   readonly property real availableCardHeight: screenH > 0
     ? Math.max(120, screenH - ((barPos === "top" || barPos === "bottom") ? barH + gap + margin : margin * 2))
     : 0
-  readonly property real verticalContentInset: padding * 2 + Border.top(borderSpec) + Border.bottom(borderSpec)
+  readonly property real verticalContentInset: padding * 2 + Border.width(borderSpec) * 2
 
   function fittedContentWidth(width, cap) {
     var desired = Math.max(1, Number(width) || 1)
@@ -282,56 +274,7 @@ PanelWindow {
     anchors.fill: parent
     enabled: root.open
     acceptedButtons: Qt.AllButtons
-    hoverEnabled: true
-    property bool hoveringBar: false
-    cursorShape: hoveringBar ? Qt.PointingHandCursor : Qt.ArrowCursor
-
-    function inBarRegion(px, py) {
-      if (root.barPos === "bottom") return py >= root.screenH - root._barStripSize
-      if (root.barPos === "left") return px <= root._barStripSize
-      if (root.barPos === "right") return px >= root.screenW - root._barStripSize
-      return py <= root._barStripSize
-    }
-
-    function barPoint(px, py) {
-      if (root.barPos === "bottom") return Qt.point(px, py - (root.screenH - root.barH))
-      if (root.barPos === "right") return Qt.point(px - (root.screenW - root.barW), py)
-      return Qt.point(px, py)
-    }
-
-    function pressTargetAt(px, py) {
-      if (!root.anchorWindow || !root.anchorWindow.contentItem || !root.bar || !root.bar.clickTargets) return null
-      var p = barPoint(px, py)
-      var targets = root.bar.clickTargets
-      for (var i = targets.length - 1; i >= 0; i--) {
-        var target = targets[i]
-        if (!target || !target.triggerPress || target.visible === false || target.opacity === 0 || !target.mapToItem) continue
-        if (root.bar.targetBelongsToWindow && !root.bar.targetBelongsToWindow(target, root.anchorWindow)) continue
-        var pos = root.anchorWindow.itemPosition(target)
-        if (p.x >= pos.x && p.x <= pos.x + target.width && p.y >= pos.y && p.y <= pos.y + target.height) return target
-      }
-      return null
-    }
-
-    function forwardBarClick(px, py, button) {
-      if (button !== Qt.LeftButton && button !== Qt.RightButton && button !== Qt.MiddleButton) return false
-      var target = pressTargetAt(px, py)
-      if (!target) return false
-      target.triggerPress(button)
-      return true
-    }
-
-    onPositionChanged: function(mouse) { hoveringBar = inBarRegion(mouse.x, mouse.y) }
-    onExited: hoveringBar = false
-    onClicked: function(mouse) {
-      // While Exclusive is priming, Hyprland may route a click from another
-      // output here with translated coordinates. Never interpret that as a
-      // click on this output's bar.
-      if (root.focusPrimed && inBarRegion(mouse.x, mouse.y) && forwardBarClick(mouse.x, mouse.y, mouse.button)) return
-      if (root.bar && root.bar.shell && root.bar.shell.hoverPanelId)
-        root.bar.shell.hide(root.bar.shell.hoverPanelId)
-      root.close()
-    }
+    onClicked: root.close()
   }
 
   // The panel surface only spans the anchor's screen, and the compositor
@@ -371,8 +314,6 @@ PanelWindow {
           anchors.fill: parent
           acceptedButtons: Qt.AllButtons
           onPressed: {
-            if (root.bar && root.bar.shell && root.bar.shell.hoverPanelId)
-              root.bar.shell.hide(root.bar.shell.hoverPanelId)
             root.close()
           }
         }

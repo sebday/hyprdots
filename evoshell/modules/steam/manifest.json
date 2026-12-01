@@ -6,12 +6,10 @@
   "author": "seb",
   "description": "Steam library stats and recent play history",
   "kinds": [
-    "bar-widget",
-    "menu"
+    "bar-widget"
   ],
   "entryPoints": {
-    "barWidget": "BarWidget.qml",
-    "menu": "Panel.qml"
+    "barWidget": "BarWidget.qml"
   },
   "barWidget": {
     "displayName": "Steam",

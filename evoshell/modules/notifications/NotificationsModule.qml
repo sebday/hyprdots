@@ -145,14 +145,9 @@ Item {
             notifService.clearHistory()
     }
 
-    Connections {
-        target: root.host
-        enabled: root.host !== null
-        function onPinnedChanged() {
-            if (root.host && root.host.pinned && root.notifService
-                    && typeof root.notifService.markAllRead === "function")
-                root.notifService.markAllRead()
-        }
+    onActiveChanged: {
+        if (active && notifService && typeof notifService.markAllRead === "function")
+            notifService.markAllRead()
     }
 
     ColumnLayout {

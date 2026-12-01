@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import qs.commons
 
 // The button. One component for every clickable thing in the kit.
@@ -70,39 +69,23 @@ BorderSurface {
   // Reserve the largest border any visual state can paint. Otherwise a
   // borderless idle button grows by a pixel per side on hover/focus and
   // relayouts neighboring controls.
-  implicitWidth: row.implicitWidth + horizontalPadding * 2 + _reservedBorderLeft + _reservedBorderRight
-  implicitHeight: row.implicitHeight + verticalPadding * 2 + _reservedBorderTop + _reservedBorderBottom
+  implicitWidth: row.implicitWidth + horizontalPadding * 2 + _reservedBorderWidth * 2
+  implicitHeight: row.implicitHeight + verticalPadding * 2 + _reservedBorderWidth * 2
   radius: Theme.cornerRadius
 
   readonly property bool hot: mouseArea.containsMouse || hasCursor
   readonly property bool _showFocusRing: focusable && activeFocus
   readonly property color _selectedColor: Theme.selectedStateColor(root.foreground, root.accent)
-  readonly property var _tooltipBorderSpec: Border.localOrSurfaceSpec("tooltip", "border", root.tooltipBorder, Theme.tooltip.border, Math.max(1, Theme.normalBorderWidth))
   readonly property var _focusBorderSpec: Border.controlSpec("focus", root.foreground, root.accent)
   readonly property var _hoverBorderSpec: Border.controlSpec("hover-cursor", root.foreground, root.accent)
   readonly property var _selectedBorderSpec: Border.controlSpec("selected", root.foreground, root.accent)
   readonly property var _normalBorderSpec: Border.controlSpec("normal", root.foreground, root.accent)
-  readonly property real _reservedBorderTop: Math.max(
-    focusable ? Border.top(_focusBorderSpec) : 0,
-    Border.top(_hoverBorderSpec),
-    Border.top(_selectedBorderSpec),
-    bordered ? Border.top(_normalBorderSpec) : 0)
-  readonly property real _reservedBorderRight: Math.max(
-    focusable ? Border.right(_focusBorderSpec) : 0,
-    Border.right(_hoverBorderSpec),
-    Border.right(_selectedBorderSpec),
-    bordered ? Border.right(_normalBorderSpec) : 0)
-  readonly property real _reservedBorderBottom: Math.max(
-    focusable ? Border.bottom(_focusBorderSpec) : 0,
-    Border.bottom(_hoverBorderSpec),
-    Border.bottom(_selectedBorderSpec),
-    bordered ? Border.bottom(_normalBorderSpec) : 0)
-  readonly property real _reservedBorderLeft: Math.max(
-    focusable ? Border.left(_focusBorderSpec) : 0,
-    Border.left(_hoverBorderSpec),
-    Border.left(_selectedBorderSpec),
-    bordered ? Border.left(_normalBorderSpec) : 0)
-  readonly property real _reservedContentLeftInset: _reservedBorderLeft + leftPadding
+  readonly property real _reservedBorderWidth: Math.max(
+    focusable ? Border.width(_focusBorderSpec) : 0,
+    Border.width(_hoverBorderSpec),
+    Border.width(_selectedBorderSpec),
+    bordered ? Border.width(_normalBorderSpec) : 0)
+  readonly property real _reservedContentLeftInset: _reservedBorderWidth + leftPadding
   readonly property var _borderSpec: _showFocusRing ? _focusBorderSpec
     : hot                      ? _hoverBorderSpec
     : selected                 ? (Border.controlHasWidth("selected") ? _selectedBorderSpec : (bordered ? _normalBorderSpec : Border.none()))
@@ -127,27 +110,13 @@ BorderSurface {
 
   Behavior on color { ColorAnimation { duration: Theme.duration(120) } }
 
-  ToolTip {
+  PanelToolTip {
     visible: root.tooltipText !== "" && mouseArea.containsMouse
     text: root.tooltipText
-    delay: 400
-    padding: 0
-    background: BorderSurface {
-      color: root.tooltipBackground
-      borderSpec: root._tooltipBorderSpec
-      radius: 0
-    }
-    contentItem: Text {
-      textFormat: Text.PlainText
-      text: root.tooltipText
-      color: root.tooltipForeground
-      font.family: root.fontFamily
-      font.pixelSize: Theme.font.bodySmall
-      leftPadding: Border.left(root._tooltipBorderSpec) + Theme.spacing.controlPaddingX
-      rightPadding: Border.right(root._tooltipBorderSpec) + Theme.spacing.controlPaddingX
-      topPadding: Border.top(root._tooltipBorderSpec) + Theme.spacing.controlPaddingY
-      bottomPadding: Border.bottom(root._tooltipBorderSpec) + Theme.spacing.controlPaddingY
-    }
+    panelForeground: root.tooltipForeground
+    panelBackground: root.tooltipBackground
+    panelBorder: root.tooltipBorder
+    fontFamily: root.fontFamily
   }
 
   Row {

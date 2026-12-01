@@ -55,46 +55,15 @@ cycle_theme() {
     apply_theme "${names[$idx]}"
 }
 
-ensure_gtk_theme_name() {
-    local ini="$1" gtk_theme="${2:-current}"
-    mkdir -p "$(dirname "$ini")"
-    if [[ -f "$ini" ]]; then
-        if grep -q '^gtk-theme-name=' "$ini"; then
-            sed -i "s/^gtk-theme-name=.*/gtk-theme-name=$gtk_theme/" "$ini"
-        elif grep -q '^\[Settings\]' "$ini"; then
-            sed -i "/^\[Settings\]/a gtk-theme-name=$gtk_theme" "$ini"
-        else
-            printf '\n[Settings]\ngtk-theme-name=%s\n' "$gtk_theme" >>"$ini"
-        fi
-    else
-        printf '[Settings]\ngtk-theme-name=%s\n' "$gtk_theme" >"$ini"
-    fi
-}
-
-ensure_gtk_icon_theme_name() {
-    local ini="$1" icon_theme="$2"
-    [ -n "$icon_theme" ] || return 0
-    mkdir -p "$(dirname "$ini")"
-    if [[ -f "$ini" ]]; then
-        if grep -q '^gtk-icon-theme-name=' "$ini"; then
-            sed -i "s/^gtk-icon-theme-name=.*/gtk-icon-theme-name=$icon_theme/" "$ini"
-        elif grep -q '^\[Settings\]' "$ini"; then
-            sed -i "/^\[Settings\]/a gtk-icon-theme-name=$icon_theme" "$ini"
-        else
-            printf '\n[Settings]\ngtk-icon-theme-name=%s\n' "$icon_theme" >>"$ini"
-        fi
-    else
-        printf '[Settings]\ngtk-icon-theme-name=%s\n' "$icon_theme" >"$ini"
-    fi
-}
-
 activate_gtk_files() {
     local gtk_theme="current"
     local icon_theme="$EVO_ICON_THEME"
-    ensure_gtk_theme_name "$HOME/.config/gtk-3.0/settings.ini" "$gtk_theme"
-    ensure_gtk_theme_name "$HOME/.config/gtk-4.0/settings.ini" "$gtk_theme"
-    ensure_gtk_icon_theme_name "$HOME/.config/gtk-3.0/settings.ini" "$icon_theme"
-    ensure_gtk_icon_theme_name "$HOME/.config/gtk-4.0/settings.ini" "$icon_theme"
+    themes_ini_set "$HOME/.config/gtk-3.0/settings.ini" gtk-theme-name "$gtk_theme"
+    themes_ini_set "$HOME/.config/gtk-4.0/settings.ini" gtk-theme-name "$gtk_theme"
+    if [[ -n "$icon_theme" ]]; then
+        themes_ini_set "$HOME/.config/gtk-3.0/settings.ini" gtk-icon-theme-name "$icon_theme"
+        themes_ini_set "$HOME/.config/gtk-4.0/settings.ini" gtk-icon-theme-name "$icon_theme"
+    fi
 
     local current_gtk="$THEME_DIR/current/gtk-4.0"
     if [ -d "$current_gtk" ]; then

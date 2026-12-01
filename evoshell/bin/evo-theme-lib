@@ -1,6 +1,9 @@
 #!/bin/bash
 # Shared helpers for evo theme scripts (source from other scripts).
 
+[[ -n "${_EVO_THEME_LIB_LOADED:-}" ]] && return 0
+_EVO_THEME_LIB_LOADED=1
+
 # shellcheck source=/dev/null
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/evo-storage-lib"
 
@@ -563,6 +566,11 @@ themes_gtk_gsettings_force_reload() {
     gsettings set org.gnome.desktop.interface gtk-theme "" 2>/dev/null || true
     sleep 0.05
     gsettings set org.gnome.desktop.interface gtk-theme "$gtk_theme" 2>/dev/null || true
+}
+
+hex_strip() {
+    local value="$1"
+    printf '%s' "${value#\#}" | tr '[:upper:]' '[:lower:]'
 }
 
 themes_ini_set() {

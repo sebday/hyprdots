@@ -10,7 +10,6 @@ Panel {
   id: root
   moduleName: "evo.webtheme"
   ipcTarget: "evo.webtheme"
-  manageIpc: false
 
   property var anchorItem: null
   property var hostWidget: null
@@ -21,7 +20,7 @@ Panel {
   readonly property color accent: Theme.accent
   readonly property color dim: Qt.darker(foreground, 1.4)
   readonly property string fontFamily: bar ? bar.fontFamily : Theme.font.family
-  readonly property string webthemeScript: Qt.resolvedUrl("bin/webtheme").toString().replace("file://", "")
+  readonly property string webthemeScript: Util.localPath(Qt.resolvedUrl("bin/webtheme"))
 
   property var sites: []
   property bool loading: false
@@ -205,17 +204,6 @@ Panel {
     }
   }
 
-  IpcHandler {
-    target: root.ipcTarget
-
-    function open(): void { root.openFromHotkey() }
-    function close(): void { root.close() }
-    function show(): void { root.openFromHotkey() }
-    function hide(): void { root.close() }
-    function toggle(): void { root.toggle() }
-    function refresh(): string { root.refresh(); return "ok" }
-  }
-
   KeyboardPanel {
     id: panel
     anchorItem: root.anchorItem
@@ -362,70 +350,6 @@ Panel {
       font.family: parent.fontFamily
       font.pixelSize: Theme.font.displayLarge
       font.bold: true
-    }
-  }
-
-  component StatTile: Item {
-    id: tile
-    property string label: ""
-    property color valueColor: root.accent
-    property real animatedValue: 0
-
-    implicitWidth: Theme.space(108)
-    implicitHeight: Theme.font.heading + Theme.space(56)
-
-    Rectangle {
-      id: frame
-      anchors.fill: parent
-      anchors.topMargin: legendChip.visible ? legendChip.height / 2 : 0
-      color: "transparent"
-      radius: Theme.space(8)
-      border.width: 1
-      border.color: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
-      antialiasing: true
-    }
-
-    Item {
-      id: legendChip
-      x: Theme.space(14)
-      y: 0
-      width: legendTextItem.implicitWidth + Theme.space(8)
-      height: Math.max(1, legendTextItem.implicitHeight)
-      visible: tile.label !== ""
-
-      Rectangle {
-        anchors.fill: parent
-        color: Theme.popups.background
-      }
-
-      Text {
-        id: legendTextItem
-        x: Theme.space(4)
-        anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
-        text: tile.label
-        color: root.dim
-        font.family: root.fontFamily
-        font.pixelSize: Theme.font.caption
-        font.bold: true
-      }
-    }
-
-    Text {
-      anchors.fill: frame
-      anchors.leftMargin: Theme.space(8)
-      anchors.rightMargin: Theme.space(8)
-      textFormat: Text.PlainText
-      text: String(Math.round(tile.animatedValue))
-      color: tile.valueColor
-      font.family: root.fontFamily
-      font.pixelSize: Theme.font.display
-      font.bold: true
-      horizontalAlignment: Text.AlignHCenter
-      verticalAlignment: Text.AlignVCenter
-      elide: Text.ElideRight
-      fontSizeMode: Text.HorizontalFit
-      minimumPixelSize: Theme.font.body
     }
   }
 }

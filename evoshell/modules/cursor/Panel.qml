@@ -24,7 +24,7 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Theme.font.family
   readonly property var palette: Model.heatmapColors(accent)
 
-  readonly property string statusScript: Qt.resolvedUrl("bin/cursor-usage").toString().replace("file://", "")
+  readonly property string statusScript: Util.localPath(Qt.resolvedUrl("bin/cursor-usage"))
   readonly property int refreshIntervalSec: Math.max(30, parseInt(setting("refreshIntervalSec", 300), 10) || 300)
   readonly property int gaugeSpacing: Theme.space(12)
   readonly property int usageContentWidth: Math.max(Theme.space(340), panel.contentWidth - Theme.space(24))
@@ -614,29 +614,6 @@ Panel {
         font.pixelSize: Theme.font.caption
         font.bold: true
       }
-    }
-  }
-
-  component StatusPill: Rectangle {
-    property string text: ""
-    property color textColor: foreground
-    property color foreground: Theme.foreground
-    property string fontFamily: Theme.font.family
-
-    implicitWidth: pillText.implicitWidth + Theme.spacing.lg * 2
-    implicitHeight: pillText.implicitHeight + Theme.spacing.sm * 2
-    radius: implicitHeight / 2
-    color: Qt.rgba(textColor.r, textColor.g, textColor.b, 0.14)
-
-    Text {
-      textFormat: Text.PlainText
-      id: pillText
-      anchors.centerIn: parent
-      text: parent.text
-      color: parent.textColor
-      font.family: parent.fontFamily
-      font.pixelSize: Theme.font.caption
-      font.bold: true
     }
   }
 

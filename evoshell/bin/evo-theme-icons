@@ -3,9 +3,9 @@ set -euo pipefail
 # Generate Papirus-Dark icon themes recoloured from colors.toml (icon_text, icon_highlight).
 #
 # USAGE:
-#   evo-sys-themes-icons ensure-base
-#   evo-sys-themes-icons build <theme-slug>
-#   evo-sys-themes-icons activate <theme-slug>
+#   evo-theme-icons ensure-base
+#   evo-theme-icons build <theme-slug>
+#   evo-theme-icons activate <theme-slug>
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
@@ -29,11 +29,6 @@ FOLDER_BACK_SOURCE_HEX=4877b1
 FOLDER_SHADE_SOURCE_HEX=1d344f
 BUTTON_BG_SOURCE_HEX=d3dae3
 
-hex_strip() {
-    local value="$1"
-    printf '%s' "${value#\#}" | tr '[:upper:]' '[:lower:]'
-}
-
 # Scale $3 by the per-channel ratio of $2 / $1. Keeps Papirus's folder shading.
 scale_hex() {
     local base="$1" sample="$2" dest="$3"
@@ -56,7 +51,7 @@ scale_hex() {
 
 ensure_base() {
     if [[ ! -f "$PAPIRUS_BASE/index.theme" ]]; then
-        echo "evo-sys-themes-icons: install papirus-icon-theme (sudo pacman -S papirus-icon-theme)" >&2
+        echo "evo-theme-icons: install papirus-icon-theme (sudo pacman -S papirus-icon-theme)" >&2
         return 1
     fi
 }
@@ -68,7 +63,7 @@ read_icon_colors() {
     ICON_BUTTON_BG=$(toml_val icon_button_background "$toml" || true)
 
     [[ -n "$ICON_TEXT" ]] || {
-        echo "evo-sys-themes-icons: missing icon_text in $toml" >&2
+        echo "evo-theme-icons: missing icon_text in $toml" >&2
         return 1
     }
 
@@ -136,7 +131,7 @@ build_theme_icons() {
 
     ensure_base
     [[ -f "$toml" ]] || {
-        echo "evo-sys-themes-icons: theme not found: $slug" >&2
+        echo "evo-theme-icons: theme not found: $slug" >&2
         return 1
     }
 
@@ -235,7 +230,7 @@ icons_build_and_link_async() {
 activate_theme_icons() {
     local slug="$1"
     [[ -n "$slug" ]] || {
-        echo "evo-sys-themes-icons: theme slug required" >&2
+        echo "evo-theme-icons: theme slug required" >&2
         return 1
     }
 
@@ -255,9 +250,9 @@ activate_theme_icons() {
 
 usage() {
     cat >&2 <<EOF
-usage: evo-sys-themes-icons ensure-base
-       evo-sys-themes-icons build <theme-slug>
-       evo-sys-themes-icons activate <theme-slug>
+usage: evo-theme-icons ensure-base
+       evo-theme-icons build <theme-slug>
+       evo-theme-icons activate <theme-slug>
 EOF
 }
 

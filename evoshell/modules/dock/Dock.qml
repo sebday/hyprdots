@@ -9,8 +9,8 @@ import "../menu/MenuEntries.js" as MenuEntries
 
 // Pinned-app dock along the bottom of each screen, just above the bar when
 // the bar sits on that edge. Icons only: each pin's own art, duotoned into
-// the theme by evo-dock-icons. An empty workspace keeps them floating with
-// no chrome.
+// the theme by evo-dock-icons. An empty workspace shows them floating with
+// no chrome only while that monitor has the pointer/focus.
 // Super+D (`evo ipc shell toggle evo.dock`) slides them up over windows on
 // a borderless translucent shelf, and back down. `opened` is only that
 // summon: it drops as soon as close starts, so a second Super+D is not
@@ -47,22 +47,58 @@ Item {
     onTriggered: root.layoutReady = true
   }
 
+  Timer {
+    id: hyprSyncTimer
+    interval: 60
+    repeat: false
+    onTriggered: {
+      if (typeof Hyprland.refreshToplevels === "function")
+        Hyprland.refreshToplevels()
+      if (typeof Hyprland.refreshWorkspaces === "function")
+        Hyprland.refreshWorkspaces()
+      root.workspaceEpoch++
+      hyprSettleTimer.restart()
+    }
+  }
+
+  Timer {
+    id: hyprSettleTimer
+    interval: 120
+    repeat: false
+    onTriggered: root.workspaceEpoch++
+  }
+
   Connections {
     target: Hyprland
 
     function onRawEvent(event) {
       // Any compositor event can move a window on or off the workspace in
-      // front of the dock. Re-count rather than guessing the event name.
+      // front of the dock. Re-count immediately, and schedule a brief
+      // authoritative refresh so stale lastIpcObject/toplevel state reconciles.
       root.workspaceEpoch++
       root.noteLayout()
+      var name = event ? String(event.name || "") : ""
+      if (name === "movewindow" || name === "movewindowv2"
+          || name === "openwindow" || name === "closewindow"
+          || name === "workspace" || name === "workspacev2"
+          || name === "moveworkspace" || name === "moveworkspacev2"
+          || name === "destroyworkspace" || name === "destroyworkspacev2"
+          || name === "focusedmon" || name === "focusedmonv2") {
+        hyprSyncTimer.restart()
+      }
     }
 
     function onFocusedWorkspaceChanged() {
+      root.workspaceEpoch++
       if (!root.opened)
         return
       var ws = Hyprland.focusedWorkspace
       if (ws && ws.id !== root.summonedWorkspaceId)
         root.dismiss()
+    }
+
+    function onFocusedMonitorChanged() {
+      root.workspaceEpoch++
     }
   }
 
@@ -93,6 +129,27 @@ Item {
   property real dragY: 0
 
   // Filenames evo-dock-icons has duotoned for the active theme.
+  property var dockIcons: ({})
+  property bool dockIconsLoaded: false
+  property int dockIconsVersion: 0
+
+  function applyDockIconIndex(raw) {
+    var text = String(raw || "").trim()
+    var next = ({})
+    if (text) {
+      try {
+        var parsed = JSON.parse(text)
+        if (parsed && typeof parsed === "object")
+          next = parsed
+      } catch (e) {
+        next = ({})
+      }
+    }
+    dockIcons = next
+    dockIconsLoaded = true
+    dockIconsVersion++
+  }
+
   FileView {
     id: dockIconIndex
     path: {
@@ -103,6 +160,8 @@ Item {
     }
     watchChanges: true
     printErrors: false
+    onLoaded: root.applyDockIconIndex(text())
+    onLoadFailed: root.applyDockIconIndex("")
     onFileChanged: reload()
   }
 
@@ -140,27 +199,20 @@ Item {
     function onPinsChanged() { root.refreshDockIcons() }
   }
 
-  function dockIconNames() {
-    var text = String(dockIconIndex.text() || "").trim()
-    if (!text)
-      return null
-    try {
-      return JSON.parse(text)
-    } catch (e) {
-      return null
-    }
-  }
-
-  // The pin's own art, recoloured. The original icon shows until that file exists.
+  // The pin's own art, recoloured. Wait for the index before falling back so
+  // startup does not transiently load raw SVGs, and bust Qt's image cache on
+  // theme switches.
   function dockIconSource(iconName) {
     var name = String(iconName || "")
-    var names = dockIconNames()
-    var file = name && names ? String(names[name] || "") : ""
+    var version = dockIconsVersion
+    var file = name && dockIcons ? String(dockIcons[name] || "") : ""
     if (file) {
       var dir = String(dockIconIndex.path || "").replace(/\/index\.json$/, "")
       if (dir)
-        return Util.fileUrl(dir + "/" + file)
+        return Util.fileUrl(dir + "/" + file) + "?v=" + version
     }
+    if (!dockIconsLoaded)
+      return ""
     return Util.iconSourceForName(name) || ""
   }
 
@@ -272,17 +324,12 @@ Item {
     }
   }
 
-  function screenMatches(screen, other) {
-    if (!screen || !other)
-      return false
-    if (screen === other)
-      return true
-    return screen.x === other.x && screen.y === other.y
-  }
-
   // Mapped windows on this workspace. The epoch and census arguments are
   // read by the binding so the count tracks open, close, and move. The
   // per-workspace toplevel model can stay empty, so this walks the global list.
+  // Once Hyprland.toplevels is populated (census > 0), trust the live toplevel
+  // list rather than ws.lastIpcObject.windows, which stays stale after windows
+  // are moved off a workspace until refreshWorkspaces() completes.
   function workspaceWindowCount(ws, epoch, census) {
     if (!ws || epoch < 0 || census < 0)
       return 0
@@ -301,39 +348,15 @@ Item {
         counted++
       }
     }
-    var reported = -1
+    if (census > 0)
+      return counted
     var ipc = ws.lastIpcObject
     if (ipc && ipc.windows !== undefined && ipc.windows !== null && ipc.windows !== "") {
       var n = Number(ipc.windows)
       if (!isNaN(n))
-        reported = n
+        return n
     }
-    if (reported < 0)
-      return counted
-    return counted > reported ? counted : reported
-  }
-
-  function monitorForScreen(screen) {
-    if (!screen)
-      return null
-    var found = Hyprland.monitorFor(screen)
-    if (found)
-      return found
-    var monitors = Hyprland.monitors
-    var values = monitors ? monitors.values : null
-    if (!values)
-      return null
-    var name = String(screen.name || "")
-    for (var i = 0; i < values.length; i++) {
-      var monitor = values[i]
-      if (!monitor)
-        continue
-      if (name !== "" && String(monitor.name || "") === name)
-        return monitor
-      if (monitor.x === screen.x && monitor.y === screen.y)
-        return monitor
-    }
-    return null
+    return counted
   }
 
   // On an empty workspace the icons float off the edge. Over windows they
@@ -349,32 +372,9 @@ Item {
     return Theme.barHeight + gap
   }
 
-  function focusedScreen() {
-    var screens = Quickshell.screens
-    var monitor = Hyprland.focusedMonitor
-    if (!monitor)
-      return screens.length > 0 ? screens[0] : null
-    var name = String(monitor.name || "")
-    for (var i = 0; i < screens.length; i++) {
-      if (screens[i] && String(screens[i].name || "") === name)
-        return screens[i]
-    }
-    for (var j = 0; j < screens.length; j++) {
-      var screen = screens[j]
-      if (screen && screen.x === monitor.x && screen.y === monitor.y)
-        return screen
-    }
-    return screens.length > 0 ? screens[0] : null
-  }
-
   function open(payloadJson) {
-    if (shell) {
-      shell.hide("evo.sys.menu")
-      shell.hide("evo.sys.clipboard")
-      shell.hide("evo.sys.runner")
-      shell.hide("evo.power")
-    }
-    hostScreen = focusedScreen()
+    if (shell) shell.hideExclusiveOverlays("evo.dock")
+    hostScreen = Util.focusedScreen()
     var ws = Hyprland.focusedWorkspace
     summonedWorkspaceId = ws ? ws.id : -1
     var initialQuery = ""
@@ -451,18 +451,29 @@ Item {
 
       // Epoch and focused monitor are arguments so this re-resolves when the
       // active workspace moves. monitorFor itself is not a notifying property.
-      readonly property var hyprMonitor: root.monitorForScreen(modelData, root.workspaceEpoch, Hyprland.focusedMonitor)
+      readonly property var hyprMonitor: Util.monitorForScreen(modelData, root.workspaceEpoch, Hyprland.focusedMonitor)
       readonly property var hyprWorkspace: hyprMonitor ? hyprMonitor.activeWorkspace : null
       readonly property int windowCount: root.workspaceWindowCount(hyprWorkspace, root.workspaceEpoch, root.windowCensus)
+      readonly property bool monitorFocused: {
+        var focused = Hyprland.focusedMonitor
+        if (!focused || !hyprMonitor)
+          return false
+        if (focused === hyprMonitor)
+          return true
+        var a = String(focused.name || "")
+        var b = String(hyprMonitor.name || "")
+        return a !== "" && a === b
+      }
       readonly property bool workspaceEmpty: root.layoutReady && !!hyprWorkspace && windowCount === 0
+      readonly property bool emptyHere: workspaceEmpty && monitorFocused
       readonly property bool summonedHere: {
-        if (!root.opened || !root.screenMatches(modelData, root.hostScreen))
+        if (!root.opened || !Util.screenMatches(modelData, root.hostScreen))
           return false
         if (root.summonedWorkspaceId < 0 || !hyprWorkspace)
           return true
         return hyprWorkspace.id === root.summonedWorkspaceId
       }
-      readonly property bool wantShown: workspaceEmpty || summonedHere
+      readonly property bool wantShown: emptyHere || summonedHere
       // Glass only while the dock is covering windows. An empty workspace
       // leaves the icons on the wallpaper.
       readonly property bool frosted: summonedHere && !workspaceEmpty

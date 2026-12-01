@@ -1,4 +1,5 @@
 .pragma library
+.import "../../commons/TextUtil.js" as TextUtil
 
 var SEVERITIES = ["info", "low", "medium", "high", "critical"]
 var STALE_SEC = 3 * 3600
@@ -8,19 +9,7 @@ function targetLabel(name) {
   return n === "cloudflare" ? "cf" : plain(n, 24)
 }
 
-function plain(value, maxLen) {
-  var s = String(value == null ? "" : value)
-  var max = maxLen || 240
-  var out = ""
-  for (var i = 0; i < s.length && out.length < max; i++) {
-    var code = s.charCodeAt(i)
-    if (code < 32 || (code >= 127 && code < 160)) continue
-    var c = s.charAt(i)
-    if (c === "<" || c === ">" || c === "&") continue
-    out += c
-  }
-  return out
-}
+function plain(value, maxLen) { return TextUtil.plain(value, maxLen) }
 
 function rank(sev) {
   var i = SEVERITIES.indexOf(String(sev || ""))

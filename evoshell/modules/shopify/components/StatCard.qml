@@ -113,15 +113,17 @@ Rectangle {
     }
   }
 
+  readonly property real stackedSparkY: textCol.y + textCol.height + Theme.space(8)
+
   Sparkline {
     x: root.sparkBeside ? root.width - root.padX - width : root.padX
     y: root.sparkBeside
       ? Math.max(root.padY, Math.round((root.height - height) / 2))
-      : textCol.y + textCol.height + Theme.space(8)
+      : root.stackedSparkY
     width: root.sparkBeside ? root.sparkTrack : Math.max(0, root.width - root.padX * 2)
     height: root.sparkBeside
       ? Math.min(root.sparkHeightBeside, Math.max(0, root.height - root.padY * 2))
-      : Math.max(0, root.height - root.padY - y)
+      : Math.max(0, root.height - root.padY - root.stackedSparkY)
     visible: width > 8 && height > 6
     points: root.card.spark || []
     priorPoints: root.card.priorSpark || []

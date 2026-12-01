@@ -170,8 +170,6 @@ Item {
 
     function applyJsonPayload(json) {
         lastPayload = json
-        if (commandRoot.shell && commandRoot.hoverPanelId)
-            Util.hoverPanelCacheWrite(commandRoot.shell, commandRoot.hoverPanelId, json)
         var text = String(json.text || json.content || "")
         className = String(json.class || "")
         if (text.indexOf("<span") !== -1) {
@@ -183,16 +181,6 @@ Item {
             displayRichText = ""
             displayText = text
         }
-    }
-
-    function bootstrapFromCache() {
-        if (!shell || !hoverPanelId)
-            return false
-        var cached = Util.hoverPanelCacheRead(shell, hoverPanelId)
-        if (!cached || typeof cached !== "object")
-            return false
-        applyJsonPayload(cached)
-        return true
     }
 
     function applyOutput(raw) {
@@ -225,22 +213,17 @@ Item {
 
     function handleClick(mouse) {
         if (mouse.button === Qt.LeftButton && hoverPanelId) {
-            Util.openBarPanelFromClick(shell, hoverPanelId, commandRoot, barPanel)
+            if (shell && typeof shell.toggle === "function")
+                shell.toggle(hoverPanelId, "")
             return
         }
         if (mouse.button === Qt.RightButton) {
-            if (Util.pinHoverPanelFromBarIfActive(shell, hoverPanelId))
-                return
-            if (settings.onClickRight) {
-                Util.dismissHoverPanelFromBar(shell, hoverPanelId)
+            if (settings.onClickRight)
                 Quickshell.execDetached(["bash", "-lc", String(settings.onClickRight)])
-            }
             return
         }
-        if (settings.onClick) {
-            Util.dismissHoverPanelFromBar(shell, hoverPanelId)
+        if (settings.onClick)
             Quickshell.execDetached(["bash", "-lc", String(settings.onClick)])
-        }
     }
 
     Item {
@@ -368,12 +351,9 @@ Item {
         if (!settings || !settings.exec) return
         intervalTimer.interval = pollIntervalSec * 1000
         intervalTimer.stop()
-        bootstrapFromCache()
         runExec()
         intervalTimer.start()
     }
-
-    onShellChanged: bootstrapFromCache()
 
     onSettingsChanged: restartPolling()
 

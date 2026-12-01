@@ -61,9 +61,9 @@ Panel {
     return Model.plain(Model.marketSymbolIcon(marketName))
   }
 
-  readonly property string btcScript: Qt.resolvedUrl("bin/btc-status").toString().replace("file://", "")
-  readonly property string spcxScript: Qt.resolvedUrl("bin/spcx-status").toString().replace("file://", "")
-  readonly property string newsScript: Qt.resolvedUrl("bin/market-news").toString().replace("file://", "")
+  readonly property string btcScript: Util.localPath(Qt.resolvedUrl("bin/btc-status"))
+  readonly property string spcxScript: Util.localPath(Qt.resolvedUrl("bin/spcx-status"))
+  readonly property string newsScript: Util.localPath(Qt.resolvedUrl("bin/market-news"))
 
   property bool newsLoading: false
   property var newsData: ({ items: [] })
@@ -454,16 +454,15 @@ Panel {
       Repeater {
         model: Model.marketStatBoxes(market, root.accent, root.urgent, root.foreground)
 
-        StatBox {
+        StatTile {
           required property var modelData
           Layout.fillWidth: true
           value: String(modelData.value)
           label: modelData.label
-          valueColor: modelData.valueColor !== undefined ? modelData.valueColor : root.accent
-          special: modelData.special === true
-          customFill: modelData.customFill === true
-          foreground: root.foreground
-          dim: root.dim
+          valueColor: modelData.special === true
+            ? (modelData.valueColor !== undefined ? modelData.valueColor : root.accent)
+            : root.foreground
+          labelColor: root.dim
           fontFamily: root.fontFamily
         }
       }
@@ -493,72 +492,4 @@ Panel {
     }
   }
 
-  component StatBox: Item {
-    id: tile
-    property string value: ""
-    property string label: ""
-    property color valueColor: foreground
-    property bool special: false
-    property bool customFill: false
-    property color foreground: Theme.foreground
-    property color dim: Qt.darker(foreground, 1.4)
-    property string fontFamily: Theme.font.family
-
-    implicitWidth: Theme.space(108)
-    implicitHeight: Theme.font.heading + Theme.space(56)
-
-    Rectangle {
-      id: frame
-      anchors.fill: parent
-      anchors.topMargin: legendChip.visible ? legendChip.height / 2 : 0
-      color: "transparent"
-      radius: Theme.space(8)
-      border.width: 1
-      border.color: Qt.rgba(tile.dim.r, tile.dim.g, tile.dim.b, 0.9)
-      antialiasing: true
-    }
-
-    Item {
-      id: legendChip
-      x: Theme.space(14)
-      y: 0
-      width: legendTextItem.implicitWidth + Theme.space(8)
-      height: Math.max(1, legendTextItem.implicitHeight)
-      visible: tile.label !== ""
-
-      Rectangle {
-        anchors.fill: parent
-        color: Theme.popups.background
-      }
-
-      Text {
-        id: legendTextItem
-        x: Theme.space(4)
-        anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
-        text: tile.label
-        color: tile.dim
-        font.family: tile.fontFamily
-        font.pixelSize: Theme.font.caption
-        font.bold: true
-      }
-    }
-
-    Text {
-      anchors.fill: frame
-      anchors.leftMargin: Theme.space(6)
-      anchors.rightMargin: Theme.space(6)
-      textFormat: Text.PlainText
-      text: tile.value
-      color: tile.special ? tile.valueColor : tile.foreground
-      font.family: tile.fontFamily
-      font.pixelSize: Theme.font.display
-      font.bold: true
-      horizontalAlignment: Text.AlignHCenter
-      verticalAlignment: Text.AlignVCenter
-      elide: Text.ElideRight
-      fontSizeMode: Text.HorizontalFit
-      minimumPixelSize: Theme.font.caption
-    }
-  }
 }

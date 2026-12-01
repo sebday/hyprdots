@@ -1,9 +1,7 @@
 .pragma library
 .import qs.commons as Commons
-
-var MAX_STORES = 16
-var MAX_BARS = 400
-var MAX_TEXT = 80
+.import "Normalize.js" as Normalize
+.import "DateRange.js" as DateRange
 
 var KPI_ORDER = [
   "revenue", "orders", "cos", "refunds", "cvr", "aov",
@@ -23,297 +21,15 @@ var CHARTS = {
 
 var HIGHER_IS_WORSE = { cos: true, spend: true, refunds: true }
 
-var STORE_COLOR_NAMES = { DIY: "cyan", TGS: "blue", IN: "bright_green" }
-var STORE_COLOR_FALLBACK = ["cyan", "bright_green", "blue", "yellow", "magenta"]
-var COLOR_KEYS = [
-  "cyan", "bright_green", "blue", "yellow", "magenta",
-  "muted", "foreground", "bright_foreground", "background"
-]
-
-function plain(value, maxLen) {
-  var s = String(value == null ? "" : value)
-  var max = maxLen || MAX_TEXT
-  var out = ""
-  for (var i = 0; i < s.length && out.length < max; i++) {
-    var code = s.charCodeAt(i)
-    if (code < 32 || (code >= 127 && code < 160)) continue
-    if (code >= 0x202A && code <= 0x202E) continue
-    if (code >= 0x2066 && code <= 0x2069) continue
-    var c = s.charAt(i)
-    if (c === "<" || c === ">" || c === "&") continue
-    out += c
-  }
-  return out
-}
-
-function finite(v) {
-  if (typeof v === "boolean" || v === null || v === undefined) return NaN
-  if (typeof v === "string") {
-    if (v.length === 0 || v.length > 32) return NaN
-    if (!/^-?\d+(\.\d+)?$/.test(v)) return NaN
-  } else if (typeof v !== "number") {
-    return NaN
-  }
-  var n = typeof v === "number" ? v : Number(v)
-  if (!isFinite(n) || Math.abs(n) > 1e12) return NaN
-  return n
-}
-
-function finiteOrNull(v) {
-  if (v === null || v === undefined || v === "") return null
-  var n = finite(v)
-  return isFinite(n) ? n : null
-}
-
-function intOf(v) {
-  var n = finite(v)
-  if (!isFinite(n)) return 0
-  return Math.round(n)
-}
-
-function pickColor(hex, fallback) {
-  if (typeof hex === "string" && /^#[0-9A-Fa-f]{6}$/.test(hex)) return hex
-  return fallback
-}
-
-function sanitizeColors(raw) {
-  var out = {}
-  if (!raw || typeof raw !== "object") return out
-  for (var i = 0; i < COLOR_KEYS.length; i++) {
-    var key = COLOR_KEYS[i]
-    var hex = pickColor(raw[key], "")
-    if (hex) out[key] = hex
-  }
-  return out
-}
-
-function storeColor(key, index, colors, fallback) {
-  var k = String(key || "").toUpperCase().replace(/^\s+|\s+$/g, "")
-  var name = STORE_COLOR_NAMES[k]
-  if (!name) {
-    var i = parseInt(index, 10)
-    if (!isFinite(i) || i < 0) i = 0
-    name = STORE_COLOR_FALLBACK[i % STORE_COLOR_FALLBACK.length]
-  }
-  return pickColor(colors && colors[name], fallback)
-}
-
-function emptyChannels() {
-  return {
-    paid: 0, organic: 0, direct: 0, email: 0,
-    prevPaid: null, prevOrganic: null, prevDirect: null, prevEmail: null
-  }
-}
-
-function emptyChannelBars() {
-  return { paid: [], organic: [], direct: [], email: [] }
-}
-
-function emptyPrevDaily() {
-  return {
-    revenue: [], orders: [], sessions: [], spend: [],
-    cvr: [], aov: [], cos: [], refunds: []
-  }
-}
-
-function emptyPayload() {
-  return {
-    ok: false,
-    error: "No data",
-    symbol: "£",
-    today: { date: "", calendarDate: "", revenue: 0, orders: 0, sessions: 0, cos: "", spend: null, cvr: null, refunds: null },
-    period: { days: 0, revenue: 0, prevRevenue: 0, orders: 0, sessions: 0, spend: 0, refunds: null, prevRefunds: null },
-    channels: emptyChannels(),
-    channelBars: emptyChannelBars(),
-    prevDaily: emptyPrevDaily(),
-    month: { forecastRevenue: 0 },
-    bars: [],
-    orderBars: [],
-    sessionBars: [],
-    spendBars: [],
-    cvrBars: [],
-    aovBars: [],
-    cosBars: [],
-    refundBars: []
-  }
-}
-
-function dateOf(v) {
-  var text = plain(v, 32)
-  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : ""
-}
-
-function barsOf(list) {
-  if (!Array.isArray(list)) return []
-  if (list.length > MAX_BARS) return null
-  var out = []
-  for (var i = 0; i < list.length; i++) {
-    var b = list[i]
-    if (!b || typeof b !== "object") continue
-    var value = finite(b.value)
-    if (!isFinite(value) || value < 0) value = 0
-    out.push({ date: dateOf(b.date), value: value })
-  }
-  return out
-}
-
-function normalizePayload(json) {
-  var empty = emptyPayload()
-  if (!json || typeof json !== "object" || Array.isArray(json)) return empty
-
-  var bars = barsOf(json.bars)
-  var orderBars = barsOf(json.orderBars)
-  var sessionBars = barsOf(json.sessionBars)
-  var spendBars = barsOf(json.spendBars)
-  var cvrBars = barsOf(json.cvrBars)
-  var aovBars = barsOf(json.aovBars)
-  var cosBars = barsOf(json.cosBars)
-  var refundBars = barsOf(json.refundBars)
-  if (!bars || !orderBars || !sessionBars || !spendBars || !cvrBars || !aovBars || !cosBars || !refundBars)
-    return empty
-
-  var today = json.todayDetail && typeof json.todayDetail === "object" ? json.todayDetail : {}
-  var period = json.period && typeof json.period === "object" ? json.period : {}
-  var channelBarsIn = json.channelBars && typeof json.channelBars === "object" ? json.channelBars : {}
-  var paidBars = barsOf(channelBarsIn.paid)
-  var organicBars = barsOf(channelBarsIn.organic)
-  var directBars = barsOf(channelBarsIn.direct)
-  var emailBars = barsOf(channelBarsIn.email)
-  if (!paidBars || !organicBars || !directBars || !emailBars) return empty
-
-  var prevIn = json.prevDaily && typeof json.prevDaily === "object" ? json.prevDaily : {}
-  var prevRevenue = barsOf(prevIn.revenue)
-  var prevOrders = barsOf(prevIn.orders)
-  var prevSessions = barsOf(prevIn.sessions)
-  var prevSpend = barsOf(prevIn.spend)
-  var prevCvr = barsOf(prevIn.cvr)
-  var prevAov = barsOf(prevIn.aov)
-  var prevCos = barsOf(prevIn.cos)
-  var prevRefunds = barsOf(prevIn.refunds)
-  if (!prevRevenue || !prevOrders || !prevSessions || !prevSpend || !prevCvr || !prevAov || !prevCos || !prevRefunds)
-    return empty
-
-  var channels = json.channels && typeof json.channels === "object" ? json.channels : {}
-  var month = json.month && typeof json.month === "object" ? json.month : {}
-  var days = intOf(period.days)
-  if (days < 0) days = 0
-  if (days > 366) days = 366
-
-  var symbol = plain(json.symbol, 4)
-  if (!symbol) symbol = "£"
-
-  var payload = {
-    ok: false,
-    error: "",
-    symbol: symbol,
-    today: {
-      date: dateOf(today.date),
-      calendarDate: dateOf(today.calendarDate),
-      revenue: finite(today.revenue) || 0,
-      orders: Math.max(0, intOf(today.orders)),
-      sessions: Math.max(0, intOf(today.sessions)),
-      cos: plain(today.cos, 16),
-      spend: finiteOrNull(today.spend),
-      cvr: finiteOrNull(today.cvr),
-      refunds: finiteOrNull(today.refunds)
-    },
-    period: {
-      days: days,
-      revenue: finite(period.revenue) || 0,
-      prevRevenue: finite(period.prevRevenue) || 0,
-      orders: Math.max(0, intOf(period.orders)),
-      sessions: Math.max(0, intOf(period.sessions)),
-      spend: finite(period.spend) || 0,
-      refunds: finiteOrNull(period.refunds),
-      prevRefunds: finiteOrNull(period.prevRefunds)
-    },
-    channels: {
-      paid: Math.max(0, finite(channels.paid) || 0),
-      organic: Math.max(0, finite(channels.organic) || 0),
-      direct: Math.max(0, finite(channels.direct) || 0),
-      email: Math.max(0, finite(channels.email) || 0),
-      prevPaid: finiteOrNull(channels.prevPaid),
-      prevOrganic: finiteOrNull(channels.prevOrganic),
-      prevDirect: finiteOrNull(channels.prevDirect),
-      prevEmail: finiteOrNull(channels.prevEmail)
-    },
-    channelBars: {
-      paid: paidBars,
-      organic: organicBars,
-      direct: directBars,
-      email: emailBars
-    },
-    prevDaily: {
-      revenue: prevRevenue,
-      orders: prevOrders,
-      sessions: prevSessions,
-      spend: prevSpend,
-      cvr: prevCvr,
-      aov: prevAov,
-      cos: prevCos,
-      refunds: prevRefunds
-    },
-    month: { forecastRevenue: Math.max(0, finite(month.forecastRevenue) || 0) },
-    bars: bars,
-    orderBars: orderBars,
-    sessionBars: sessionBars,
-    spendBars: spendBars,
-    cvrBars: cvrBars,
-    aovBars: aovBars,
-    cosBars: cosBars,
-    refundBars: refundBars
-  }
-
-  var revenue = finite(json.revenue) || 0
-  var orders = intOf(json.orders)
-  payload.ok = payload.today.date !== "" || payload.bars.length > 0 || revenue !== 0 || orders !== 0
-  if (!payload.ok) {
-    var err = plain(json.text || json.label || "No data", 160)
-    payload.error = err || "No data"
-  }
-  return payload
-}
-
-function storeKeyOk(key) {
-  if (key === "__proto__" || key === "constructor" || key === "prototype") return false
-  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(key)
-}
-
-function parseSnapshot(raw) {
-  var text = String(raw || "").replace(/^\s+|\s+$/g, "")
-  var empty = { stores: [], payloads: {} }
-  if (!text) return empty
-  var json
-  try { json = JSON.parse(text) } catch (e) { return empty }
-  if (!json || typeof json !== "object" || Array.isArray(json)) return empty
-
-  var list = Array.isArray(json.stores) ? json.stores : []
-  if (list.length > MAX_STORES) return empty
-  var stores = []
-  for (var i = 0; i < list.length; i++) {
-    var entry = list[i] || {}
-    var key = plain(entry.key, 64).replace(/^\s+|\s+$/g, "")
-    if (!storeKeyOk(key)) continue
-    var title = plain(entry.title || key, MAX_TEXT).replace(/^\s+|\s+$/g, "")
-    stores.push({ key: key, title: title || key })
-  }
-
-  var src = json.payloads && typeof json.payloads === "object" && !Array.isArray(json.payloads)
-    ? json.payloads : {}
-  var payloads = {}
-  for (var s = 0; s < stores.length; s++) {
-    var storeKey = stores[s].key
-    payloads[storeKey] = Object.prototype.hasOwnProperty.call(src, storeKey)
-      ? normalizePayload(src[storeKey])
-      : emptyPayload()
-  }
-  return { stores: stores, payloads: payloads }
-}
-
-function asPayload(p) {
-  if (!p || typeof p !== "object" || !Array.isArray(p.bars)) return emptyPayload()
-  return p
-}
+function plain(value, maxLen) { return Normalize.plain(value, maxLen) }
+function finite(v) { return Normalize.finite(v) }
+function pickColor(hex, fallback) { return Normalize.pickColor(hex, fallback) }
+function sanitizeColors(raw) { return Normalize.sanitizeColors(raw) }
+function storeColor(key, index, colors, fallback) { return Normalize.storeColor(key, index, colors, fallback) }
+function parseSnapshot(raw) { return Normalize.parseSnapshot(raw) }
+function asPayload(p) { return Normalize.asPayload(p) }
+function parseIso(v) { return DateRange.parseIso(v) }
+function rangeForPreset(kind, today) { return DateRange.rangeForPreset(kind, today) }
 
 function currency(p) {
   var payload = asPayload(p)
@@ -409,7 +125,7 @@ function barsFor(payload, id) {
 
 function prevBarsFor(payload, id) {
   var p = asPayload(payload)
-  var prev = p.prevDaily || emptyPrevDaily()
+  var prev = p.prevDaily || Normalize.emptyPrevDaily()
   if (id === "orders") return prev.orders
   if (id === "sessions") return prev.sessions
   if (id === "cvr") return prev.cvr
@@ -470,7 +186,7 @@ function ratio(a, b) {
 // no total of its own.
 function periodTotals(p, previous) {
   var period = p.period
-  var prev = p.prevDaily || emptyPrevDaily()
+  var prev = p.prevDaily || Normalize.emptyPrevDaily()
   if (!previous) {
     return {
       revenue: period.revenue,
@@ -668,7 +384,7 @@ function todayPoint(detail, id) {
     if (!detail.revenue || detail.spend === null || detail.spend === undefined) return null
     return detail.spend / detail.revenue
   }
-  if (id === "refunds") return finiteOrNull(detail.refunds)
+  if (id === "refunds") return Normalize.finiteOrNull(detail.refunds)
   return null
 }
 
@@ -777,7 +493,7 @@ function todayKpiCells(payload, metricId) {
     ["sessions", "Sessions", formatInt(d.sessions)],
     ["spend", "Ad spend", formatMoney(d.spend, cur)]
   ]
-  var ago = addDays(String(d.date || ""), -7)
+  var ago = DateRange.addDays(String(d.date || ""), -7)
   var out = []
   for (var i = 0; i < specs.length; i++) {
     var spec = specs[i]
@@ -829,8 +545,8 @@ function sparkValues(series, keepGaps) {
 function channelCards(payload) {
   var p = asPayload(payload)
   var cur = currency(p)
-  var ch = p.channels || emptyChannels()
-  var bars = p.channelBars || emptyChannelBars()
+  var ch = p.channels || Normalize.emptyChannels()
+  var bars = p.channelBars || Normalize.emptyChannelBars()
   var specs = [
     ["Paid revenue", ch.paid, ch.prevPaid, bars.paid],
     ["Organic revenue", ch.organic, ch.prevOrganic, bars.organic],
@@ -866,156 +582,5 @@ function chartTitle(payload, metricId) {
 
 function periodLabel(payload) {
   return periodDays(asPayload(payload)) + " days"
-}
-
-var RANGE_PRESETS = [
-  { kind: "today", label: "Today" },
-  { kind: "last7Days", label: "Last 7 days" },
-  { kind: "last30Days", label: "Last 30 days" },
-  { kind: "last90Days", label: "Last 90 days" },
-  { kind: "lastWeek", label: "Last Week" },
-  { kind: "lastMonth", label: "Last Month" },
-  { kind: "thisWeek", label: "This Week" },
-  { kind: "thisMonth", label: "This Month" }
-]
-
-var MONTHS_LONG = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December"
-]
-
-function pad2(n) {
-  return (n < 10 ? "0" : "") + n
-}
-
-function parseIso(value) {
-  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ""))
-  if (!m) return ""
-  var y = Number(m[1])
-  var mo = Number(m[2])
-  var d = Number(m[3])
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return ""
-  var dt = new Date(Date.UTC(y, mo - 1, d))
-  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return ""
-  return m[0]
-}
-
-function isoToday() {
-  var d = new Date()
-  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate())
-}
-
-function addDays(iso, days) {
-  var p = parseIso(iso)
-  if (!p) return ""
-  var parts = p.split("-")
-  var dt = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])))
-  dt.setUTCDate(dt.getUTCDate() + Number(days))
-  return dt.getUTCFullYear() + "-" + pad2(dt.getUTCMonth() + 1) + "-" + pad2(dt.getUTCDate())
-}
-
-function addMonths(iso, months) {
-  var p = parseIso(iso)
-  if (!p) return ""
-  var parts = p.split("-")
-  var y = Number(parts[0])
-  var m = Number(parts[1]) - 1 + Number(months)
-  var day = Number(parts[2])
-  var dt = new Date(Date.UTC(y, m, 1))
-  var dim = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0)).getUTCDate()
-  dt.setUTCDate(Math.min(day, dim))
-  return dt.getUTCFullYear() + "-" + pad2(dt.getUTCMonth() + 1) + "-" + pad2(dt.getUTCDate())
-}
-
-function startOfMonth(iso) {
-  var p = parseIso(iso)
-  return p ? p.slice(0, 7) + "-01" : ""
-}
-
-function endOfMonth(iso) {
-  var start = startOfMonth(iso)
-  return start ? addDays(addMonths(start, 1), -1) : ""
-}
-
-function startOfWeek(iso) {
-  var p = parseIso(iso)
-  if (!p) return ""
-  var parts = p.split("-")
-  var dt = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])))
-  return addDays(p, -((dt.getUTCDay() + 6) % 7))
-}
-
-function trailingRange(today, days) {
-  var to = addDays(today, -1)
-  return { from: addDays(to, -(days - 1)), to: to }
-}
-
-function rangeForPreset(kind, today) {
-  var now = parseIso(today) || isoToday()
-  if (kind === "today") return { from: now, to: now }
-  if (kind === "last7Days") return trailingRange(now, 7)
-  if (kind === "last30Days") return trailingRange(now, 30)
-  if (kind === "last90Days") return trailingRange(now, 90)
-  if (kind === "thisWeek") return { from: startOfWeek(now), to: now }
-  if (kind === "thisMonth") return { from: startOfMonth(now), to: now }
-  if (kind === "lastWeek") {
-    var monday = startOfWeek(now)
-    return { from: addDays(monday, -7), to: addDays(monday, -1) }
-  }
-  if (kind === "lastMonth") {
-    var from = addMonths(startOfMonth(now), -1)
-    return { from: from, to: endOfMonth(from) }
-  }
-  return trailingRange(now, 30)
-}
-
-function presetByKind(kind) {
-  for (var i = 0; i < RANGE_PRESETS.length; i++) {
-    if (RANGE_PRESETS[i].kind === kind) return RANGE_PRESETS[i]
-  }
-  return null
-}
-
-function formatDayLong(dateStr) {
-  var text = parseIso(dateStr)
-  if (!text) return ""
-  var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-  return Number(text.slice(8, 10)) + " " + months[Number(text.slice(5, 7)) - 1] + " " + text.slice(0, 4)
-}
-
-function rangeButtonLabel(preset, from, to) {
-  var item = presetByKind(preset)
-  if (item) return item.label
-  var a = formatDayLong(from)
-  var b = formatDayLong(to)
-  if (!a || !b) return "Last 30 days"
-  return a === b ? a : a + " – " + b
-}
-
-function monthTitle(monthIso) {
-  var start = startOfMonth(monthIso)
-  if (!start) return ""
-  return MONTHS_LONG[Number(start.slice(5, 7)) - 1] + " " + start.slice(0, 4)
-}
-
-function calendarDays(monthIso, from, to, pending, today) {
-  var month = startOfMonth(monthIso)
-  var start = startOfWeek(month)
-  if (!month || !start) return []
-  var out = []
-  for (var i = 0; i < 42; i++) {
-    var day = addDays(start, i)
-    var picked = pending ? day === pending : (day >= from && day <= to)
-    out.push({
-      date: day,
-      label: String(Number(day.slice(8, 10))),
-      outside: day.slice(0, 7) !== month.slice(0, 7),
-      future: today !== "" && day > today,
-      today: day === today,
-      inRange: picked,
-      edge: pending ? day === pending : (day === from || day === to)
-    })
-  }
-  return out
 }
 

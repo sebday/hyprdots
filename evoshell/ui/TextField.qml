@@ -44,10 +44,11 @@ TextField {
   selectedTextColor: foreground
   placeholderTextColor: Qt.darker(foreground, 1.6)
 
-  leftPadding: horizontalPadding + Border.left(_borderSpec)
-  rightPadding: horizontalPadding + Border.right(_borderSpec)
-  topPadding: verticalPadding + Border.top(_borderSpec)
-  bottomPadding: verticalPadding + Border.bottom(_borderSpec)
+  readonly property real _borderWidth: Border.width(_borderSpec)
+  leftPadding: horizontalPadding + _borderWidth
+  rightPadding: horizontalPadding + _borderWidth
+  topPadding: verticalPadding + _borderWidth
+  bottomPadding: verticalPadding + _borderWidth
 
   background: BorderSurface {
     color: Theme.controlFill(root._focused, root._hot, root.foreground, root.accent)

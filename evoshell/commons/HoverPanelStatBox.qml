@@ -21,14 +21,6 @@ Item {
     property bool clickable: false
     property bool special: false
     property bool labelInline: false
-    property bool labelToggle: false
-    property bool toggleVertical: false
-    property bool toggleChecked: false
-    property bool toggleEnabled: true
-    property int toggleWidth: 30
-    property int toggleHeight: 16
-    property int toggleTrackRadius: 3
-    property int toggleThumbRadius: 2
     property string suffixIcon: ""
     property string suffixValue: ""
     property string suffixLabel: ""
@@ -39,12 +31,9 @@ Item {
 
     readonly property bool hasIcon: root.icon !== ""
     readonly property bool hasSuffix: root.suffixIcon !== "" || root.suffixValue !== "" || root.suffixLabel !== ""
-    readonly property bool fieldsetLabel: root.label !== "" && !root.labelInline && !root.labelToggle
-    readonly property int switchWidth: root.toggleVertical ? root.toggleWidth : root.toggleWidth
-    readonly property int switchHeight: root.toggleVertical ? root.toggleHeight : root.toggleHeight
+    readonly property bool fieldsetLabel: root.label !== "" && !root.labelInline
 
     signal clicked()
-    signal toggleClicked()
 
     readonly property int legendHang: fieldsetLabel ? Math.round(Theme.font.caption / 2) : 0
     // 0 keeps the box as tall as its text. A set height matches the stat
@@ -64,8 +53,6 @@ Item {
         anchors.topMargin: root.legendHang
         fillHeight: root.boxHeight > 0
         label: ""
-        notchLegend: false
-        legendText: ""
         legendBackground: Theme.background
         filled: root.customFill || root.special
         fillColor: root.customFill
@@ -83,7 +70,7 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignHCenter
-                visible: root.hasIcon || (root.labelToggle && root.toggleVertical)
+                visible: root.hasIcon
                 spacing: 0
 
                 Item {
@@ -94,9 +81,6 @@ Item {
                         id: statContent
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.horizontalCenterOffset: root.labelToggle && root.toggleVertical
-                            ? -root.switchWidth / 2
-                            : 0
                         spacing: Theme.spacingS
 
                         Text {
@@ -177,54 +161,6 @@ Item {
                             maximumLineCount: 1
                             Layout.alignment: Qt.AlignVCenter
                         }
-                    }
-                }
-
-                Item {
-                    visible: root.labelToggle && root.toggleVertical
-                    Layout.preferredWidth: root.labelToggle && root.toggleVertical ? root.switchWidth : 0
-                    Layout.preferredHeight: root.labelToggle && root.toggleVertical ? root.switchHeight : 0
-                    width: root.switchWidth
-                    height: root.switchHeight
-                    Layout.alignment: Qt.AlignVCenter
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: root.toggleTrackRadius
-                        color: root.toggleChecked ? Theme.accent : Theme.foregroundSubtle
-                        opacity: root.toggleEnabled ? 1 : Theme.opacityDisabled
-
-                        Rectangle {
-                            readonly property int thumbBreadth: Math.max(8, parent.width - 4)
-                            readonly property int thumbSpan: root.toggleVertical
-                                ? Math.max(8, Math.round(parent.height * 0.36))
-                                : thumbBreadth
-                            width: root.toggleVertical ? thumbBreadth : thumbSpan
-                            height: root.toggleVertical ? thumbSpan : thumbSpan
-                            radius: root.toggleThumbRadius
-                            x: root.toggleVertical
-                                ? (parent.width - width) / 2
-                                : (root.toggleChecked ? parent.width - width - 2 : 2)
-                            y: root.toggleVertical
-                                ? (root.toggleChecked ? 2 : parent.height - height - 2)
-                                : 2
-                            color: root.toggleChecked ? Theme.background : Theme.foreground
-                            Behavior on x {
-                                enabled: !root.toggleVertical
-                                NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
-                            }
-                            Behavior on y {
-                                enabled: root.toggleVertical
-                                NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
-                            }
-                        }
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        enabled: root.toggleEnabled
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.toggleClicked()
                     }
                 }
             }
@@ -330,40 +266,6 @@ Item {
                 opacity: root.special ? 0.82 : Theme.opacityMuted
                 elide: Text.ElideRight
                 maximumLineCount: 1
-            }
-
-            Item {
-                Layout.alignment: Qt.AlignHCenter
-                visible: root.labelToggle && !root.toggleVertical
-                width: root.switchWidth
-                height: root.switchHeight
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: root.toggleTrackRadius
-                    color: root.toggleChecked ? Theme.accent : Theme.foregroundSubtle
-                    opacity: root.toggleEnabled ? 1 : Theme.opacityDisabled
-
-                    Rectangle {
-                        readonly property int thumbBreadth: Math.max(8, parent.height - 4)
-                        width: Math.max(10, parent.height - 4)
-                        height: width
-                        radius: root.toggleThumbRadius
-                        y: 2
-                        x: root.toggleChecked ? parent.width - width - 2 : 2
-                        color: root.toggleChecked ? Theme.background : Theme.foreground
-                        Behavior on x {
-                            NumberAnimation { duration: Theme.motionFast; easing.type: Easing.OutCubic }
-                        }
-                    }
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    enabled: root.toggleEnabled
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.toggleClicked()
-                }
             }
         }
     }

@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# Fast TSV listing for Evo menu theme/wallpaper previews.
+# Fast TSV listing for Evo menu theme/wallpaper/icon/bin catalogs.
 set -euo pipefail
 
 mode="${1:-}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
-source "$script_dir/evo-storage-lib"
+source "$script_dir/evo-theme-lib"
+# shellcheck source=/dev/null
+source "$script_dir/evo-config-lib"
+
 cache_root="${MENU_CACHE_DIR}"
 home="${HOME:?}"
 thumb="${script_dir}/evo-menu-thumb"
-# shellcheck source=/dev/null
-source "$script_dir/evo-theme-lib"
-# shellcheck source=/dev/null
-source "$script_dir/evo-menu-list-lib"
 
 preview_path() {
     local src="$1" key="$2"
@@ -32,20 +31,116 @@ preview_path() {
     printf '%s' "$src"
 }
 
-# shellcheck source=/dev/null
-source "$script_dir/evo-config-lib"
-
-list_wallpaper_files() {
-    find "$1" -maxdepth 1 -type f \
-        \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) \
-        2>/dev/null | sort
-}
-
 emit_wallpaper_entry() {
     local label="$1" file="$2" cache_key="$3"
     local p
     p=$(preview_path "$file" "$(menu_thumb_key "$cache_key")")
     printf '%s\t%s/evo-wallpaper set %q\t%s\t%s\n' "$label" "$EVOSHELL_BIN" "$file" "$p" "$file"
+}
+
+menu_list_icons() {
+    local home="$1" theme="$2"
+    local -a roots=(
+        "$home/.local/share/icons/$theme"
+        "/usr/share/icons/Papirus-Dark"
+        "/usr/share/icons/Papirus"
+        "$home/.local/share/icons/hicolor"
+    )
+    local -a sizes=(48x48 64x64 scalable 32x32 128x128 256x256)
+    local -a categories=(apps devices status places mimetypes)
+    local -a exts=(.svg .png)
+    local -a app_dirs=(
+        "$home/.local/share/applications"
+        "/usr/share/applications"
+        "/var/lib/flatpak/exports/share/applications"
+        "$home/.local/share/flatpak/exports/share/applications"
+    )
+    declare -A seen_ids=()
+    declare -A icon_cache=()
+
+    _menu_list_resolve_icon() {
+        local icon="$1"
+        icon="${icon#"${icon%%[![:space:]]*}"}"
+        icon="${icon%"${icon##*[![:space:]]}"}"
+        [[ -n "$icon" ]] || { printf ''; return; }
+        [[ -n "${icon_cache[$icon]+x}" ]] && { printf '%s' "${icon_cache[$icon]}"; return; }
+
+        local base size category ext path candidate
+        if [[ "$icon" == /* ]]; then
+            path="$icon"
+            [[ -f "$path" ]] || path="$home/${icon#/}"
+            if [[ -f "$path" ]]; then
+                icon_cache[$icon]="file://$path"
+                printf '%s' "${icon_cache[$icon]}"
+                return
+            fi
+            icon_cache[$icon]=""
+            printf ''
+            return
+        fi
+
+        for base in "${roots[@]}"; do
+            [[ -d "$base" ]] || continue
+            for size in "${sizes[@]}"; do
+                for category in "${categories[@]}"; do
+                    for ext in "${exts[@]}"; do
+                        candidate="$base/$size/$category/$icon$ext"
+                        if [[ -f "$candidate" ]]; then
+                            icon_cache[$icon]="file://$candidate"
+                            printf '%s' "${icon_cache[$icon]}"
+                            return
+                        fi
+                    done
+                done
+            done
+        done
+        icon_cache[$icon]=""
+        printf ''
+    }
+
+    _menu_list_parse_desktop() {
+        local file="$1"
+        local type="" nodisplay="" hidden="" icon="" key value
+        [[ -f "$file" ]] || return 1
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [[ -n "$line" && "$line" != \#* && "$line" != '[Desktop Entry]' ]] || continue
+            [[ "$line" == *"="* ]] || continue
+            key="${line%%=*}"
+            value="${line#*=}"
+            case "$key" in
+            Type) type="$value" ;;
+            NoDisplay) nodisplay="$value" ;;
+            Hidden) hidden="$value" ;;
+            Icon) icon="$value" ;;
+            esac
+        done < "$file"
+        [[ "$type" == Application ]] || return 1
+        if [[ "${nodisplay,,}" == true || "${hidden,,}" == true ]]; then
+            printf 'hidden'
+            return 0
+        fi
+        _menu_list_resolve_icon "$icon"
+    }
+
+    local app_dir name desktop_id icon_url
+    for app_dir in "${app_dirs[@]}"; do
+        [[ -d "$app_dir" ]] || continue
+        while IFS= read -r name; do
+            [[ "$name" == *.desktop ]] || continue
+            desktop_id="${name%.desktop}"
+            [[ -z "${seen_ids[$desktop_id]+x}" ]] || continue
+            icon_url="$(_menu_list_parse_desktop "$app_dir/$name")" || continue
+            if [[ "$icon_url" == hidden ]]; then
+                seen_ids[$desktop_id]=1
+                continue
+            fi
+            [[ -n "$icon_url" ]] || continue
+            seen_ids[$desktop_id]=1
+            printf '%s\t%s\n' "$desktop_id" "$icon_url"
+        done < <(find "$app_dir" -maxdepth 1 -name '*.desktop' -printf '%f\n' 2>/dev/null | LC_ALL=C sort)
+    done
 }
 
 case "$mode" in
@@ -56,8 +151,7 @@ esac
 
 case "$mode" in
 themes)
-    find "$THEME_DIR" -mindepth 1 -maxdepth 1 -type d \
-        ! -name current ! -name shared ! -name next -printf '%f\n' 2>/dev/null | sort |
+    theme_names_sorted |
         while IFS= read -r name; do
             [[ -n "$name" ]] || continue
             src="$THEME_DIR/$name/preview.png"
@@ -67,13 +161,12 @@ themes)
         done
     ;;
 wallpapers)
-    find "$THEME_DIR" -mindepth 1 -maxdepth 1 -type d \
-        ! -name current ! -name shared ! -name next -printf '%f\n' 2>/dev/null | sort |
+    theme_names_sorted |
         while IFS= read -r theme_name; do
             [[ -n "$theme_name" ]] || continue
             wp_dir="$THEME_DIR/$theme_name/wallpapers"
             [[ -d "$wp_dir" ]] || continue
-            list_wallpaper_files "$wp_dir" |
+            wallpaper_list_image_files "$wp_dir" |
                 while IFS= read -r file; do
                     [[ -n "$file" ]] || continue
                     bn="${file##*/}"
@@ -84,7 +177,7 @@ wallpapers)
     if [[ -n "$personal_dir" ]]; then
         [[ "$personal_dir" == ~* ]] && personal_dir="${HOME}${personal_dir#\~}"
         if [[ -d "$personal_dir" ]]; then
-            list_wallpaper_files "$personal_dir" |
+            wallpaper_list_image_files "$personal_dir" |
                 while IFS= read -r file; do
                     [[ -n "$file" ]] || continue
                     bn="${file##*/}"
@@ -92,9 +185,6 @@ wallpapers)
                 done
         fi
     fi
-    ;;
-shell)
-    menu_list_shell "$home" "$script_dir"
     ;;
 icons)
     menu_list_icons "$home" "${EVO_ICON_THEME:-evo-current}"
@@ -115,7 +205,7 @@ bins)
     } | sort
     ;;
 *)
-    echo "usage: $0 themes|wallpapers|shell|icons|bins" >&2
+    echo "usage: $0 themes|wallpapers|icons|bins" >&2
     exit 1
     ;;
 esac

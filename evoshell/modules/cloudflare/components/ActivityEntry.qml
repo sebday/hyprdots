@@ -138,7 +138,7 @@ Item {
     implicitWidth: pillText.implicitWidth + Theme.spacing.md * 2
     implicitHeight: pillText.implicitHeight + Theme.spacing.sm * 2
     color: fillColor
-    borderSpec: Border.surfaceSpec("popups", "border", Theme.popups.border, active ? 1 : 0)
+    borderSpec: Border.flat(Theme.popups.border, active ? 1 : 0)
     radius: Theme.cornerRadius
 
     Text {

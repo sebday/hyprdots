@@ -1,10 +1,7 @@
 import QtQuick
 
-// Shared open/cycle state for the runner, system menu, and clipboard menu
-// action rows. Callers still own which keys open it and what an action runs.
-//
-// Usage:
-//   ActionsMenu { id: actions }
+// Shared open/cycle state and shortcut matcher for the runner, system menu,
+// and clipboard menu action rows.
 QtObject {
   id: root
 
@@ -30,5 +27,26 @@ QtObject {
     if (count <= 0)
       return
     index = (index + delta + count) % count
+  }
+
+  function actionIndexForEvent(items, event, fieldText) {
+    var empty = String(fieldText || "").length === 0
+    var alt = (event.modifiers & Qt.AltModifier) !== 0
+    var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+    var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+    if (!items || ctrl)
+      return -1
+    for (var i = 0; i < items.length; i++) {
+      var key = items[i] && items[i].key ? String(items[i].key) : ""
+      if (!key)
+        continue
+      if (key === "backspace" && event.key === Qt.Key_Backspace)
+        return empty ? i : -1
+      if (key.length === 1 && !shift && event.text && String(event.text).toLowerCase() === key) {
+        if (alt || (empty && !items[i].alt))
+          return i
+      }
+    }
+    return -1
   }
 }

@@ -10,7 +10,6 @@ source "${_bin_dir}/evo-paths-lib"
 RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PATH_FILE="${RUNTIME}/evo-screenrecord.path"
 OUT_DIR="${EVO_SCREENRECORD_DIR:-${HOME}/pictures/Screenshots}"
-NOTIFY="${_bin_dir}/evo-notification-send"
 
 usage() {
   cat <<'EOF'
@@ -35,23 +34,23 @@ stop_recording() {
   rm -f "$PATH_FILE"
 
   if [[ -n "$file" && -f "$file" ]]; then
-    "$NOTIFY" -g "󰕧" --exec "xdg-open $(printf '%q' "$file")" \
+    evoshell_notify -g "󰕧" --exec "xdg-open $(printf '%q' "$file")" \
       "Recording saved" "$(basename "$file")"
   else
-    "$NOTIFY" -g "󰕧" "Recording stopped"
+    evoshell_notify -g "󰕧" "Recording stopped"
   fi
 }
 
 start_recording() {
   command -v gpu-screen-recorder >/dev/null || {
-    "$NOTIFY" -u critical -g "󰕧" "Screen recording" "gpu-screen-recorder is not installed"
+    evoshell_notify -u critical -g "󰕧" "Screen recording" "gpu-screen-recorder is not installed"
     exit 1
   }
 
   local region
   region="$(hyprctl activewindow -j | jq -r 'if .size then "\(.size[0])x\(.size[1])+\(.at[0])+\(.at[1])" else empty end')"
   if [[ -z "$region" ]]; then
-    "$NOTIFY" -g "󰕧" "Screen recording" "No focused window to record"
+    evoshell_notify -g "󰕧" "Screen recording" "No focused window to record"
     exit 1
   fi
 
@@ -64,7 +63,7 @@ start_recording() {
     -c mp4 -k h264 -f 60 -q very_high -cursor yes -o "$file" \
     >/dev/null 2>&1 </dev/null
 
-  "$NOTIFY" -t 2000 -g "󰕧" "Recording started" "Super+Print to stop"
+  evoshell_notify -t 2000 -g "󰕧" "Recording started" "Super+Print to stop"
 }
 
 case "${1:-toggle}" in

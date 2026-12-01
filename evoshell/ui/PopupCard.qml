@@ -14,7 +14,7 @@ PopupWindow {
   property int contentWidth: Theme.space(280)
   property int contentHeight: Theme.space(200)
   property color borderColor: Theme.popups.border
-  property var borderSpec: Border.localOrSurfaceSpec("popups", "border", borderColor, Theme.popups.border, Math.max(1, Theme.space(2)))
+  property var borderSpec: Border.flat(borderColor || Theme.popups.border, Math.max(1, Theme.space(2)))
   property bool open: false
   property bool centerOnBar: false
   // "click" — uses HyprlandFocusGrab so clicking outside dismisses the popup.
@@ -35,7 +35,7 @@ PopupWindow {
   readonly property real availableCardHeight: screenH > 0
     ? Math.max(120, screenH - ((bar && (bar.position === "top" || bar.position === "bottom")) ? barH : 0) - root.margin * 2)
     : 0
-  readonly property real verticalContentInset: padding * 2 + Border.top(borderSpec) + Border.bottom(borderSpec)
+  readonly property real verticalContentInset: padding * 2 + Border.width(borderSpec) * 2
 
   function fittedContentWidth(width, cap) {
     var desired = Math.max(1, Number(width) || 1)

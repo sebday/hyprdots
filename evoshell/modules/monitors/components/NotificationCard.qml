@@ -54,7 +54,7 @@ BorderSurface {
   readonly property color dimColor: Qt.darker(Theme.notifications.text, 1.4)
   readonly property color bodyColor: Qt.darker(Theme.notifications.text, 1.15)
   readonly property color accentColor: urgency === 2 ? Theme.urgent : (urgency === 0 ? dimColor : Theme.notifications.countdown)
-  readonly property var cardBorderSpec: Border.surfaceSpec("notifications", "border", Theme.notifications.border, Math.max(1, Theme.space(2)))
+  readonly property var cardBorderSpec: Border.flat(Theme.notifications.border, Math.max(1, Theme.space(2)))
 
   function iconSource(icon) {
     var value = String(icon || "")

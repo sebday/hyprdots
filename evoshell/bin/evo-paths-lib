@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Shared EVOSHELL path defaults for bash scripts.
 
+[[ -n "${_EVO_PATHS_LIB_LOADED:-}" ]] && return 0
+_EVO_PATHS_LIB_LOADED=1
+
 _evo_paths_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 export EVOSHELL_LIB="${EVOSHELL_LIB:-${HOME}/.local/lib/evoshell/bin}"
