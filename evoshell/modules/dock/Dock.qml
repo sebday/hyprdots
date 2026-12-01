@@ -238,7 +238,7 @@ Item {
   onEntriesChanged: {
     if (query !== "")
       selectBestMatch()
-    else if (selectedIndex < 0 || selectedIndex >= entries.length)
+    else if (selectedIndex >= entries.length)
       selectedIndex = 0
   }
 
@@ -598,6 +598,7 @@ Item {
                 preventStealing: true
                 cursorShape: dragging ? Qt.SizeHorCursor : Qt.PointingHandCursor
                 onEntered: if (root.dragIndex < 0 && root.query === "") root.selectedIndex = index
+                onExited: if (root.dragIndex < 0 && root.query === "" && root.selectedIndex === index) root.selectedIndex = -1
 
                 onPressed: function(mouse) {
                   dragging = false
