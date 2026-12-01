@@ -239,6 +239,11 @@ activate_theme_icons() {
         return 1
     }
 
+    # Dock icons are a small duotone of the pinned brand art. Always refresh;
+    # the script no-ops when the colours and sources are unchanged. Papirus
+    # recolor stays on its own path below.
+    "$SCRIPT_DIR/evo-dock-icons" || true
+
     if icon_cache_ready "$slug"; then
         icons_link_if_current "$slug"
         return 0

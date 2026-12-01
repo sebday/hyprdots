@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+# Duotone the dock's pinned brand icons into the active theme colours.
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from PIL import Image
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+PINS_PATH = SCRIPT_DIR.parent / "modules" / "dock" / "pins.json"
+OUT_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "evo-icons" / "dock"
+TOML = Path(os.environ.get("EVOSHELL_THEME_COLORS", Path.home() / ".themes" / "current" / "colors.toml"))
+RENDER_PX = 256
+
+DESKTOP_DIRS = [
+    Path.home() / ".local/share/applications",
+    Path("/usr/share/applications"),
+    Path.home() / ".local/share/flatpak/exports/share/applications",
+    Path("/var/lib/flatpak/exports/share/applications"),
+]
+HICOLOR_ROOTS = [
+    Path.home() / ".local/share/icons/hicolor",
+    Path("/usr/share/icons/hicolor"),
+]
+PIXMAP_DIRS = [
+    Path("/usr/share/pixmaps"),
+    Path.home() / ".local/share/pixmaps",
+]
+HICOLOR_SIZES = [512, 256, 192, 128, 96, 72, 64, 48, 36, 32, 24, 22, 16]
+
+
+def die(message):
+    print(f"evo-dock-icons: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def read_colors(path):
+    colors = {}
+    for match in re.finditer(r'^([A-Za-z0-9_]+)\s*=\s*"([^"]*)"', path.read_text(), re.M):
+        colors[match.group(1)] = match.group(2)
+    missing = [key for key in ("background", "icon_highlight", "foreground") if key not in colors]
+    if missing:
+        die(f"missing {', '.join(missing)} in {path}")
+    return {key: parse_hex(colors[key]) for key in ("background", "icon_highlight", "foreground")}
+
+
+def parse_hex(value):
+    text = value.strip().lstrip("#")
+    if len(text) < 6 or any(ch not in "0123456789abcdefABCDEF" for ch in text[:6]):
+        die(f"not a colour: {value}")
+    return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def hex_of(color):
+    return "#{:02x}{:02x}{:02x}".format(*color)
+
+
+def norm(value):
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(value).lower()).split())
+
+
+def desktop_entries():
+    found = []
+    for directory in DESKTOP_DIRS:
+        if not directory.is_dir():
+            continue
+        for path in directory.glob("*.desktop"):
+            text = path.read_text(errors="replace")
+            section = text.split("\n[", 1)[0]
+            name = field(section, "Name")
+            icon = field(section, "Icon")
+            if not icon:
+                continue
+            found.append({
+                "id": path.name[:-8],
+                "name": name,
+                "icon": icon,
+                "norm_id": norm(path.name[:-8]),
+                "norm_name": norm(name),
+            })
+    return found
+
+
+def field(section, key):
+    match = re.search(rf"^{re.escape(key)}=(.*)$", section, re.M)
+    return match.group(1).strip() if match else ""
+
+
+def match_pin(pin, entries):
+    wanted = str(pin).strip()
+    if not wanted:
+        return None
+    lowered = wanted.lower()
+    if lowered.endswith(".desktop"):
+        lowered = lowered[:-8]
+        wanted = wanted[:-8]
+    folded = norm(wanted)
+    for entry in entries:
+        if entry["id"] == wanted or entry["id"].lower() == lowered:
+            return entry
+    for entry in entries:
+        if entry["name"].lower() == lowered or entry["norm_name"] == folded or entry["norm_id"] == folded:
+            return entry
+    hits = [entry for entry in entries if folded and (entry["norm_name"].startswith(folded) or folded in entry["norm_name"])]
+    if not hits:
+        return None
+    hits.sort(key=lambda entry: (not entry["norm_name"].startswith(folded), len(entry["norm_name"])))
+    return hits[0]
+
+
+def find_icon(name):
+    if not name:
+        return None
+    if os.path.isabs(name) and os.path.isfile(name):
+        return name
+    for root in HICOLOR_ROOTS:
+        scalable = root / "scalable" / "apps" / f"{name}.svg"
+        if scalable.is_file():
+            return str(scalable)
+    best = None
+    best_size = -1
+    for root in HICOLOR_ROOTS:
+        for size in HICOLOR_SIZES:
+            for ext in (".png", ".svg", ".xpm"):
+                path = root / f"{size}x{size}" / "apps" / f"{name}{ext}"
+                if path.is_file() and size > best_size:
+                    best = str(path)
+                    best_size = size
+    if best:
+        return best
+    for directory in PIXMAP_DIRS:
+        for ext in (".svg", ".png", ".xpm"):
+            path = directory / f"{name}{ext}"
+            if path.is_file():
+                return str(path)
+    for theme in ("Papirus-Dark", "Papirus"):
+        for size in ("scalable", "64x64", "48x48", "32x32"):
+            path = Path(f"/usr/share/icons/{theme}/{size}/apps/{name}.svg")
+            if path.is_file():
+                return str(path)
+    return None
+
+
+def safe_filename(name):
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
+    return (cleaned or "icon") + ".png"
+
+
+def load_raster(path):
+    if path.lower().endswith(".svg"):
+        if not shutil.which("rsvg-convert"):
+            raise RuntimeError("rsvg-convert is not installed")
+        handle = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+        handle.close()
+        try:
+            subprocess.run(
+                ["rsvg-convert", "-w", str(RENDER_PX), "-h", str(RENDER_PX), "-o", handle.name, path],
+                check=True,
+            )
+            image = Image.open(handle.name).convert("RGBA")
+            image.load()
+            return image
+        finally:
+            os.unlink(handle.name)
+    image = Image.open(path).convert("RGBA")
+    image.load()
+    return image
+
+
+def mix(start, end, amount):
+    amount = max(0.0, min(1.0, amount))
+    return tuple(int(start[i] + (end[i] - start[i]) * amount) for i in range(3))
+
+
+def duotone(image, shadow, mid, highlight):
+    gradient = []
+    for level in range(256):
+        amount = level / 255
+        if amount < 0.5:
+            gradient.append(mix(shadow, mid, amount * 2))
+        else:
+            gradient.append(mix(mid, highlight, (amount - 0.5) * 2))
+    red = image.getchannel("R")
+    green = image.getchannel("G")
+    blue = image.getchannel("B")
+    alpha = image.getchannel("A")
+    # Rec. 709 luminance, then a theme gradient. Alpha stays the brand's own.
+    luminance = Image.merge("RGB", (red, green, blue)).convert("L")
+    colored = Image.merge("RGB", (
+        luminance.point([color[0] for color in gradient]),
+        luminance.point([color[1] for color in gradient]),
+        luminance.point([color[2] for color in gradient]),
+    ))
+    colored.putalpha(alpha)
+    return colored
+
+
+def stamp_for(colors, pins_text, sources):
+    lines = [hex_of(colors[key]) for key in ("background", "icon_highlight", "foreground")]
+    lines.append(pins_text)
+    for icon_name, source in sources:
+        mtime = os.path.getmtime(source) if source else 0
+        lines.append(f"{icon_name}\t{source or ''}\t{mtime}")
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def main():
+    if not TOML.is_file():
+        die(f"no colours at {TOML}")
+    if not PINS_PATH.is_file():
+        die(f"no pins at {PINS_PATH}")
+    colors = read_colors(TOML)
+    pins = json.loads(PINS_PATH.read_text() or "[]")
+    if not isinstance(pins, list):
+        die(f"pins are not a list: {PINS_PATH}")
+    entries = desktop_entries()
+    planned = []
+    missing = []
+    for pin in pins:
+        entry = match_pin(pin, entries)
+        if not entry:
+            missing.append(f"no desktop entry for {pin}")
+            continue
+        source = find_icon(entry["icon"])
+        if not source:
+            missing.append(f"no icon file for {entry['icon']}")
+        planned.append((entry["icon"], source))
+
+    digest = stamp_for(colors, PINS_PATH.read_text(), planned)
+    stamp_path = OUT_DIR / ".stamp"
+    index_path = OUT_DIR / "index.json"
+    if stamp_path.is_file() and stamp_path.read_text().strip() == digest and index_path.is_file():
+        return
+    for message in missing:
+        print(f"evo-dock-icons: {message}", file=sys.stderr)
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    index = {}
+    for icon_name, source in planned:
+        if not source:
+            continue
+        try:
+            image = duotone(load_raster(source), colors["background"], colors["icon_highlight"], colors["foreground"])
+        except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
+            print(f"evo-dock-icons: {icon_name}: {error}", file=sys.stderr)
+            continue
+        filename = safe_filename(icon_name)
+        image.save(OUT_DIR / filename)
+        index[icon_name] = filename
+
+    index_path.write_text(json.dumps(index, sort_keys=True))
+    kept = set(index.values()) | {"index.json", ".stamp"}
+    for path in OUT_DIR.iterdir():
+        if path.name not in kept:
+            path.unlink()
+    stamp_path.write_text(digest + "\n")
+
+
+if __name__ == "__main__":
+    main()

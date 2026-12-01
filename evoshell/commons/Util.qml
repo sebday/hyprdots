@@ -287,6 +287,57 @@ Singleton {
         return themedAppIconSource(themed)
     }
 
+    function isThemedIconPath(path) {
+        var value = String(path || "")
+        return value.indexOf("/evo-current/") !== -1
+            || value.indexOf("/evo-icons/") !== -1
+            || value.indexOf("/Papirus") !== -1
+    }
+
+    // A path only counts when it is one of the recoloured Papirus icons.
+    // Brand art in hicolor stays out of the dock.
+    function themedIconCandidate(iconName) {
+        var name = String(iconName || "").trim()
+        if (!name || name.indexOf("/") !== -1 || name.indexOf(" ") !== -1)
+            return ""
+        var path = Quickshell.iconPath(name, true)
+        if (!isThemedIconPath(path))
+            return ""
+        return normalizeIconSource(path)
+    }
+
+    function themedIconFallbackName(iconName) {
+        var name = String(iconName || "").toLowerCase()
+        if (name.indexOf("steam_icon_") === 0 || name.indexOf("game") !== -1)
+            return "applications-games"
+        if (name.indexOf("photo") !== -1)
+            return "multimedia-photo-manager"
+        if (name.indexOf("vector") !== -1 || name.indexOf("graphic") !== -1)
+            return "applications-graphics"
+        if (name.indexOf("ads") !== -1 || name.indexOf("google") !== -1)
+            return "google"
+        return ""
+    }
+
+    // Dock icons. Prefer the active theme's recoloured Papirus art, then a
+    // themed stand-in for apps that only ship a full-colour logo.
+    function themedIconSource(iconName) {
+        var names = iconLookupNames(iconName)
+        var i
+        for (i = 0; i < names.length; i++) {
+            var found = themedIconCandidate(names[i])
+            if (found)
+                return found
+        }
+        var fallback = themedIconFallbackName(iconName)
+        if (fallback) {
+            var themed = themedIconCandidate(fallback)
+            if (themed)
+                return themed
+        }
+        return iconSourceForName(iconName)
+    }
+
     function iconSourceForName(iconName) {
         var name = String(iconName || "").trim()
         if (!name)

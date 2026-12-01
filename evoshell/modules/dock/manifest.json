@@ -4,7 +4,7 @@
   "name": "Dock",
   "version": "1.0.0",
   "author": "seb",
-  "description": "Pinned apps that slide up from the bottom of the screen",
+  "description": "Pinned apps along the bottom. Stays up on an empty workspace, and Super+D brings it up over windows.",
   "kinds": [
     "panel"
   ],

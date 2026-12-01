@@ -1,15 +1,20 @@
 import QtQuick
 import Quickshell
 import Quickshell.Hyprland
+import Quickshell.Io
 import Quickshell.Wayland
 import qs.commons
 import qs.ui
 import "../menu/MenuEntries.js" as MenuEntries
 
-// Pinned-app dock. Super+D toggles it through `evo ipc shell toggle evo.dock`.
-// The bar lives in the middle of the focused monitor and slides up from below.
-// `opened` drops as soon as close starts, so a second Super+D is not swallowed
-// by the slide-down.
+// Pinned-app dock along the bottom of each screen, just above the bar when
+// the bar sits on that edge. Icons only: each pin's own art, duotoned into
+// the theme by evo-dock-icons. An empty workspace keeps them floating with
+// no chrome.
+// Super+D (`evo ipc shell toggle evo.dock`) slides them up over windows on
+// a borderless translucent shelf, and back down. `opened` is only that
+// summon: it drops as soon as close starts, so a second Super+D is not
+// swallowed by the slide, and an empty workspace stays shown.
 Item {
   id: root
 
@@ -17,22 +22,67 @@ Item {
   property int selectedIndex: 0
   property string query: ""
   property var hostScreen: null
+  // Workspace the current Super+D summon belongs to. -1 while it is down.
+  property int summonedWorkspaceId: -1
+  // Toplevel counts arrive a moment after connect. Until then a zero would
+  // flash the dock over windows that are already open.
+  property bool layoutReady: false
+  property int workspaceEpoch: 0
 
   SlideLifecycle {
     id: life
     durationMs: Theme.duration(180)
   }
   readonly property bool opened: life.opened
-  // 1 is parked below the screen, 0 is the resting dock.
-  readonly property real slide: 1 - life.progress
+
+  readonly property int windowCensus: {
+    var tops = Hyprland.toplevels
+    var values = tops ? tops.values : null
+    return values ? values.length : 0
+  }
+
+  Timer {
+    interval: 300
+    running: !root.layoutReady
+    onTriggered: root.layoutReady = true
+  }
+
+  Connections {
+    target: Hyprland
+
+    function onRawEvent(event) {
+      // Any compositor event can move a window on or off the workspace in
+      // front of the dock. Re-count rather than guessing the event name.
+      root.workspaceEpoch++
+      root.noteLayout()
+    }
+
+    function onFocusedWorkspaceChanged() {
+      if (!root.opened)
+        return
+      var ws = Hyprland.focusedWorkspace
+      if (ws && ws.id !== root.summonedWorkspaceId)
+        root.dismiss()
+    }
+  }
+
+  function noteLayout() {
+    if (layoutReady)
+      return
+    if (windowCensus > 0)
+      layoutReady = true
+  }
+
+  Component.onCompleted: {
+    noteLayout()
+    refreshDockIcons()
+  }
 
   readonly property int iconSize: Theme.space(48)
-  readonly property int cellWidth: Theme.space(84)
-  readonly property int cellHeight: iconSize + Theme.space(6) + Theme.fontSizeS + Theme.space(8)
-  readonly property int barPad: Theme.space(12)
-  // Hyprland general:border_size, drawn on every edge.
-  readonly property int windowBorder: 2
-  readonly property int cellSpacing: Theme.space(8)
+  readonly property int cellWidth: iconSize
+  readonly property int cellHeight: iconSize
+  readonly property int barPad: Theme.space(10)
+  readonly property int cellSpacing: Theme.space(16)
   readonly property real dragThreshold: Theme.space(4)
 
   // Index into `entries` of the icon being dragged, -1 when idle.
@@ -41,6 +91,78 @@ Item {
   property bool dropAfter: false
   property real dragX: 0
   property real dragY: 0
+
+  // Filenames evo-dock-icons has duotoned for the active theme.
+  FileView {
+    id: dockIconIndex
+    path: {
+      var xdg = String(Quickshell.env("XDG_CACHE_HOME") || "")
+      var home = String(Quickshell.env("HOME") || "")
+      var base = xdg.length ? xdg : (home + "/.cache")
+      return base + "/evo-icons/dock/index.json"
+    }
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+  }
+
+  property bool iconRenderAgain: false
+
+  Process {
+    id: iconRender
+    command: [Util.evoshellScript(Quickshell.env("HOME"), root.shell, "evo-dock-icons")]
+    stdout: StdioCollector {}
+    stderr: StdioCollector {
+      onStreamFinished: {
+        var msg = String(text || "").trim()
+        if (msg)
+          console.warn(msg)
+      }
+    }
+    onExited: {
+      if (!root.iconRenderAgain)
+        return
+      root.iconRenderAgain = false
+      iconRender.running = true
+    }
+  }
+
+  function refreshDockIcons() {
+    if (iconRender.running) {
+      iconRenderAgain = true
+      return
+    }
+    iconRender.running = true
+  }
+
+  Connections {
+    target: DockPins
+    function onPinsChanged() { root.refreshDockIcons() }
+  }
+
+  function dockIconNames() {
+    var text = String(dockIconIndex.text() || "").trim()
+    if (!text)
+      return null
+    try {
+      return JSON.parse(text)
+    } catch (e) {
+      return null
+    }
+  }
+
+  // The pin's own art, recoloured. The original icon shows until that file exists.
+  function dockIconSource(iconName) {
+    var name = String(iconName || "")
+    var names = dockIconNames()
+    var file = name && names ? String(names[name] || "") : ""
+    if (file) {
+      var dir = String(dockIconIndex.path || "").replace(/\/index\.json$/, "")
+      if (dir)
+        return Util.fileUrl(dir + "/" + file)
+    }
+    return Util.iconSourceForName(name) || ""
+  }
 
   readonly property var entries: {
     var ids = DockPins.resolvedIds
@@ -54,7 +176,7 @@ Item {
       next.push({
         id: String(entry.id || ids[i]),
         name: String(entry.name || ids[i]),
-        iconSource: Util.iconSourceForName(String(entry.icon || "")) || "",
+        iconSource: dockIconSource(String(entry.icon || "")) || "",
         pinIndex: i
       })
     }
@@ -150,6 +272,83 @@ Item {
     }
   }
 
+  function screenMatches(screen, other) {
+    if (!screen || !other)
+      return false
+    if (screen === other)
+      return true
+    return screen.x === other.x && screen.y === other.y
+  }
+
+  // Mapped windows on this workspace. The epoch and census arguments are
+  // read by the binding so the count tracks open, close, and move. The
+  // per-workspace toplevel model can stay empty, so this walks the global list.
+  function workspaceWindowCount(ws, epoch, census) {
+    if (!ws || epoch < 0 || census < 0)
+      return 0
+    var wsId = ws.id
+    var tops = Hyprland.toplevels
+    var values = tops ? tops.values : null
+    var counted = 0
+    if (values) {
+      for (var i = 0; i < values.length; i++) {
+        var top = values[i]
+        if (!top || !top.workspace || top.workspace.id !== wsId)
+          continue
+        var tipc = top.lastIpcObject
+        if (tipc && (tipc.hidden === true || tipc.mapped === false))
+          continue
+        counted++
+      }
+    }
+    var reported = -1
+    var ipc = ws.lastIpcObject
+    if (ipc && ipc.windows !== undefined && ipc.windows !== null && ipc.windows !== "") {
+      var n = Number(ipc.windows)
+      if (!isNaN(n))
+        reported = n
+    }
+    if (reported < 0)
+      return counted
+    return counted > reported ? counted : reported
+  }
+
+  function monitorForScreen(screen) {
+    if (!screen)
+      return null
+    var found = Hyprland.monitorFor(screen)
+    if (found)
+      return found
+    var monitors = Hyprland.monitors
+    var values = monitors ? monitors.values : null
+    if (!values)
+      return null
+    var name = String(screen.name || "")
+    for (var i = 0; i < values.length; i++) {
+      var monitor = values[i]
+      if (!monitor)
+        continue
+      if (name !== "" && String(monitor.name || "") === name)
+        return monitor
+      if (monitor.x === screen.x && monitor.y === screen.y)
+        return monitor
+    }
+    return null
+  }
+
+  // On an empty workspace the icons float off the edge. Over windows they
+  // sit on the bottom, still clearing the status bar when it is on this screen.
+  function bottomClearance(screen, floating) {
+    var gap = floating ? Theme.space(12) : 0
+    var cfg = shell && shell.barConfig ? shell.barConfig : null
+    if (!cfg || String(cfg.position || "") !== "bottom")
+      return gap
+    var output = String(cfg.output || "").trim()
+    if (output && screen && String(screen.name || "") !== output)
+      return gap
+    return Theme.barHeight + gap
+  }
+
   function focusedScreen() {
     var screens = Quickshell.screens
     var monitor = Hyprland.focusedMonitor
@@ -176,6 +375,8 @@ Item {
       shell.hide("evo.power")
     }
     hostScreen = focusedScreen()
+    var ws = Hyprland.focusedWorkspace
+    summonedWorkspaceId = ws ? ws.id : -1
     var initialQuery = ""
     try {
       var payload = JSON.parse(payloadJson || "{}")
@@ -199,6 +400,7 @@ Item {
   function close() {
     if (!opened)
       return
+    summonedWorkspaceId = -1
     life.hide()
     clearQuery()
     clearDrag()
@@ -247,32 +449,58 @@ Item {
       id: panel
       required property var modelData
 
-      readonly property bool showHere: {
-        if (!root.hostScreen || !modelData)
+      // Epoch and focused monitor are arguments so this re-resolves when the
+      // active workspace moves. monitorFor itself is not a notifying property.
+      readonly property var hyprMonitor: root.monitorForScreen(modelData, root.workspaceEpoch, Hyprland.focusedMonitor)
+      readonly property var hyprWorkspace: hyprMonitor ? hyprMonitor.activeWorkspace : null
+      readonly property int windowCount: root.workspaceWindowCount(hyprWorkspace, root.workspaceEpoch, root.windowCensus)
+      readonly property bool workspaceEmpty: root.layoutReady && !!hyprWorkspace && windowCount === 0
+      readonly property bool summonedHere: {
+        if (!root.opened || !root.screenMatches(modelData, root.hostScreen))
           return false
-        if (modelData === root.hostScreen)
+        if (root.summonedWorkspaceId < 0 || !hyprWorkspace)
           return true
-        return modelData.x === root.hostScreen.x && modelData.y === root.hostScreen.y
+        return hyprWorkspace.id === root.summonedWorkspaceId
+      }
+      readonly property bool wantShown: workspaceEmpty || summonedHere
+      // Glass only while the dock is covering windows. An empty workspace
+      // leaves the icons on the wallpaper.
+      readonly property bool frosted: summonedHere && !workspaceEmpty
+      // 0 is parked below the screen, 1 is the resting dock.
+      property real shownAmount: wantShown ? 1 : 0
+
+      Behavior on shownAmount {
+        NumberAnimation {
+          duration: Theme.duration(180)
+          easing.type: Easing.OutCubic
+        }
       }
 
       function focusKeys() {
-        if (showHere && root.opened)
+        if (summonedHere && root.opened)
           keys.forceActiveFocus()
       }
 
       screen: modelData
-      visible: showHere && life.mapped
+      visible: wantShown || shownAmount > 0.02
       color: "transparent"
       exclusionMode: ExclusionMode.Ignore
       WlrLayershell.namespace: "evo-panels-dock"
       WlrLayershell.layer: WlrLayer.Overlay
-      WlrLayershell.keyboardFocus: showHere ? life.focusMode : WlrKeyboardFocus.None
+      WlrLayershell.keyboardFocus: summonedHere ? life.focusMode : WlrKeyboardFocus.None
       anchors { top: true; bottom: true; left: true; right: true }
-      // Drop the input region as soon as the dock closes so the slide-down
-      // does not eat clicks meant for the windows underneath.
+      // Pointer input is the dock alone while it is parked on an empty
+      // workspace, so the desktop still receives clicks. A summon over
+      // windows takes the whole screen so a click outside dismisses it.
+      // The region drops as soon as the dock is no longer wanted, so the
+      // slide-down does not eat clicks meant for the windows underneath.
       mask: Region {
-        width: root.opened && panel.showHere ? panel.width : 0
-        height: root.opened && panel.showHere ? panel.height : 0
+        x: panel.summonedHere && !panel.workspaceEmpty ? 0 : dockBar.x
+        y: panel.summonedHere && !panel.workspaceEmpty ? 0 : dockBar.y
+        width: !panel.wantShown ? 0
+             : (panel.summonedHere && !panel.workspaceEmpty ? panel.width : dockBar.width)
+        height: !panel.wantShown ? 0
+              : (panel.summonedHere && !panel.workspaceEmpty ? panel.height : dockBar.height)
       }
 
       onVisibleChanged: if (visible) focusKeys()
@@ -285,27 +513,29 @@ Item {
 
       MouseArea {
         anchors.fill: parent
-        enabled: root.opened
+        enabled: panel.summonedHere && !panel.workspaceEmpty
         onClicked: root.dismiss()
       }
 
       Item {
         id: dockBar
         z: 1
+        readonly property int chrome: panel.frosted ? root.barPad : 0
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.verticalCenter: parent.verticalCenter
-        width: iconRow.implicitWidth + root.barPad * 2
-        height: Math.max(iconRow.implicitHeight, root.cellHeight) + root.barPad * 2
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: root.bottomClearance(panel.modelData, panel.workspaceEmpty)
+        width: iconRow.implicitWidth + chrome * 2
+        height: Math.max(iconRow.implicitHeight, root.iconSize) + chrome * 2
         transform: Translate {
-          y: root.slide * (dockBar.parent.height / 2 + dockBar.height / 2)
+          y: (1 - panel.shownAmount) * (dockBar.height + dockBar.anchors.bottomMargin)
         }
 
         Rectangle {
           anchors.fill: parent
+          visible: panel.frosted
           radius: Theme.cornerRadius
-          color: Theme.background
-          border.width: root.windowBorder
-          border.color: Theme.accent
+          color: Theme.withOpacity(Theme.background, 0.55)
+          border.width: 0
         }
 
         MouseArea {
@@ -315,8 +545,8 @@ Item {
 
         Row {
           id: iconRow
-          x: root.barPad
-          y: root.barPad
+          x: dockBar.chrome
+          y: dockBar.chrome
           spacing: root.cellSpacing
 
           Repeater {
@@ -331,9 +561,7 @@ Item {
               implicitWidth: root.cellWidth
               implicitHeight: root.cellHeight
               radius: Theme.cornerRadius
-              color: root.dragIndex < 0 && (index === root.selectedIndex || (root.query === "" && iconMouse.containsMouse))
-                ? Theme.panelMantle
-                : "transparent"
+              color: "transparent"
 
               Rectangle {
                 visible: root.dropIndex === cell.index && root.dragIndex >= 0
@@ -412,55 +640,42 @@ Item {
                 }
               }
 
-              Column {
-                opacity: cell.dragSource ? 0.22 : 1
+              Image {
+                id: iconImage
                 anchors.centerIn: parent
-                spacing: Theme.space(6)
-                width: root.cellWidth - Theme.space(8)
+                width: root.iconSize
+                height: root.iconSize
+                visible: source !== "" && status !== Image.Error
+                opacity: cell.dragSource ? 0.22 : 1
+                source: cell.modelData ? Util.normalizeIconSource(cell.modelData.iconSource) : ""
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+                cache: true
+                smooth: true
+                sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
+                transformOrigin: Item.Bottom
+                scale: cell.dragSource ? 1
+                  : (root.dragIndex < 0 && (index === root.selectedIndex || (root.query === "" && iconMouse.containsMouse)) ? 1.14 : 1)
 
-                Item {
-                  anchors.horizontalCenter: parent.horizontalCenter
-                  width: root.iconSize
-                  height: root.iconSize
-
-                  Image {
-                    id: iconImage
-                    anchors.fill: parent
-                    visible: source !== "" && status !== Image.Error
-                    source: cell.modelData ? Util.normalizeIconSource(cell.modelData.iconSource) : ""
-                    fillMode: Image.PreserveAspectFit
-                    asynchronous: true
-                    cache: true
-                    smooth: true
-                    sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
-                  }
-
-                  Text {
-                    anchors.centerIn: parent
-                    visible: !iconImage.visible
-                    text: {
-                      var name = cell.modelData ? String(cell.modelData.name || "") : ""
-                      return name.length > 0 ? name.charAt(0).toUpperCase() : ""
-                    }
-                    color: Theme.accent
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.space(20)
-                    font.bold: Theme.fontBold
+                Behavior on scale {
+                  NumberAnimation {
+                    duration: Theme.duration(120)
+                    easing.type: Easing.OutCubic
                   }
                 }
+              }
 
-                Text {
-                  width: parent.width
-                  horizontalAlignment: Text.AlignHCenter
-                  elide: Text.ElideRight
-                  maximumLineCount: 1
-                  text: cell.modelData ? cell.modelData.name : ""
-                  color: Theme.foreground
-                  opacity: index === root.selectedIndex || (root.query === "" && iconMouse.containsMouse) ? 1 : Theme.opacitySecondary
-                  font.family: Theme.fontFamily
-                  font.pixelSize: Theme.fontSizeS
-                  font.bold: Theme.fontBold
+              Text {
+                anchors.centerIn: parent
+                visible: !iconImage.visible
+                text: {
+                  var name = cell.modelData ? String(cell.modelData.name || "") : ""
+                  return name.length > 0 ? name.charAt(0).toUpperCase() : ""
                 }
+                color: Theme.accent
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.space(20)
+                font.bold: Theme.fontBold
               }
             }
           }
@@ -472,7 +687,7 @@ Item {
           ? root.entries[root.dragIndex]
           : null
         z: 2
-        visible: dragged !== null && panel.showHere && source !== ""
+        visible: dragged !== null && panel.wantShown && source !== ""
         x: Math.round(root.dragX - width / 2)
         y: Math.round(root.dragY - height / 2)
         width: root.iconSize
@@ -488,7 +703,7 @@ Item {
         id: keys
         width: 1
         height: 1
-        enabled: panel.showHere && root.opened
+        enabled: panel.summonedHere
         typing: true
         onMoveRequested: function(dx, dy) { root.moveSelection(dx) }
         onActivateRequested: root.activateSelection()
