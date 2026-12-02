@@ -228,7 +228,12 @@ Panel {
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
         interactive: contentHeight > height
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        // AsNeeded stays hit-testable on the right edge even when the groove
+        // is hidden, which swallows clicks on the breakdown +/−.
+        ScrollBar.vertical: ScrollBar {
+          id: panelScroll
+          policy: panelFlick.contentHeight > panelFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+        }
 
         Column {
           id: column
@@ -380,6 +385,7 @@ Panel {
           Item {
             id: breakdownHeader
             visible: !root.isError && root.hasModelDetails
+            z: 1
             width: parent.width
             height: breakdownTitle.implicitHeight
 
@@ -392,19 +398,39 @@ Panel {
               fontFamily: root.fontFamily
             }
 
-            Text {
+            Item {
+              id: breakdownToggle
               anchors.right: parent.right
+              anchors.rightMargin: panelScroll.policy === ScrollBar.AlwaysOff ? 0 : panelScroll.width
               anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: root.breakdownOpen ? "−" : "+"
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Theme.font.caption
-              font.bold: true
+              width: Math.max(breakdownToggleLabel.implicitWidth + Theme.space(16), Theme.space(28))
+              height: parent.height
+
+              Text {
+                id: breakdownToggleLabel
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: root.breakdownOpen ? "−" : "+"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Theme.font.caption
+                font.bold: true
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                preventStealing: true
+                onClicked: root.breakdownOpen = !root.breakdownOpen
+              }
             }
 
             MouseArea {
-              anchors.fill: parent
+              anchors.left: parent.left
+              anchors.top: parent.top
+              anchors.bottom: parent.bottom
+              anchors.right: breakdownToggle.left
               cursorShape: Qt.PointingHandCursor
               onClicked: root.breakdownOpen = !root.breakdownOpen
             }
@@ -413,7 +439,7 @@ Panel {
           Column {
             width: parent.width
             spacing: Theme.space(12)
-            visible: breakdownHeader.visible && root.breakdownOpen
+            visible: breakdownHeader.visible && (root.breakdownOpen || root.modelSplit.length > 0)
 
             Repeater {
               model: root.modelSplit
@@ -423,6 +449,7 @@ Panel {
                 required property int index
                 width: column.width
                 spacing: Theme.spacing.xs
+                visible: root.breakdownOpen || index === 0
 
                 readonly property color barColor: Model.breakdownBarColor(root.palette, index)
 
@@ -478,7 +505,7 @@ Panel {
 
             Row {
               width: parent.width
-              visible: root.detail.onDemand === true
+              visible: root.breakdownOpen && root.detail.onDemand === true
               spacing: Theme.spacing.sm
 
               Text {
