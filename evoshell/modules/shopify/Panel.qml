@@ -37,6 +37,8 @@ Item {
   property int snapToken: 0
   property int configToken: 0
   property var palette: ({})
+  // Empty shows every open store. A name click shows only that store.
+  property string focusKey: ""
 
   readonly property string fontFamily: Theme.font.resolvedFamily || Theme.font.family
   readonly property color colBg: Theme.background
@@ -103,9 +105,9 @@ Item {
   }
 
   function leftPayload() {
-    if (!root.columns.length) return null
-    var key = root.columns[0].store.key
-    return root.payloads[key] || null
+    var cols = root.displayColumns
+    if (!cols || !cols.length) return null
+    return root.payloads[cols[0].store.key] || null
   }
 
   function ensureMetric() {
@@ -150,10 +152,41 @@ Item {
     root.ensureMetric()
   }
 
+  function focusStore(key) {
+    root.focusKey = root.focusKey === key ? "" : key
+    root.ensureMetric()
+  }
+
+  // One focused store fills the panel. No focus keeps the side-by-side pair.
+  readonly property var displayColumns: {
+    var cols = root.columns
+    var key = root.focusKey
+    if (!key || !cols)
+      return cols
+    var only = []
+    for (var i = 0; i < cols.length; i++) {
+      if (cols[i].store.key === key)
+        only.push(cols[i])
+    }
+    return only.length ? only : cols
+  }
+
+  readonly property var parkedStore: {
+    var key = root.focusKey
+    var cols = root.columns
+    if (!key || !cols)
+      return null
+    for (var i = 0; i < cols.length; i++) {
+      if (cols[i].store.key !== key)
+        return cols[i]
+    }
+    return null
+  }
+
   function open(payloadJson) {
     var already = root.opened
     root.closingFromHost = false
-    var screen = Util.focusedScreen()
+    var screen = Util.screenForWorkspace(10) || Util.focusedScreen()
     if (screen)
       dashWindow.screen = screen
     root.opened = true
@@ -547,6 +580,49 @@ Item {
           height: rangePicker.implicitHeight
           visible: root.columns.length > 0
 
+          Item {
+            id: parkedChip
+            visible: root.parkedStore !== null
+            anchors.right: rangePicker.left
+            anchors.rightMargin: Theme.space(12)
+            anchors.verticalCenter: parent.verticalCenter
+            width: parkedTitle.width + Theme.space(8) + Theme.space(10)
+            height: parent.height
+
+            Rectangle {
+              id: parkedDot
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              width: Theme.space(10)
+              height: width
+              radius: width / 2
+              color: root.parkedStore
+                ? Model.storeColor(root.parkedStore.store.key, root.parkedStore.index, root.palette, root.fallbackAccent)
+                : root.fallbackAccent
+            }
+
+            Text {
+              id: parkedTitle
+              anchors.left: parkedDot.right
+              anchors.leftMargin: Theme.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.parkedStore ? root.parkedStore.store.title : ""
+              color: parkedHover.hovered ? root.colText : root.colMuted
+              font.family: root.fontFamily
+              font.pixelSize: Theme.font.heading
+              font.bold: true
+            }
+
+            HoverHandler { id: parkedHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler {
+              onTapped: {
+                if (root.parkedStore)
+                  root.focusStore(root.parkedStore.store.key)
+              }
+            }
+          }
+
           RangePicker {
             id: rangePicker
             anchors.right: parent.right
@@ -573,7 +649,7 @@ Item {
           anchors.top: parent.top
           visible: root.columns.length > 0
 
-          readonly property int count: root.columns.length
+          readonly property int count: root.displayColumns ? root.displayColumns.length : 0
           readonly property int gap: Theme.space(16)
           // One store needs about this much width for the four channel labels.
           // Narrower than two of those, stack the sites instead of squeezing them.
@@ -602,7 +678,7 @@ Item {
             }
 
             Repeater {
-              model: root.columns
+              model: root.displayColumns
 
               StoreColumn {
                 required property var modelData
@@ -617,8 +693,14 @@ Item {
                   : Math.max(1, Math.floor((colScroll.width - cols.gap * (span - 1)) / span))
                 height: cols.slot
                 title: modelData.store.title
-                headerRight: (cols.stacked ? index === 0 : index === span - 1)
-                    ? rangePicker.implicitWidth + Theme.space(16) : 0
+                titleAtEnd: !cols.stacked && span > 1 && index === span - 1
+                headerRight: {
+                  var picker = rangePicker.implicitWidth + Theme.space(16)
+                  var parked = root.parkedStore ? parkedChip.width + Theme.space(12) : 0
+                  if (span === 1)
+                    return picker + parked
+                  return (cols.stacked ? index === 0 : index === span - 1) ? picker : 0
+                }
                 payload: root.payloads[modelData.store.key] || null
                 metric: root.metric
                 storeColor: Model.storeColor(modelData.store.key, modelData.index, root.palette, root.fallbackAccent)
@@ -632,6 +714,7 @@ Item {
                 currentColor: root.colCurrent
                 fontFamily: root.fontFamily
                 onMetricChosen: function(id) { root.chooseMetric(id) }
+                onStoreChosen: root.focusStore(modelData.store.key)
               }
             }
           }

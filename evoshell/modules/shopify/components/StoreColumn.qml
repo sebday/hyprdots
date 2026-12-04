@@ -7,6 +7,8 @@ Item {
 
   property string title: ""
   property int headerRight: 0
+  // Right-hand store name sits beside the date control instead of the column's left edge.
+  property bool titleAtEnd: false
   property var payload: null
   property string metric: "revenue"
   property color storeColor: Theme.accent
@@ -21,6 +23,7 @@ Item {
   property string fontFamily: "monospace"
 
   signal metricChosen(string id)
+  signal storeChosen()
 
   readonly property var safePayload: Model.asPayload(payload)
   readonly property bool payloadOk: safePayload.ok === true
@@ -68,31 +71,56 @@ Item {
     anchors.top: parent.top
     height: Theme.space(32)
 
-    Rectangle {
-      id: storeDot
-      anchors.left: parent.left
+    Item {
+      id: titleGroup
       anchors.verticalCenter: parent.verticalCenter
-      width: Theme.space(10)
-      height: width
-      radius: width / 2
-      color: root.storeColor
+      x: root.titleAtEnd ? Math.max(0, header.width - width - root.headerRight) : 0
+      width: storeDot.width + Theme.space(8) + storeTitle.width
+      height: Math.max(storeDot.height, storeTitle.implicitHeight)
+
+      Rectangle {
+        id: storeDot
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        width: Theme.space(10)
+        height: width
+        radius: width / 2
+        color: root.storeColor
+      }
+
+      Text {
+        id: storeTitle
+        anchors.left: storeDot.right
+        anchors.leftMargin: Theme.space(8)
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.min(implicitWidth, Math.max(0, header.width - root.headerRight - storeDot.width - Theme.space(8)))
+        textFormat: Text.PlainText
+        text: root.title
+        elide: Text.ElideRight
+        color: root.textColor
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.heading
+        font.bold: true
+      }
     }
 
-    Text {
-      id: storeTitle
-      anchors.left: storeDot.right
-      anchors.leftMargin: Theme.space(8)
-      anchors.right: parent.right
-      anchors.rightMargin: root.headerRight
-      anchors.verticalCenter: parent.verticalCenter
-      textFormat: Text.PlainText
-      text: root.title
-      elide: Text.ElideRight
-      color: root.textColor
-      font.family: root.fontFamily
-      font.pixelSize: Theme.font.heading
-      font.bold: true
+    Rectangle {
+      z: -1
+      anchors.fill: titleGroup
+      anchors.leftMargin: -Theme.space(6)
+      anchors.rightMargin: -Theme.space(6)
+      anchors.topMargin: -Theme.space(4)
+      anchors.bottomMargin: -Theme.space(4)
+      radius: Theme.space(6)
+      color: titleHover.hovered ? Theme.mixColors(root.surfaceColor, root.textColor, 0.08) : "transparent"
     }
+
+    HoverHandler {
+      id: titleHover
+      cursorShape: Qt.PointingHandCursor
+    }
+
+    TapHandler { onTapped: root.storeChosen() }
   }
 
   Text {

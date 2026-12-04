@@ -205,6 +205,39 @@ local function brave_app_to_floating(win)
 	end, { timeout = 1, type = "oneshot" })
 end
 
+local DASHBOARD_WORKSPACE = 10
+
+local function is_pinned_dashboard(win)
+	if not win or win.class ~= "org.quickshell" then
+		return false
+	end
+	local title = win.title or ""
+	return title == "evo.shopify" or title == "evo.player"
+end
+
+-- These panels are summoned from whichever workspace is focused. Move them to
+-- workspace 10 without following, and leave them in the tile layout.
+local function pin_dashboard(win)
+	if not is_pinned_dashboard(win) then
+		return
+	end
+	local ws = win.workspace
+	if not ws or ws.id ~= DASHBOARD_WORKSPACE then
+		hl.dispatch(hl.dsp.window.move({
+			workspace = DASHBOARD_WORKSPACE,
+			window = win,
+			follow = false,
+		}))
+	end
+	if win.floating then
+		hl.dispatch(hl.dsp.window.float({ action = "unset", window = win }))
+	end
+end
+
 hl.on("window.open", function(win)
 	brave_app_to_floating(win)
+	pin_dashboard(win)
 end)
+
+hl.on("window.open_early", pin_dashboard)
+hl.on("window.title", pin_dashboard)
