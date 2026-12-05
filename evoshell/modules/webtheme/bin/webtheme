@@ -677,7 +677,7 @@ cmd_theme_site() {
   [[ -n $host ]] || fail "could not parse host from $url"
   prompt=$(fill_theme_prompt "$url" "$title")
   if [[ $launch == true ]]; then
-    local agent=${WEBTHEME_AGENT:-grok -p --always-approve --trust --model grok-4.7[fast=true] --reasoning-effort xhigh}
+    local agent=${WEBTHEME_AGENT:-grok -p --always-approve --trust --model grok-4.7[fast=true] --reasoning-effort high}
     local -a agent_cmd
     read -r -a agent_cmd <<<"$agent"
     command -v "${agent_cmd[0]}" >/dev/null || fail "${agent_cmd[0]} is not on PATH (set WEBTHEME_AGENT)"

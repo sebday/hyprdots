@@ -45,9 +45,9 @@ EOF
 prompt=${prompt//__HOST__/$host}
 
 # Trust the secmon repo. Do not auto-trust the whole home directory.
-args=(--model 'grok-4.7[fast=true]' --reasoning-effort xhigh -- "$prompt")
+args=(--model 'grok-4.7[fast=true]' --reasoning-effort high -- "$prompt")
 if [[ $workspace != "$HOME" ]]; then
-  args=(--trust --cwd "$workspace" --model 'grok-4.7[fast=true]' --reasoning-effort xhigh -- "$prompt")
+  args=(--trust --cwd "$workspace" --model 'grok-4.7[fast=true]' --reasoning-effort high -- "$prompt")
 fi
 
 set +e

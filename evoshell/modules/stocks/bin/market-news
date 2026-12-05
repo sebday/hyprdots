@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One day's headlines for a single evo.stocks market.
-# Runs grok headless on Grok 4.7, fast tier, xhigh effort.
+# Runs grok headless on Grok 4.7, fast tier, high effort.
 set -uo pipefail
 
 _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,7 +21,7 @@ NEWS_TTL=86400
 NEWS_MAX=32768
 
 MODEL_ID="grok-4.7[fast=true]"
-MODEL_NAME="Grok 4.7 xhigh fast"
+MODEL_NAME="Grok 4.7 high fast"
 
 emit_error() {
   jq -cn \
@@ -123,7 +123,7 @@ fetch_news() {
         --trust \
         --output-format plain \
         --model 'grok-4.7[fast=true]' \
-        --reasoning-effort xhigh \
+        --reasoning-effort high \
         --cwd "$workspace" \
         --disallowed-tools run_terminal_command,search_replace \
         -- "$prompt" \

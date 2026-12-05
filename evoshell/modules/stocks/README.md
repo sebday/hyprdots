@@ -17,7 +17,7 @@ Place one layout entry per market in `shell.json`:
 
 ## Headlines
 
-`bin/market-news` asks for three headlines and caches them for 24 hours. It runs `grok -p` on `grok-4.7[fast=true]` at xhigh effort. Shell and file edits are disallowed; web search stays on.
+`bin/market-news` asks for three headlines and caches them for 24 hours. It runs `grok -p` on `grok-4.7[fast=true]` at high effort. Shell and file edits are disallowed; web search stays on.
 
 This module ships with evoshell. The plugin id is `evo.stocks`. Widget ids are `evo.stocks.btc` and `evo.stocks.spcx`.
 
