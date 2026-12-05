@@ -312,7 +312,9 @@ Singleton {
     readonly property int hoverPanelRevealMaxWait: 200
     readonly property int barHoverTopPad: 10
     readonly property int overlayWidthDefault: hoverPanelWidthStandard
+    readonly property int overlayMargin: hoverPanelMargin
     readonly property int overlayContentInset: hoverPanelMargin + hoverPanelBorderWidth
+    readonly property int overlayTopInset: (hoverPanelMargin - 10) + hoverPanelBorderWidth
     readonly property int overlaySideInset: overlayContentInset
     readonly property int screenEdgeInset: barHoverTopPad
     readonly property int hoverPanelWidthStandard: 440
