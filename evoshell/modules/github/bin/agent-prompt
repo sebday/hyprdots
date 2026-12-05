@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run one headless coding agent turn in the current directory.
 # EVO_GITHUB_AGENT picks the agent (bar setting `agent`); default grok.
-# Grok commits use Grok 4.7, fast tier, xhigh effort.
+# Panel commits on that default use Composer 2.5 fast. The default model
+# stays Grok, and every other evoshell agent call stays on Grok 4.7.
 set -euo pipefail
 
 (($# > 0)) || {
@@ -14,7 +15,7 @@ agent="${EVO_GITHUB_AGENT:-grok}"
 [[ $agent == cursor-agent ]] && agent=grok
 
 case "$agent" in
-grok) command=(grok -p --always-approve --trust --output-format plain --model 'grok-4.7[fast=true]' --reasoning-effort xhigh -- "$prompt") ;;
+grok) command=(grok -p --always-approve --trust --output-format plain --model 'composer-2.5[fast=true]' -- "$prompt") ;;
 claude) command=(claude -p --permission-mode acceptEdits --allowedTools "Bash(git:*)" -- "$prompt") ;;
 codex) command=(codex exec --full-auto -- "$prompt") ;;
 opencode) command=(opencode run -- "$prompt") ;;
