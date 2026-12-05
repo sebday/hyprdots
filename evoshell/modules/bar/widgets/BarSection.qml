@@ -68,7 +68,7 @@ Row {
             readonly property Item activeItem: loader.item
             readonly property var hostPanel: root.barPanel
 
-            implicitWidth: loader.item ? loader.item.implicitWidth : 0
+            implicitWidth: loader.item && loader.item.visible ? loader.item.implicitWidth : 0
             implicitHeight: Theme.barHeight
             width: implicitWidth
             height: Theme.barHeight
@@ -76,7 +76,7 @@ Row {
             Loader {
                 id: loader
                 anchors.verticalCenter: parent.verticalCenter
-                width: item ? item.implicitWidth : 0
+                width: item && item.visible ? item.implicitWidth : 0
                 height: Theme.barHeight
                 sourceComponent: root.widgetComponentFor(slot.entry)
                 opacity: slot.dragSource ? 0.22 : 1

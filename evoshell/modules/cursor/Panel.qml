@@ -57,7 +57,7 @@ Panel {
 
   readonly property var detail: data.detail || Model.emptyDetail()
   readonly property bool hasData: data.ok === true
-  readonly property bool isError: !hasData && data.error !== ""
+  readonly property bool isError: !loading && !hasData && data.error !== ""
   readonly property bool showTokens: hasData && Model.showTokens(detail)
   readonly property bool hasModelDetails: hasData && Model.hasModelDetails(detail)
   property bool breakdownOpen: false

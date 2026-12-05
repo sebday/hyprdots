@@ -31,7 +31,6 @@ PanelHost {
   readonly property color themeRed: Theme.red
   readonly property real openPanelIndicatorWidth: button.usageWidth
 
-  visible: valueText !== ""
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
   width: implicitWidth
@@ -55,7 +54,7 @@ PanelHost {
     bar: root.bar
     text: root.valueText
     labelVisible: false
-    hasVisualContent: root.valueText !== ""
+    hasVisualContent: true
     fixedWidth: Theme.bar.iconSlot
     active: root.iconError
     useActiveColor: root.iconError

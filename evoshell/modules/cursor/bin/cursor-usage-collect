@@ -94,7 +94,8 @@ unwrap_token() {
   [[ -n $token ]] || return 1
   case "$token" in
   cursor-safe-storage:v1:*)
-    printf '%s' "$token" | /usr/bin/python3 -I -S - <<'PY'
+    # A heredoc on python would replace stdin, so the ciphertext never arrives.
+    printf '%s' "$token" | /usr/bin/python3 -I -S -c '
 import base64, hashlib, subprocess, sys
 prefix = "cursor-safe-storage:v1:"
 raw_text = sys.stdin.read()
@@ -123,7 +124,7 @@ text = pt[:-pad].decode()
 if text.count(".") != 2:
     raise SystemExit(1)
 sys.stdout.write(text)
-PY
+'
     ;;
   *)
     printf '%s' "$token"
