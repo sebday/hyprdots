@@ -35,7 +35,7 @@ seed_file() {
   cp "$source" "$target"
 }
 
-for dir in hypr bash nvim ghostty fastfetch imv lazygit mise; do
+for dir in hypr bash nvim nano ghostty fastfetch imv lazygit mise; do
   link_path "${home_config}/${dir}" "${config_src}/${dir}"
 done
 
