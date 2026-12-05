@@ -61,10 +61,10 @@ bindd("SUPER + PRINT", "Record window", hl.dsp.exec_cmd(lib .. "/evo-screenrecor
 
 -- Desktop: programs and window management
 bindd("SUPER + Return", "Terminal", hl.dsp.exec_cmd(terminal))
--- A new tiled Ghostty. No TUI.float class, so it joins the layout instead of floating.
+-- Tiled Ghostty running Grok. No TUI.float class, so it joins the layout.
 bindd(
 	"SUPER + ALT + Return",
-	"Terminal agent",
+	"Grok",
 	hl.dsp.exec_cmd(terminal .. " --gtk-single-instance=false -e " .. home .. "/.local/bin/grok")
 )
 bindd("SUPER + grave", "Toggle quake console", function()
