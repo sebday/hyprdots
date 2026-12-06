@@ -18,6 +18,12 @@ function emptyDetail() {
     otherPercent: 0,
     tokensTotal: 0,
     tokensToday: 0,
+    todayTopModel: "",
+    todayTopTokens: 0,
+    todayMultiple: 0,
+    poolDaysLeft: -1,
+    fastToday: false,
+    daily: [],
     modelSplit: [],
     cycleDaysUsed: 0,
     cycleDaysTotal: 0,
@@ -67,6 +73,7 @@ function parsePayload(raw) {
 
   var detail = json.detail && typeof json.detail === "object" ? json.detail : emptyDetail()
   if (!Array.isArray(detail.modelSplit)) detail.modelSplit = []
+  if (!Array.isArray(detail.daily)) detail.daily = []
 
   return {
     ok: true,
@@ -154,6 +161,93 @@ function iconActive(data) {
   return (data.cursorPercent || 0) > 0 || (data.otherPercent || 0) > 0
 }
 
+function formatMultiple(n) {
+  var v = Number(n) || 0
+  if (v >= 10) return String(Math.round(v))
+  var rounded = Math.round(v * 10) / 10
+  return String(rounded)
+}
+
+function todayHot(detail) {
+  if (!detail) return false
+  if (detail.fastToday) return true
+  return (Number(detail.todayMultiple) || 0) >= 1.5
+}
+
+function poolHot(detail) {
+  if (!detail) return false
+  var pool = Number(detail.poolDaysLeft)
+  var left = cycleDaysLeft({
+    cycleDaysTotal: detail.cycleDaysTotal,
+    cycleDaysUsed: detail.cycleDaysUsed
+  })
+  return pool >= 0 && left > 0 && pool + 0.5 < left
+}
+
+function barValueOf(day, field) {
+  return Number(day && day[field]) || 0
+}
+
+function requestValue(day) {
+  var requests = Number(day && day.requests) || 0
+  if (requests <= 0) return 0
+  return (Number(day.tokens) || 0) / requests
+}
+
+function barsFor(detail, todayColor, dayColor, valueOf) {
+  var days = detail && Array.isArray(detail.daily) ? detail.daily : []
+  var max = 0
+  var i
+  var values = []
+  for (i = 0; i < days.length; i++) {
+    var n = valueOf(days[i])
+    values.push(n)
+    if (n > max) max = n
+  }
+  var bars = []
+  for (i = 0; i < days.length; i++) {
+    var today = !!(days[i] && days[i].today)
+    bars.push({
+      level: max > 0 ? (values[i] / max) * 7 : 0,
+      value: values[i],
+      color: today ? todayColor : dayColor,
+      date: days[i] && days[i].date ? String(days[i].date) : "",
+      today: today,
+      requests: Number(days[i] && days[i].requests) || 0
+    })
+  }
+  return bars
+}
+
+function dailyBars(detail, todayColor, dayColor) {
+  return barsFor(detail, todayColor, dayColor, function(day) { return barValueOf(day, "tokens") })
+}
+
+function requestBars(detail, todayColor, dayColor) {
+  return barsFor(detail, todayColor, dayColor, requestValue)
+}
+
+function dayLabel(date) {
+  var parts = String(date || "").split("-")
+  if (parts.length !== 3) return ""
+  var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+  var month = months[(parseInt(parts[1], 10) || 0) - 1] || ""
+  var day = parseInt(parts[2], 10) || 0
+  if (!month || !day) return ""
+  return day + " " + month
+}
+
+function chartDayTip(bar) {
+  if (!bar) return ""
+  var label = bar.today ? "Today" : dayLabel(bar.date)
+  if (!label) label = "Day"
+  var total = formatTokens(bar.value)
+  var requests = Number(bar.requests) || 0
+  if (requests > 0)
+    return label + " · " + total + " · " + formatTokens(bar.value / requests) + "/request"
+  return label + " · " + total
+}
+
 function barTooltip(data, loading) {
   if (!data || !data.ok) {
     if (loading) return "Cursor usage"
@@ -162,7 +256,17 @@ function barTooltip(data, loading) {
   var cursor = parseInt(data.cursorPercent, 10)
   if (isNaN(cursor)) cursor = 0
   if (data.detail && data.detail.stale) return plain(cursor + "% Cursor, last saved")
-  return plain(cursor + "% Cursor")
+  var detail = data.detail
+  if (!detail || (!todayHot(detail) && !poolHot(detail))) return plain(cursor + "% Cursor")
+  var extra = ""
+  var mult = Number(detail.todayMultiple) || 0
+  if (mult >= 1.5) extra += " · " + formatMultiple(mult) + "× usual"
+  else if (detail.fastToday) extra += " · fast on"
+  if (poolHot(detail)) {
+    var pool = Number(detail.poolDaysLeft)
+    extra += pool < 0.5 ? " · pool under a day" : " · pool " + Math.max(1, Math.round(pool)) + "d"
+  }
+  return plain(cursor + "% Cursor" + extra)
 }
 
 function barValue(data) {

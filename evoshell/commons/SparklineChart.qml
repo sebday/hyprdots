@@ -6,6 +6,7 @@ Item {
 
     property var bars: []
     property var secondaryBars: []
+    property var overlayBars: []
     property string style: "bars" // "bars" | "line" | "candlestick"
     property int chartHeight: Theme.sparklineExpandedHeight
     property int barWidth: Theme.sparklineExpandedBarWidth
@@ -14,6 +15,7 @@ Item {
     property bool showEmptyLabel: true
     property color lineColor: Theme.accent
     property color secondaryLineColor: Theme.ansiFallback("green")
+    property color overlayColor: Theme.foreground
     property color bullishColor: Theme.accent
     property color bearishColor: Theme.urgent
     property int lineWidth: 2
@@ -35,22 +37,33 @@ Item {
             candleCanvas.requestPaint()
     }
 
+    function repaintOverlay() {
+        if (!isLine && !isCandlestick)
+            overlayCanvas.requestPaint()
+    }
+
     onBarsChanged: {
         repaintLine()
         repaintCandles()
+        repaintOverlay()
     }
     onSecondaryBarsChanged: repaintLine()
+    onOverlayBarsChanged: repaintOverlay()
+    onOverlayColorChanged: repaintOverlay()
     onWidthChanged: {
         repaintLine()
         repaintCandles()
+        repaintOverlay()
     }
     onHeightChanged: {
         repaintLine()
         repaintCandles()
+        repaintOverlay()
     }
     onChartHeightChanged: {
         repaintLine()
         repaintCandles()
+        repaintOverlay()
     }
     onLineColorChanged: repaintLine()
     onSecondaryLineColorChanged: repaintLine()
@@ -59,6 +72,7 @@ Item {
     onStyleChanged: {
         repaintLine()
         repaintCandles()
+        repaintOverlay()
     }
 
     readonly property int scaledBarWidth: barWidth
@@ -184,6 +198,72 @@ Item {
                 }
             }
         }
+    }
+
+    Canvas {
+        id: overlayCanvas
+        visible: !root.isLine && !root.isCandlestick && root.overlayBars.length > 1
+        anchors.fill: parent
+        z: 1
+
+        onPaint: {
+            var ctx = getContext("2d")
+            if (ctx.reset)
+                ctx.reset()
+            var pts = root.overlayBars || []
+            if (pts.length < 2)
+                return
+
+            var slot = root.effectiveBarWidth
+            var gap = root.scaledBarSpacing
+            var padY = 3
+            var usableH = Math.max(1, height - padY * 2)
+            var maxV = 0
+            var i
+            for (i = 0; i < pts.length; i++) {
+                var v = parseFloat(pts[i] && pts[i].value)
+                if (!isNaN(v) && v > maxV)
+                    maxV = v
+            }
+            if (maxV <= 0)
+                return
+
+            function yAt(value) {
+                var n = parseFloat(value)
+                if (isNaN(n) || n < 0)
+                    n = 0
+                return padY + usableH - (n / maxV) * usableH
+            }
+
+            function xAt(index) {
+                return index * (slot + gap) + slot / 2
+            }
+
+            ctx.beginPath()
+            for (i = 0; i < pts.length; i++) {
+                var x = xAt(i)
+                var y = yAt(pts[i] && pts[i].value)
+                if (i === 0)
+                    ctx.moveTo(x, y)
+                else
+                    ctx.lineTo(x, y)
+            }
+            ctx.strokeStyle = root.overlayColor
+            ctx.lineWidth = root.lineWidth
+            ctx.lineJoin = "round"
+            ctx.lineCap = "round"
+            ctx.stroke()
+
+            var last = pts.length - 1
+            ctx.beginPath()
+            ctx.arc(xAt(last), yAt(pts[last] && pts[last].value), 2.5, 0, Math.PI * 2)
+            ctx.fillStyle = root.overlayColor
+            ctx.fill()
+        }
+
+        Component.onCompleted: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
     }
 
     Canvas {

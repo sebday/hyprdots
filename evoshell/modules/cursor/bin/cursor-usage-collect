@@ -14,6 +14,7 @@ EVOSHELL_CACHE="${EVOSHELL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/evoshell}"
 
 CACHE_DIR="${EVOSHELL_CACHE}/cursor"
 CACHE_PATH="${CACHE_DIR}/record.json"
+DAYS_PATH="${CACHE_DIR}/days.json"
 CACHE_TTL="${CURSOR_AGENT_CACHE_SEC:-300}"
 CURSOR_AUTH_JSON="${CURSOR_AUTH_JSON:-$HOME/.config/cursor/auth.json}"
 CURSOR_STATE_DB="${CURSOR_STATE_DB:-$HOME/.config/Cursor/User/globalStorage/state.vscdb}"
@@ -249,7 +250,7 @@ cache_read() {
   age=$((now - mtime))
   ((force == 0 && age < CACHE_TTL)) || return 1
   content="$(read_bounded "$CACHE_PATH" "$MAX_BYTES")" || return 1
-  /usr/bin/jq -e '.id == "cursor" and .ready == true' >/dev/null 2>&1 <<<"$content" || return 1
+  /usr/bin/jq -e '.id == "cursor" and .ready == true and (.recentDays | type) == "array" and ((.recentDays | length) == 0 or (.recentDays[0].requests | type) == "number")' >/dev/null 2>&1 <<<"$content" || return 1
   printf '%s\n' "$content"
 }
 
@@ -320,6 +321,116 @@ stale_from_cache() {
       | .authHelpText = "Could not reach Cursor"' <<<"$cached"
 }
 
+event_count() {
+  local start_ms="$1" end_ms="$2" cookie="$3" body raw n
+  [[ $start_ms =~ ^[0-9]+$ && $end_ms =~ ^[0-9]+$ && $start_ms -gt 0 && $end_ms -gt $start_ms ]] || return 1
+  body=$(/usr/bin/jq -nc --arg s "$start_ms" --arg e "$end_ms" '{startDate:$s, endDate:$e, page:1, pageSize:1}')
+  raw=$(curl_cookie "https://cursor.com/api/dashboard/get-filtered-usage-events" "$cookie" \
+    -H "Content-Type: application/json" \
+    -H "Origin: https://cursor.com" \
+    -d "$body") || return 1
+  n=$(/usr/bin/jq -er '.totalUsageEventsCount | tonumber | floor' <<<"$raw") || return 1
+  [[ $n =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$n"
+}
+
+aggregated_total() {
+  /usr/bin/jq -er '
+    if type != "object" or (.error != null) then error("bad") else
+      ([.aggregations[]? |
+        ((.inputTokens // "0") | tonumber? // 0)
+        + ((.outputTokens // "0") | tonumber? // 0)
+        + ((.cacheReadTokens // "0") | tonumber? // 0)
+        + ((.cacheWriteTokens // "0") | tonumber? // 0)
+      ] | add // 0 | floor)
+    end' <<<"$1"
+}
+
+# Completed days are cached. Today is always measured again.
+collect_daily() {
+  local cookie="$1" start_raw="$2" today_json="$3"
+  local start_date today_date day total cached_total next raw start_ms end_ms tmp entry
+  local days_cache='{}' series='[]' today_tokens=0 today_requests=0 guard=0 n=0 req=0
+  start_date=$(date -d "$start_raw" +%F 2>/dev/null || true)
+  today_date=$(date +%F)
+  [[ $start_date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $start_date < $today_date ]] || {
+    printf '%s\n' '[]'
+    return 0
+  }
+  if [[ -e $DAYS_PATH && ! -L $DAYS_PATH ]]; then
+    cached_total="$(read_bounded "$DAYS_PATH" "$MAX_BYTES" || true)"
+    if [[ -n $cached_total ]]; then
+      days_cache=$(/usr/bin/jq -c 'if type == "object" then . else {} end' <<<"$cached_total" 2>/dev/null || echo '{}')
+    fi
+  fi
+  day="$start_date"
+  while [[ $day < $today_date && $guard -lt 40 ]]; do
+    entry=$(/usr/bin/jq -c --arg d "$day" '
+      .[$d] as $v
+      | if $v == null then {tokens: null, requests: null}
+        elif ($v | type) == "number" then {tokens: $v, requests: null}
+        else {tokens: ($v.tokens // null), requests: ($v.requests // null)}
+        end' <<<"$days_cache")
+    total=$(/usr/bin/jq -r '.tokens // empty' <<<"$entry")
+    req=$(/usr/bin/jq -r '.requests // empty' <<<"$entry")
+    start_ms=$(date -d "$day 00:00:00" +%s%3N 2>/dev/null || echo 0)
+    end_ms=$(date -d "$day + 1 day 00:00:00" +%s%3N 2>/dev/null || echo 0)
+    if [[ ! $total =~ ^[0-9]+$ ]]; then
+      raw=$(fetch_aggregated "$start_ms" "$end_ms" "$cookie" || true)
+      total=$(aggregated_total "${raw:-}" 2>/dev/null || true)
+    fi
+    if [[ ! $req =~ ^[0-9]+$ ]]; then
+      req=$(event_count "$start_ms" "$end_ms" "$cookie" || true)
+    fi
+    if [[ $total =~ ^[0-9]+$ && $req =~ ^[0-9]+$ ]]; then
+      days_cache=$(/usr/bin/jq -c --arg d "$day" --argjson n "$total" --argjson r "$req" \
+        '.[$d] = {tokens: $n, requests: $r}' <<<"$days_cache")
+    elif [[ $total =~ ^[0-9]+$ ]]; then
+      days_cache=$(/usr/bin/jq -c --arg d "$day" --argjson n "$total" '.[$d] = $n' <<<"$days_cache")
+    fi
+    next=$(date -d "$day + 1 day" +%F 2>/dev/null || true)
+    [[ -n $next && $next > $day ]] || break
+    day="$next"
+    guard=$((guard + 1))
+  done
+  if [[ $days_cache != '{}' ]]; then
+    private_dir "$CACHE_DIR" || true
+    umask 077
+    tmp="$(/usr/bin/mktemp -p "$CACHE_DIR" .days.XXXXXXXXXX 2>/dev/null || true)"
+    if [[ -n $tmp ]]; then
+      printf '%s\n' "$days_cache" >"$tmp" && mv -f -T -- "$tmp" "$DAYS_PATH" || rm -f -- "$tmp"
+    fi
+  fi
+  today_tokens=$(aggregated_total "${today_json:-}" 2>/dev/null || echo 0)
+  [[ $today_tokens =~ ^[0-9]+$ ]] || today_tokens=0
+  start_ms=$(date -d "$today_date 00:00:00" +%s%3N 2>/dev/null || echo 0)
+  end_ms=$(date +%s%3N)
+  today_requests=$(event_count "$start_ms" "$end_ms" "$cookie" || echo 0)
+  [[ $today_requests =~ ^[0-9]+$ ]] || today_requests=0
+  day="$start_date"
+  guard=0
+  series='[]'
+  while [[ $day < $today_date && $guard -lt 40 ]]; do
+    entry=$(/usr/bin/jq -c --arg d "$day" '
+      .[$d] as $v
+      | if ($v | type) == "number" then {tokens: $v, requests: 0}
+        elif ($v | type) == "object" then {tokens: ($v.tokens // 0), requests: ($v.requests // 0)}
+        else {tokens: 0, requests: 0}
+        end' <<<"$days_cache")
+    n=$(/usr/bin/jq -r '.tokens' <<<"$entry")
+    req=$(/usr/bin/jq -r '.requests' <<<"$entry")
+    series=$(/usr/bin/jq -c --arg d "$day" --argjson n "$n" --argjson r "$req" \
+      '. + [{date: $d, tokens: $n, requests: $r, today: false}]' <<<"$series")
+    next=$(date -d "$day + 1 day" +%F 2>/dev/null || true)
+    [[ -n $next && $next > $day ]] || break
+    day="$next"
+    guard=$((guard + 1))
+  done
+  series=$(/usr/bin/jq -c --arg d "$today_date" --argjson n "$today_tokens" --argjson r "$today_requests" \
+    '. + [{date: $d, tokens: $n, requests: $r, today: true}]' <<<"$series")
+  printf '%s\n' "$series"
+}
+
 fetch_aggregated() {
   local start_ms="$1" end_ms="$2" cookie="$3" body resp
   [[ $start_ms =~ ^[0-9]+$ && $end_ms =~ ^[0-9]+$ && $start_ms -gt 0 && $end_ms -gt 0 ]] || return 1
@@ -347,11 +458,12 @@ JQ_BILLING='
 
 # autoPercentUsed / apiPercentUsed are 0–100. The record stores 0–1.
 build_record() {
-  local summary="$1" cycle="${2:-}" today="${3:-}"
+  local summary="$1" cycle="${2:-}" today="${3:-}" daily="${4:-[]}"
   /usr/bin/jq -nc \
     --argjson summary "$summary" \
     --argjson cycle "${cycle:-null}" \
     --argjson today "${today:-null}" \
+    --argjson daily "${daily:-[]}" \
     --arg updatedAt "$(now_iso)" \
     --argjson fetchedAt "$(now_ms)" \
     '
@@ -409,7 +521,7 @@ build_record() {
         todaySessions: 0,
         todayTotalTokens: sum_tokens($today_models),
         todayTokensByModel: $today_models,
-        recentDays: [],
+        recentDays: (if ($daily | type) == "array" then $daily[:40] else [] end),
         totalPrompts: 0,
         totalSessions: 0,
         activeDays: 0,
@@ -496,7 +608,8 @@ if ((limits_only == 1)); then
   fi
 fi
 
-start_ms=$(/usr/bin/jq -r '.billingCycleStart // ""' <<<"$summary")
+cycle_start_raw=$(/usr/bin/jq -r '.billingCycleStart // ""' <<<"$summary")
+start_ms="$cycle_start_raw"
 end_ms=$(date +%s%3N)
 today_ms=$(date -d "today 00:00:00" +%s%3N 2>/dev/null || echo 0)
 if [[ $start_ms =~ ^[0-9]{4}- ]]; then
@@ -513,7 +626,9 @@ if /usr/bin/jq -e 'type == "object"' >/dev/null 2>&1 <<<"${today_raw:-}"; then
   today_json=$(/usr/bin/jq -c . <<<"$today_raw")
 fi
 
-record=$(build_record "$summary" "$cycle_json" "$today_json") || record=""
+daily_json=$(collect_daily "$cookie" "$cycle_start_raw" "${today_json:-null}" || true)
+[[ $daily_json == \[*\] ]] || daily_json='[]'
+record=$(build_record "$summary" "$cycle_json" "$today_json" "$daily_json") || record=""
 if [[ -z $record ]] || ! /usr/bin/jq -e '.id == "cursor"' >/dev/null 2>&1 <<<"$record"; then
   unavailable "Usage unavailable" "Could not read Cursor usage" true
   exit 0

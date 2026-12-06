@@ -1,6 +1,6 @@
 # Cursor
 
-EvoShell bar widget for Cursor usage and billing cycle: included Cursor models, other API models, tokens by model, and the days left in the cycle.
+EvoShell bar widget for Cursor usage and billing cycle: included Cursor models, other API models, tokens by model, and the days left in the cycle. Under the gauges, one chart shows each day of the cycle. The bars are that day's total tokens and the line is tokens per request. Today is the orange bar. Completed days are cached, and today is measured again on refresh. The bar tooltip says when today is heavy, Fast is on, or the pool runs out before the cycle.
 
 ## Install
 

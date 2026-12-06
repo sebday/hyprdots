@@ -104,6 +104,19 @@ cmd_status() {
         | ($models | map(.tokens) | add // 0) as $tokensTotal
         | ($models | sort_by(-.tokens) | .[0:6]) as $top
         | ($top | map(.tokens) | add // 0) as $topTotal
+        | ((.todayTokensByModel // {}) | to_entries
+            | map({model: .key, tokens: bucket_total(.value)})
+            | sort_by(-.tokens)) as $todayModels
+        | ($todayModels[0] // {}) as $todayTop
+        | (.todayTotalTokens // 0) as $todayTokens
+        | (if $cycleDaysUsed > 0 then ($tokensTotal - $todayTokens) else 0 end) as $priorTokens
+        | (if $cycleDaysUsed > 0 and $priorTokens > 0 and $todayTokens > 0
+            then ($todayTokens / ($priorTokens / $cycleDaysUsed))
+            else 0 end) as $todayMultiple
+        | (if $cursor > 0 and $cycleDaysUsed > 0
+            then ((100 - $cursor) / ($cursor / $cycleDaysUsed))
+            else -1 end) as $poolDaysLeft
+        | ([$todayModels[] | select(.model | test("fast"; "i"))] | map(.tokens) | add // 0) as $fastTokens
         | {
             text: "\($cursor)% / \($other)%",
             class: "cursor-usage",
@@ -127,7 +140,15 @@ cmd_status() {
               cursorPercent: $cursor,
               otherPercent: $other,
               tokensTotal: $tokensTotal,
-              tokensToday: (.todayTotalTokens // 0),
+              tokensToday: $todayTokens,
+              todayTopModel: ($todayTop.model // ""),
+              todayTopTokens: ($todayTop.tokens // 0),
+              todayMultiple: $todayMultiple,
+              poolDaysLeft: $poolDaysLeft,
+              fastToday: ($fastTokens > 0),
+              daily: ((.recentDays // []) | if type == "array" then .[:40] else [] end
+                | map(select((.date | type) == "string" and (.tokens | type) == "number"))
+                | map({date: .date, tokens: .tokens, requests: (.requests // 0), today: (.today == true)})),
               modelSplit: ($top | to_entries | map({
                 model: .value.model,
                 tokens: .value.tokens,
