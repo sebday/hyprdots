@@ -85,7 +85,7 @@ The [webtheme](evoshell/modules/webtheme/README.md) extension themes websites in
 | Settings | `$EVOSHELL_CONFIG/` (`~/.config/evoshell`) | `ui.json`, `font.json`, `hypr-looks.json` |
 | State | `$EVOSHELL_STATE/` (`~/.local/state/evoshell`) | Session, `theme.json`, wallpaper, notification history, weather location |
 | Cache | `$EVOSHELL_CACHE/` (`~/.cache/evoshell`) | Bar poller cache, menu thumbnails, chart history |
-| Secrets | `pass` | API tokens under `evoshell/` |
+| Secrets | `pass` | API tokens under `evoshell/` and `apps/` |
 
 `evo-layout` writes bar and notification placement to `evoshell/shell.json`, and UI scale into `ui.json`. Settings in the launcher edit `hypr-looks.json` and `ui.json`. Do not put tokens in JSON.
 
