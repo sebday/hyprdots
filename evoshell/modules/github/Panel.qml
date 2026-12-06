@@ -196,6 +196,7 @@ Panel {
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   } else {
     dirtyRepos.collapse()
+    trendsTrack.hoveredIndex = -1
   }
 
   JsonPollRunner {
@@ -403,7 +404,10 @@ Panel {
               visible: root.cells.length > 0
               implicitHeight: trendsRow.height
 
+              property int hoveredIndex: -1
               readonly property int cellCount: root.cells.length
+              readonly property int activeIndex: (hoveredIndex >= 0 && hoveredIndex < cellCount)
+                ? hoveredIndex : -1
               readonly property int cellSize: cellCount > 0
                 ? Math.max(7, Math.min(11, Math.floor(
                     (width - Math.max(0, cellCount - 1) * root.trendsSpacing) / cellCount)))
@@ -412,6 +416,7 @@ Panel {
               readonly property int chartWidth: cellCount > 0
                 ? cellCount * cellSize + Math.max(0, cellCount - 1) * root.trendsSpacing
                 : 0
+              readonly property int cellStride: cellSize + root.trendsSpacing
 
               Row {
                 id: trendsRow
@@ -423,10 +428,9 @@ Panel {
                   model: root.cells
 
                   Item {
-                    required property var modelData
                     required property int index
                     readonly property var cell: root.trendCells[index] || {}
-                    readonly property bool cellHovered: hitArea.containsMouse
+                    readonly property bool cellHovered: trendsTrack.activeIndex === index
                     readonly property real cellReveal: Math.min(
                       1, Math.max(0, root.revealProgress * trendsTrack.cellCount - index))
 
@@ -451,15 +455,50 @@ Panel {
                         NumberAnimation { duration: 90; easing.type: Easing.OutCubic }
                       }
                     }
-
-                    MouseArea {
-                      id: hitArea
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      acceptedButtons: Qt.NoButton
-                    }
                   }
                 }
+              }
+
+              MouseArea {
+                anchors.fill: trendsRow
+                hoverEnabled: true
+                acceptedButtons: Qt.NoButton
+                z: 1
+                onContainsMouseChanged: syncHover()
+                onPositionChanged: syncHover()
+
+                function syncHover() {
+                  if (!containsMouse || trendsTrack.cellCount <= 0 || trendsTrack.cellStride <= 0) {
+                    trendsTrack.hoveredIndex = -1
+                    return
+                  }
+                  var index = Math.floor(mouseX / trendsTrack.cellStride)
+                  if (index >= trendsTrack.cellCount)
+                    index = trendsTrack.cellCount - 1
+                  trendsTrack.hoveredIndex = index
+                }
+              }
+
+              PanelToolTip {
+                id: cellTip
+                readonly property var cell: trendsTrack.activeIndex >= 0
+                  ? (root.cells[trendsTrack.activeIndex] || null)
+                  : null
+                visible: cell !== null
+                delay: 0
+                margins: 0
+                text: cell ? Model.formatCellTooltip(cell.date, cell.count) : ""
+                fontFamily: root.fontFamily
+
+                x: {
+                  if (trendsTrack.activeIndex < 0)
+                    return 0
+                  var cellX = trendsRow.x + trendsTrack.activeIndex * trendsTrack.cellStride
+                  var raw = cellX + (trendsTrack.cellSize - implicitWidth) / 2
+                  var limit = Math.max(0, trendsTrack.width - implicitWidth)
+                  return Math.round(Math.max(0, Math.min(raw, limit)))
+                }
+                y: Math.round(-implicitHeight - Theme.space(4))
               }
             }
 
