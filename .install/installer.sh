@@ -151,6 +151,18 @@ configure_timesync() {
     sudo systemctl enable systemd-timesyncd
 }
 
+# Pipewire uses rtkit for realtime scheduling. The limits package creates the
+# realtime group; membership is what actually grants the user those limits.
+configure_realtime() {
+    log "Enabling realtime audio..."
+    sudo systemctl enable rtkit-daemon.service
+    local user
+    user=$(whoami)
+    if ! id -nG "$user" | tr ' ' '\n' | grep -qx realtime; then
+        sudo usermod -aG realtime "$user"
+    fi
+}
+
 install_hypr_bin() {
     log "Installing hypr bin scripts..."
     local local_bin="${HOME}/.local/bin"
@@ -290,6 +302,28 @@ EOF
     log "Google Ads Editor: ${launcher}"
 }
 
+# Grok Build is the official CLI (https://x.ai/cli), not an Arch package.
+# SHELL=/bin/sh keeps that installer from appending a PATH block to ~/.bashrc,
+# which is a symlink into this repo. ~/.profile already puts ~/.local/bin on PATH,
+# and the installer symlinks grok there when that directory is on PATH.
+install_grok() {
+    local bin_dir="${HOME}/.grok/bin"
+    local local_bin="${HOME}/.local/bin"
+    mkdir -p "$local_bin"
+    if [[ -x "${bin_dir}/grok" || -x "${local_bin}/grok" ]]; then
+        log "Grok Build already installed"
+        if [[ -x "${bin_dir}/grok" && ! -e "${local_bin}/grok" ]]; then
+            ln -sf "${bin_dir}/grok" "${local_bin}/grok"
+        fi
+        if [[ -e "${bin_dir}/agent" && ! -e "${local_bin}/agent" ]]; then
+            ln -sf "${bin_dir}/agent" "${local_bin}/agent"
+        fi
+        return 0
+    fi
+    log "Installing Grok Build..."
+    PATH="${local_bin}:${PATH}" SHELL=/bin/sh bash -c 'set -o pipefail; curl -fsSL https://x.ai/cli/install.sh | bash'
+}
+
 # Install and configure mise for managing dev tools.
 install_mise_tools() {
     log "Installing mise and setting up global dev tools..."
@@ -316,9 +350,11 @@ main() {
     link_evoplayer
     configure_greetd
     install_mise_tools
+    install_grok
     configure_darkhttpd
     configure_networking
     configure_timesync
+    configure_realtime
     configure_journald
     configure_ufw
     configure_google_ads_editor
