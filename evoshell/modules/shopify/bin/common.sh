@@ -40,7 +40,7 @@ evo_worker_api_token() {
     token="$(evo_pass_show_rel daymarketing-data/api-token 2>/dev/null || true)"
     [[ -n "$token" ]] || token="$(evo_pass_show_rel ecommerce-data/api-token 2>/dev/null || true)"
   else
-    token="$(pass show evoshell/daymarketing-data/api-token 2>/dev/null || true)"
+    token="$(pass show apps/daymarketing-data/api-token 2>/dev/null || true)"
     [[ -n "$token" ]] || token="$(pass show evoshell/ecommerce-data/api-token 2>/dev/null || true)"
   fi
   [[ -n "$token" ]] || return 1

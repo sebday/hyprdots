@@ -14,7 +14,7 @@ Item {
   property var settingsOverride: null
 
   readonly property string tokenScript: Util.localPath(Qt.resolvedUrl("bin/load-token"))
-  readonly property string passTokenPath: "evoshell/cloudflare/read-all"
+  readonly property string passTokenPath: "apps/cloudflare/read-all"
   property string passToken: ""
   property bool passTokenLoaded: false
   property string token: ""

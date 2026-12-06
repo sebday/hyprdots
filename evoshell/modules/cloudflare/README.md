@@ -16,7 +16,7 @@ This module ships with evoshell. The plugin id is `evo.cloudflare`.
 The bar loads a Cloudflare API token from:
 
 ```bash
-pass insert evoshell/cloudflare/read-all
+pass insert apps/cloudflare/read-all
 ```
 
 Use a token with read access to Workers, Pages, R2, D1, Queues, KV, and Zones. Cache purge actions need the Cache Purge permission on the relevant zone.
@@ -51,6 +51,6 @@ evo ipc evo.cloudflare refresh
 
 Removing the module does not delete:
 
-- `pass` entry `evoshell/cloudflare/read-all`
+- `pass` entry `apps/cloudflare/read-all`
 
 Network: https://api.cloudflare.com, plus one HTTPS request to each hostname shown in the uptime checks.
