@@ -106,21 +106,27 @@ Item {
 
     Rectangle {
       z: -1
-      anchors.fill: titleGroup
-      anchors.leftMargin: -Theme.space(6)
-      anchors.rightMargin: -Theme.space(6)
-      anchors.topMargin: -Theme.space(4)
-      anchors.bottomMargin: -Theme.space(4)
+      anchors.fill: titleHit
       radius: Theme.space(6)
       color: titleHover.hovered ? Theme.mixColors(root.surfaceColor, root.textColor, 0.08) : "transparent"
     }
 
-    HoverHandler {
-      id: titleHover
-      cursorShape: Qt.PointingHandCursor
-    }
+    // Only the name focuses the store. A full-width header sat under the
+    // date control, so opening the calendar also focused the store beside it.
+    Item {
+      id: titleHit
+      x: titleGroup.x - Theme.space(6)
+      y: titleGroup.y - Theme.space(4)
+      width: titleGroup.width + Theme.space(12)
+      height: titleGroup.height + Theme.space(8)
 
-    TapHandler { onTapped: root.storeChosen() }
+      HoverHandler {
+        id: titleHover
+        cursorShape: Qt.PointingHandCursor
+      }
+
+      TapHandler { onTapped: root.storeChosen() }
+    }
   }
 
   Text {

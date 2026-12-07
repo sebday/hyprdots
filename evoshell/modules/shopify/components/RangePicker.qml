@@ -18,6 +18,9 @@ Item {
   property color mutedColor: Theme.muted
   property color accentColor: Theme.accent
   property string fontFamily: "monospace"
+  // Full-panel item the calendar is parented to, so day clicks are not
+  // delivered to the store header underneath the dropdown.
+  property Item overlay: null
 
   signal chosen(string preset, string from, string to)
 
@@ -60,6 +63,33 @@ Item {
     root.open = false
     root.chosen(kind, range.from, range.to)
   }
+
+  // The popup lives on the panel overlay so it can take clicks. Its x/y are
+  // in that overlay, lined up with the trigger's right edge.
+  function placePopup() {
+    var host = root.overlay
+    if (!host || !popup.visible)
+      return
+    var node = trigger
+    var px = 0
+    var py = 0
+    var guard = 0
+    while (node && node !== host && guard < 16) {
+      px += node.x
+      py += node.y
+      node = node.parent
+      guard += 1
+    }
+    var nextX = px + trigger.width - popup.width
+    var limit = Math.max(0, host.width - popup.width)
+    popup.x = Math.round(Math.max(0, Math.min(nextX, limit)))
+    popup.y = Math.round(py + trigger.height + Theme.space(6))
+  }
+
+  onOpenChanged: if (open) Qt.callLater(placePopup)
+  onXChanged: if (open) placePopup()
+  onYChanged: if (open) placePopup()
+  onWidthChanged: if (open) placePopup()
 
   function pickDay(date) {
     var a = root.pending
@@ -133,10 +163,17 @@ Item {
 
   Rectangle {
     id: popup
+    parent: root.overlay || root
     visible: root.open
-    z: 2
-    anchors.right: parent.right
-    y: trigger.height + Theme.space(6)
+    z: 30
+    onWidthChanged: if (visible) root.placePopup()
+    onVisibleChanged: if (visible) Qt.callLater(root.placePopup)
+
+    MouseArea {
+      anchors.fill: parent
+      z: -1
+      onPressed: function(mouse) { mouse.accepted = true }
+    }
     radius: Theme.space(8)
     color: root.surfaceColor
     border.width: 1

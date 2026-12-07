@@ -625,6 +625,7 @@ Item {
 
           RangePicker {
             id: rangePicker
+            overlay: keyCatcher
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             preset: root.rangePreset

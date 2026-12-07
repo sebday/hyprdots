@@ -415,7 +415,7 @@ range_snapshot_key() {
 }
 
 fetch_store_snapshot_between() {
-    local site_key=$1 from=$2 to=$3 tz_name=$4
+    local site_key=$1 from=$2 to=$3 tz_name=$4 prev_mode=${5:-}
     local calendar_today url payload prev_from prev_to daily_to daily_url channel_daily channel_body
     site_key=$(printf '%s' "$site_key" | tr '[:upper:]' '[:lower:]')
     tz_name=$(query_tz "$tz_name")
@@ -423,7 +423,17 @@ fetch_store_snapshot_between() {
     calendar_today=$(TZ="$tz_name" date +%F)
     url="${API_URL}/v1/sites/${site_key}/kpi/summary?from=${from}&to=${to}&tz=$(printf '%s' "$tz_name" | jq -sRr @uri)"
     payload=$(evo_worker_curl "$url") || return 1
-    read -r prev_from prev_to < <(previous_range "$from" "$to")
+    # "adjacent" is the window of the same length immediately before. Today's
+    # spark is the last 7 days, which can start on the 1st. previous_range
+    # would read that as this-month and compare it with last month, so every
+    # card loses its up/down colour.
+    if [[ "$prev_mode" == "adjacent" ]]; then
+        local span=$(( $(days_between "$from" "$to") - 1 ))
+        prev_to=$(date -u -d "$from - 1 day" +%F)
+        prev_from=$(date -u -d "$prev_to - ${span} days" +%F)
+    else
+        read -r prev_from prev_to < <(previous_range "$from" "$to")
+    fi
     # Today keeps a one-day headline against the same day a week ago.
     # Sparklines and the chart are the last 7 days against the 7 before that.
     local today_range=0 week_payload=""
@@ -441,7 +451,7 @@ fetch_store_snapshot_between() {
     fi
     payload=$(summary_to_store_payload "$payload" "$channel_daily" "$calendar_today" "$prev_from" "$prev_to") || return 1
     if (( today_range )); then
-        week_payload=$(fetch_store_snapshot_between "$site_key" "$(date -u -d "$from - 6 days" +%F)" "$from" "$tz_name" || true)
+        week_payload=$(fetch_store_snapshot_between "$site_key" "$(date -u -d "$from - 6 days" +%F)" "$from" "$tz_name" adjacent || true)
         if [[ -n "$week_payload" ]] && payload_is_ok "$week_payload"; then
             payload=$(jq -c --argjson week "$week_payload" '
                 .bars = $week.bars
