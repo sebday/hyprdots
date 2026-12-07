@@ -139,24 +139,24 @@ bindd("SUPER + SHIFT + down", "Move Window Down", hl.dsp.window.move({ direction
 bindd(
 	"SUPER + CTRL + right",
 	"Resize window wider",
-	hl.dsp.window.resize({ x = 20, y = 0, relative = true }),
+	hl.dsp.window.resize({ x = 50, y = 0, relative = true }),
 	{ repeating = true }
 )
 bindd(
 	"SUPER + CTRL + left",
 	"Resize window narrower",
-	hl.dsp.window.resize({ x = -20, y = 0, relative = true }),
+	hl.dsp.window.resize({ x = -50, y = 0, relative = true }),
 	{ repeating = true }
 )
 bindd(
 	"SUPER + CTRL + up",
 	"Resize window shorter",
-	hl.dsp.window.resize({ x = 0, y = -20, relative = true }),
+	hl.dsp.window.resize({ x = 0, y = -50, relative = true }),
 	{ repeating = true }
 )
 bindd(
 	"SUPER + CTRL + down",
 	"Resize window taller",
-	hl.dsp.window.resize({ x = 0, y = 20, relative = true }),
+	hl.dsp.window.resize({ x = 0, y = 50, relative = true }),
 	{ repeating = true }
 )
