@@ -35,7 +35,7 @@ Evoshell needs Hyprland, quickshell, jq, and pass. Desktop packages are in [`.in
 In `brave://settings/` search for "fonts" and set the default to *Caskaydia*.
 In `brave://settings/appearance` set the theme to *GTK*.
 
-The [webtheme](evoshell/modules/webtheme/README.md) extension themes websites in Brave.
+The [webtheme](evoshell/modules/webtheme/README.md) extension themes websites in Brave to the system colours.
 
 ## Themes
 
