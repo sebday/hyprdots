@@ -9,7 +9,7 @@ source "${_bin_dir}/evo-paths-lib"
 
 RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 PATH_FILE="${RUNTIME}/evo-screenrecord.path"
-OUT_DIR="${EVO_SCREENRECORD_DIR:-${HOME}/pictures/Screenshots}"
+OUT_DIR="${EVO_SCREENRECORD_DIR:-${HOME}/Pictures/Screenshots}"
 
 usage() {
   cat <<'EOF'
