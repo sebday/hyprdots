@@ -32,6 +32,7 @@ Item {
     property var topDown: []
     property var topUp: []
     property var lastDownloadProcess: null
+    property var lastUploadProcess: null
     property bool processesLoading: false
     readonly property int maxProcessRows: 1
     property var torrents: []
@@ -40,6 +41,7 @@ Item {
     property real lastByteSampleMs: 0
 
     readonly property var topDownloadProcess: root.topDown.length > 0 ? root.topDown[0] : null
+    readonly property var topUploadProcess: root.topUp.length > 0 ? root.topUp[0] : null
 
     implicitHeight: column.implicitHeight
 
@@ -391,6 +393,10 @@ Item {
         else if (lastDownloadProcess)
             topDown = [{ name: lastDownloadProcess.name, rate: 0 }]
         topUp = up.slice(0, maxProcessRows)
+        if (up.length > 0)
+            lastUploadProcess = { name: up[0].name, rate: up[0].rate }
+        else if (lastUploadProcess)
+            topUp = [{ name: lastUploadProcess.name, rate: 0 }]
     }
 
     function refreshProcesses() {
@@ -660,43 +666,74 @@ Item {
                     }
                 }
 
-                Item {
+                ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: root.hintFont + 6
-                    Layout.minimumHeight: root.hintFont + 6
                     visible: root.torrents.length === 0
+                    spacing: Theme.spacing2
 
-                    RowLayout {
-                        anchors.fill: parent
-                        spacing: Theme.spacingM
+                    ProcessLine {
+                        mark: "󰁅"
+                        processName: root.lastDownloadProcess ? root.lastDownloadProcess.name : ""
+                        hasProcess: !!root.lastDownloadProcess
+                        rate: root.topDownloadProcess ? root.topDownloadProcess.rate : 0
+                        rateColor: Theme.ansiFallback("green")
+                    }
 
-                        Text {
-                            Layout.fillWidth: true
-                            text: root.lastDownloadProcess
-                                ? root.lastDownloadProcess.name
-                                : (root.processesLoading ? "…" : "—")
-                            color: Theme.foreground
-                            font.family: Theme.fontFamily
-                            font.pixelSize: root.hintFont
-                            elide: Text.ElideRight
-                            verticalAlignment: Text.AlignVCenter
-                            opacity: root.lastDownloadProcess ? 0.85 : 0.45
-                        }
-
-                        Text {
-                            text: root.topDownloadProcess
-                                ? root.formatRate(root.topDownloadProcess.rate)
-                                : (root.processesLoading ? "…" : "—")
-                            color: Theme.accent
-                            font.family: Theme.fontFamily
-                            font.pixelSize: root.hintFont
-                            font.bold: Theme.fontBold
-                            verticalAlignment: Text.AlignVCenter
-                            opacity: root.topDownloadProcess && root.topDownloadProcess.rate > 0 ? 1 : 0.45
-                        }
+                    ProcessLine {
+                        mark: "󰁝"
+                        processName: root.lastUploadProcess ? root.lastUploadProcess.name : ""
+                        hasProcess: !!root.lastUploadProcess
+                        rate: root.topUploadProcess ? root.topUploadProcess.rate : 0
+                        rateColor: Theme.urgent
                     }
                 }
             }
+        }
+    }
+
+    component ProcessLine: RowLayout {
+        property string mark: ""
+        property string processName: ""
+        property bool hasProcess: false
+        property real rate: 0
+        property color rateColor: Theme.accent
+
+        Layout.fillWidth: true
+        Layout.preferredHeight: root.hintFont + 6
+        spacing: Theme.spacingM
+
+        Text {
+            text: mark
+            color: rateColor
+            font.family: Theme.fontFamily
+            font.pixelSize: root.hintFont
+            verticalAlignment: Text.AlignVCenter
+            opacity: 0.9
+        }
+
+        Text {
+            Layout.fillWidth: true
+            text: hasProcess
+                ? processName
+                : (root.processesLoading ? "…" : "—")
+            color: Theme.foreground
+            font.family: Theme.fontFamily
+            font.pixelSize: root.hintFont
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+            opacity: hasProcess ? 0.85 : 0.45
+        }
+
+        Text {
+            text: hasProcess
+                ? root.formatRate(rate)
+                : (root.processesLoading ? "…" : "—")
+            color: rateColor
+            font.family: Theme.fontFamily
+            font.pixelSize: root.hintFont
+            font.bold: Theme.fontBold
+            verticalAlignment: Text.AlignVCenter
+            opacity: hasProcess && rate > 0 ? 1 : 0.45
         }
     }
 
