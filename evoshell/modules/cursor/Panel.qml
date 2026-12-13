@@ -135,6 +135,11 @@ Panel {
     root.close()
   }
 
+  function openBilling() {
+    Quickshell.execDetached(["xdg-open", "https://cursor.com/v2/billing"])
+    root.close()
+  }
+
   function open() {
     openedFromHotkey = false
     setCenterHoverRevealSuppressed(false)
@@ -251,9 +256,20 @@ Panel {
             iconOpacity: root.loading ? 0.7 : (root.iconError ? 1 : (root.iconActive ? 1 : 0.7))
 
             iconComponent: Component {
-              CursorIcon {
-                iconSize: Theme.font.display
-                color: root.foreground
+              Item {
+                width: Theme.font.display
+                height: Theme.font.display
+
+                CursorIcon {
+                  anchors.fill: parent
+                  color: root.foreground
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.openBilling()
+                }
               }
             }
           }
