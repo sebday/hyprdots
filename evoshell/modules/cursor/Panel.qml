@@ -136,7 +136,7 @@ Panel {
   }
 
   function openBilling() {
-    Quickshell.execDetached(["xdg-open", "https://cursor.com/v2/billing"])
+    Quickshell.execDetached(["brave", "--new-window", "https://cursor.com/v2/billing"])
     root.close()
   }
 
@@ -247,28 +247,26 @@ Panel {
           width: panelFlick.width
           spacing: Theme.space(12)
 
-          PanelHero {
+          MouseArea {
             width: parent.width
-            title: "Cursor"
-            meta: root.heroMeta
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            iconOpacity: root.loading ? 0.7 : (root.iconError ? 1 : (root.iconActive ? 1 : 0.7))
+            implicitHeight: hero.implicitHeight
+            height: hero.implicitHeight
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.openBilling()
 
-            iconComponent: Component {
-              Item {
-                width: Theme.font.display
-                height: Theme.font.display
+            PanelHero {
+              id: hero
+              width: parent.width
+              title: "Cursor"
+              meta: root.heroMeta
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              iconOpacity: root.loading ? 0.7 : (root.iconError ? 1 : (root.iconActive ? 1 : 0.7))
 
+              iconComponent: Component {
                 CursorIcon {
-                  anchors.fill: parent
+                  iconSize: Theme.font.display
                   color: root.foreground
-                }
-
-                MouseArea {
-                  anchors.fill: parent
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: root.openBilling()
                 }
               }
             }
