@@ -14,8 +14,8 @@ function plain(value, maxLen) { return TextUtil.plain(value, maxLen) }
 //   type view  everything of one kind, ordered by significance
 //   search     one flat list across every kind, reachable from anywhere
 //
-// The overview never lists individual resources except the ones that are
-// failing or that just deployed. Everything else is a count you drill into.
+// The overview lists failing resources, usage, one count per other resource
+// type, and every zone ordered by its latest day of traffic.
 
 // ---------------------------------------------------------------- formatting
 
@@ -419,6 +419,8 @@ function resourcesOf(kind, state, analytics) {
         kind: "zone", name: String(z.name || ""), id: zid,
         liveHost: String(z.name || ""), raw: z,
         weight: zstats ? zstats.requests : -1,
+        lastActiveMs: zstats ? parseTime(zstats.lastActive) : 0,
+        recentRequests: zstats ? (Number(zstats.recentRequests) || 0) : 0,
         detail: zstats
           ? formatCount(zstats.requests) + " req/7d  ·  " + formatBytes(zstats.bytes)
           : String(z.status || ""),
@@ -445,11 +447,22 @@ function bySignificance(a, b) {
   return String(a.name).localeCompare(String(b.name))
 }
 
+// Latest day with traffic first, then that day's requests, then the 7-day total.
+function byRecentActivity(a, b) {
+  var aMs = Number(a.lastActiveMs) || 0
+  var bMs = Number(b.lastActiveMs) || 0
+  if (bMs !== aMs) return bMs - aMs
+  var aRecent = Number(a.recentRequests) || 0
+  var bRecent = Number(b.recentRequests) || 0
+  if (bRecent !== aRecent) return bRecent - aRecent
+  return bySignificance(a, b)
+}
+
 // ---------------------------------------------------------------- detail pane
 
 function typeRows(kind, state, analytics) {
   var rows = resourcesOf(kind, state, analytics)
-  rows.sort(bySignificance)
+  rows.sort(kind === "zone" ? byRecentActivity : bySignificance)
   return rows
 }
 
@@ -877,7 +890,7 @@ function buildTypeView(kind, state, analytics, options) {
     return flatten([{ title: "CREATE A TOKEN", rows: options.tokenRows.slice() }])
 
   var rows = resourcesOf(kind, state, analytics)
-  rows.sort(bySignificance)
+  rows.sort(kind === "zone" ? byRecentActivity : bySignificance)
   return flatten([{ title: typeLabel(kind).toUpperCase(), rows: rows }])
 }
 

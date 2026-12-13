@@ -95,13 +95,12 @@ Panel {
   readonly property int upperStatCount: usageStatCount + (workersGroup ? 1 : 0)
   readonly property var resourcesSection: sectionByTitle("RESOURCES")
   readonly property var attentionSection: sectionByTitle("NEEDS ATTENTION")
-  readonly property var recentGroupedSection: sectionByTitle("RECENT ACTIVITY")
 
   readonly property bool hasDisplaySections:
     root.usageSection.rows.length > 0
     || root.resourcesSection.rows.length > 0
     || root.attentionSection.rows.length > 0
-    || root.recentGroupedSection.rows.length > 0
+    || root.zoneRows.length > 0
 
   readonly property bool iconActive: cf && cf.loggedIn && !cf.warning
   readonly property string barTooltip: {
@@ -158,19 +157,20 @@ Panel {
     })
   }
 
-  // What the detail pane to the right of the card shows: every resource of
-  // `kind` when `name` is empty, otherwise that one resource. `from` is the
-  // list an item was opened from, so Esc can step back to it.
+  // Replaces the overview when set. Every resource of `kind` when `name` is
+  // empty, otherwise that one resource. `from` is the list an item was opened
+  // from, so Esc can step back to it.
   property var detail: null
-  // Last non-null detail, kept so the pane keeps its content while it collapses.
+  // Last non-null detail, kept so the view keeps its content while it closes.
   property var shownDetail: ({ kind: "", name: "", from: "" })
   readonly property bool detailOpen: detail !== null
-  onDetailChanged: if (detail) shownDetail = detail
+  onDetailChanged: {
+    if (detail) shownDetail = detail
+    else Qt.callLater(root.ensureZoneListData)
+  }
 
   readonly property int mainWidth: panel.fittedContentWidth(Theme.space(380))
-  readonly property int detailGap: Theme.space(16)
-  readonly property int expandedWidth: panel.fittedContentWidth(mainWidth + detailGap + Theme.space(380))
-  readonly property int detailInnerWidth: Math.max(0, expandedWidth - mainWidth - detailGap)
+  readonly property int detailInnerWidth: keyCatcher.width > 0 ? keyCatcher.width : root.mainWidth
 
   readonly property var detailListRows: {
     void root.rows
@@ -200,6 +200,24 @@ Panel {
     return out
   }
   readonly property var listColumnWidths: columnWidths(root.detailListPills)
+
+  readonly property var zoneRows: {
+    if (!cf) return []
+    void cf.analytics
+    void cf.zones.length
+    void cf.lastRefreshMs
+    return Model.typeRows("zone", cf.resourceState(), cf.analytics)
+  }
+  readonly property var zonePills: {
+    if (!cf) return []
+    void root.nowMs
+    var rows = root.zoneRows
+    var out = []
+    for (var i = 0; i < rows.length; i++)
+      out.push(Model.listPills(rows[i], cf.analytics, cf.health, root.nowMs))
+    return out
+  }
+  readonly property var zoneColumnWidths: columnWidths(root.zonePills)
 
   readonly property var zoneInfoEntry: {
     if (!cf || !root.detailItem || root.detailItem.kind !== "zone") return null
@@ -283,6 +301,7 @@ Panel {
   onDetailListRowsChanged: Qt.callLater(root.ensureDetailData)
   onDetailItemChanged: Qt.callLater(root.ensureDetailData)
   onDetailHostsChanged: Qt.callLater(root.ensureDetailData)
+  onZoneRowsChanged: Qt.callLater(root.ensureZoneListData)
 
   // Probes and zone lookups only run for what the pane is showing. DNS-only
   // hosts are often mail or verification records, so they wait for a click.
@@ -301,6 +320,17 @@ Panel {
     if (item.kind === "zone") cf.loadZoneInfo(item.id, false)
     for (i = 0; i < root.detailHosts.length; i++)
       if (root.detailHosts[i].proxied) hosts.push(root.detailHosts[i].host)
+    cf.checkHosts(hosts, false)
+  }
+
+  // The overview lists every zone, so the status pills need the same probes
+  // the old side list ran when that pane was open.
+  function ensureZoneListData() {
+    if (!cf || !root.opened || root.detail) return
+    var hosts = []
+    var rows = root.zoneRows
+    for (var i = 0; i < rows.length; i++)
+      if (rows[i].liveHost) hosts.push(rows[i].liveHost)
     cf.checkHosts(hosts, false)
   }
 
@@ -424,18 +454,13 @@ Panel {
 
   Component.onCompleted: refresh()
 
-  // Off while the panel opens, so the default pane appears at full width
-  // instead of sliding open behind the open animation.
-  property bool animatePane: false
-
   onOpenedChanged: {
     if (opened) {
-      animatePane = false
-      detail = { kind: "zone", name: "", from: "" }
-      Qt.callLater(function() { root.animatePane = true })
+      detail = null
       nowMs = Date.now()
       refresh()
       tickTimer.start()
+      Qt.callLater(root.ensureZoneListData)
       Qt.callLater(function() { keyCatcher.forceActiveFocus() })
     } else {
       tickTimer.stop()
@@ -458,15 +483,10 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: root.detailOpen ? root.expandedWidth : root.mainWidth
+    contentWidth: root.mainWidth
     contentHeight: panel.fittedContentHeight(
-      Math.max(column.implicitHeight, root.detailOpen ? detailPane.contentImplicitHeight : 0),
-      Theme.space(root.detailOpen ? 820 : 520))
-
-    Behavior on contentWidth {
-      enabled: root.animatePane
-      NumberAnimation { duration: Theme.duration(160); easing.type: Easing.OutCubic }
-    }
+      root.detailOpen ? detailPane.contentImplicitHeight : column.implicitHeight,
+      Theme.space(820))
 
     PanelKeyCatcher {
       id: keyCatcher
@@ -482,10 +502,8 @@ Panel {
 
       Flickable {
         id: panelFlick
-        anchors.left: parent.left
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        width: Math.max(0, root.mainWidth - (panel.contentWidth - keyCatcher.width))
+        anchors.fill: parent
+        visible: !root.detailOpen
         contentWidth: width
         contentHeight: column.implicitHeight
         clip: true
@@ -523,7 +541,7 @@ Panel {
                 implicitWidth: zoneCount.implicitWidth + Theme.spacing.lg * 2
                 implicitHeight: zoneCount.implicitHeight + Theme.spacing.sm * 2
                 radius: implicitHeight / 2
-                color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, root.kindSelected("zone") ? 0.28 : 0.14)
+                color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14)
 
                 Text {
                   id: zoneCount
@@ -534,12 +552,6 @@ Panel {
                   font.family: root.fontFamily
                   font.pixelSize: Theme.font.displayLarge
                   font.bold: true
-                }
-
-                MouseArea {
-                  anchors.fill: parent
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: root.showKind("zone")
                 }
               }
             }
@@ -649,72 +661,83 @@ Panel {
             }
           }
 
-          Item {
-            id: recentBox
-            visible: root.recentGroupedSection.rows.length > 0
+          Column {
+            id: zonesBlock
+            visible: root.zoneRows.length > 0
             width: parent.width
-            implicitHeight: recentFrame.height + (recentLegend.visible ? recentLegend.height / 2 : 0)
+            spacing: Theme.space(8)
 
-            Rectangle {
-              id: recentFrame
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.top: parent.top
-              anchors.topMargin: recentLegend.visible ? recentLegend.height / 2 : 0
-              height: recentColumn.implicitHeight + Theme.space(12)
-              color: "transparent"
-              radius: Theme.space(8)
-              border.width: 1
-              border.color: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
-              antialiasing: true
-            }
+            RowLayout {
+              width: parent.width
+              spacing: Theme.spacing.md
 
-            Item {
-              id: recentLegend
-              x: Theme.space(14)
-              y: 0
-              width: recentLegendText.implicitWidth + Theme.space(8)
-              height: Math.max(1, recentLegendText.implicitHeight)
-              visible: recentBox.visible
+              Item {
+                Layout.preferredWidth: 34
+                Layout.preferredHeight: 34
 
-              Rectangle {
-                anchors.fill: parent
-                color: Theme.popups.background
+                Rectangle {
+                  anchors.fill: parent
+                  radius: Theme.cornerRadius
+                  color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14)
+                }
+
+                Text {
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: Model.glyphFor("zone")
+                  color: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Theme.font.title
+                  font.bold: true
+                }
               }
 
-              Text {
-                id: recentLegendText
-                x: Theme.space(4)
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: "recent"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Theme.font.caption
-                font.bold: true
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 0
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: "Zones"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Theme.font.title
+                  font.bold: true
+                  elide: Text.ElideRight
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: root.zoneRows.length + " total"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Theme.font.caption
+                  font.bold: true
+                  elide: Text.ElideRight
+                }
               }
             }
 
             Column {
-              id: recentColumn
-              anchors.left: recentFrame.left
-              anchors.right: recentFrame.right
-              anchors.top: recentFrame.top
-              anchors.topMargin: Theme.space(8)
-              anchors.leftMargin: Theme.space(8)
-              anchors.rightMargin: Theme.space(8)
+              id: zonesColumn
+              width: parent.width
               spacing: 0
 
               Repeater {
-                model: root.recentGroupedSection.rows
+                model: root.zoneRows
 
-                ActivityEntry {
+                ResourceEntry {
                   required property var modelData
                   required property int index
-                  width: recentColumn.width
+                  width: zonesColumn.width
+                  panelRoot: root
                   row: modelData
-                  host: root
-                  showDivider: index < root.recentGroupedSection.rows.length - 1
+                  pills: root.zonePills[index] ? root.zonePills[index] : []
+                  pillWidths: root.zoneColumnWidths
+                  openedFrom: ""
+                  showDivider: index < root.zoneRows.length - 1
                 }
               }
             }
@@ -745,22 +768,11 @@ Panel {
         }
       }
 
-      Rectangle {
-        x: panelFlick.width + root.detailGap / 2
-        width: 1
-        height: parent.height
-        visible: detailPane.width > 0
-        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
-      }
-
       DetailPane {
         id: detailPane
         panelRoot: root
-        anchors.left: panelFlick.right
-        anchors.leftMargin: root.detailGap
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        width: Math.max(0, keyCatcher.width - panelFlick.width - root.detailGap)
+        anchors.fill: parent
+        visible: root.detailOpen
       }
     }
   }

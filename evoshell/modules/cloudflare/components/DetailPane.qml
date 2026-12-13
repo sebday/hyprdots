@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import qs.commons
 import qs.ui
+import "."
 import "../Model.js" as Model
 
 Item {
@@ -20,13 +21,11 @@ Item {
       ? panelRoot.urgent : panelRoot.statTone({ target: kind })
   }
 
-  visible: width > 0
   clip: true
 
   Flickable {
     id: detailFlick
-    width: panelRoot ? panelRoot.detailInnerWidth : parent.width
-    height: parent.height
+    anchors.fill: parent
     contentWidth: width
     contentHeight: detailColumn.implicitHeight
     clip: true
@@ -93,7 +92,8 @@ Item {
             textFormat: Text.PlainText
             text: detailPane.itemMode
               ? Model.typeName(detailPane.kind)
-              : (panelRoot ? panelRoot.detailListRows.length : 0) + " total, busiest first"
+              : (panelRoot ? panelRoot.detailListRows.length : 0)
+                + (detailPane.kind === "zone" ? " total" : " total, busiest first")
             color: panelRoot ? panelRoot.dim : Theme.foreground
             font.family: panelRoot ? panelRoot.fontFamily : Theme.font.family
             font.pixelSize: Theme.font.caption
@@ -120,6 +120,7 @@ Item {
             required property var modelData
             required property int index
             width: detailColumn.width
+            panelRoot: detailPane.panelRoot
             row: modelData
             pills: panelRoot && panelRoot.detailListPills[index] ? panelRoot.detailListPills[index] : []
             showDivider: panelRoot ? index < panelRoot.detailListRows.length - 1 : false
@@ -215,6 +216,7 @@ Item {
               }
 
               PillRow {
+                panelRoot: detailPane.panelRoot
                 pills: [modelData.pill]
                 widths: [panelRoot ? panelRoot.securityPillWidth : 0]
               }
@@ -306,41 +308,6 @@ Item {
     }
   }
 
-  component PillRow: Row {
-    id: pillRow
-    property var pills: []
-    property var widths: []
-    spacing: Theme.space(4)
-
-    Repeater {
-      model: pillRow.pills
-
-      Rectangle {
-        id: pillBox
-        required property var modelData
-        required property int index
-        readonly property color tone: panelRoot ? panelRoot.toneColor(modelData.tone) : Theme.foreground
-        width: pillRow.widths[index] || 0
-        height: pillLabel.implicitHeight + Theme.space(4)
-        visible: width > 0
-        radius: Theme.cornerRadius
-        color: modelData.text === ""
-          ? "transparent"
-          : Qt.rgba(tone.r, tone.g, tone.b, modelData.tone ? 0.16 : 0.08)
-
-        Text {
-          id: pillLabel
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: pillBox.modelData.text
-          color: pillBox.tone
-          opacity: pillBox.modelData.tone ? 1 : 0.75
-          font: panelRoot.pillMetrics.font
-        }
-      }
-    }
-  }
-
   component HostEntry: Item {
     id: hostEntry
     property string host: ""
@@ -378,6 +345,7 @@ Item {
       }
 
       PillRow {
+        panelRoot: detailPane.panelRoot
         pills: hostEntry.pills
         widths: panelRoot ? panelRoot.hostColumnWidths : []
       }
@@ -389,118 +357,6 @@ Item {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onClicked: if (detailPane.cf) detailPane.cf.checkHosts([hostEntry.host], true)
-    }
-  }
-
-  component ResourceEntry: Item {
-    id: entry
-    property var row: null
-    property var pills: []
-    property bool showDivider: true
-    readonly property color tone: {
-      if (!panelRoot) return Theme.accent
-      return row && row.alarming ? panelRoot.urgent : panelRoot.statTone({ target: row ? row.kind : "" })
-    }
-    readonly property string subtitle: row && row.liveHost && row.liveHost !== row.name ? String(row.liveHost) : ""
-
-    implicitHeight: entryLayout.implicitHeight + Theme.spacing.lg + (showDivider ? 1 : 0)
-
-    Rectangle {
-      anchors.fill: parent
-      anchors.bottomMargin: entry.showDivider ? 1 : 0
-      radius: Theme.cornerRadius
-      visible: entryMouse.containsMouse
-      color: {
-        var fg = panelRoot ? panelRoot.foreground : Theme.foreground
-        return Qt.rgba(fg.r, fg.g, fg.b, 0.05)
-      }
-    }
-
-    RowLayout {
-      id: entryLayout
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.top: parent.top
-      anchors.topMargin: Theme.spacing.sm
-      spacing: Theme.spacing.md
-
-      Item {
-        Layout.preferredWidth: 28
-        Layout.preferredHeight: 28
-        Layout.alignment: Qt.AlignVCenter
-
-        Rectangle {
-          anchors.fill: parent
-          radius: Theme.cornerRadius
-          color: Qt.rgba(entry.tone.r, entry.tone.g, entry.tone.b, 0.14)
-        }
-
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: Model.glyphFor(entry.row ? entry.row.kind : "")
-          color: entry.tone
-          font.family: panelRoot ? panelRoot.fontFamily : Theme.font.family
-          font.pixelSize: Theme.font.body
-          font.bold: true
-        }
-      }
-
-      ColumnLayout {
-        Layout.fillWidth: true
-        Layout.alignment: Qt.AlignVCenter
-        spacing: 0
-
-        Text {
-          Layout.fillWidth: true
-          textFormat: Text.PlainText
-          text: entry.row ? String(entry.row.name || "") : ""
-          color: entry.row && entry.row.alarming
-            ? (panelRoot ? panelRoot.urgent : Theme.urgent)
-            : (panelRoot ? panelRoot.foreground : Theme.foreground)
-          font.family: panelRoot ? panelRoot.fontFamily : Theme.font.family
-          font.pixelSize: Theme.font.body
-          font.bold: true
-          elide: Text.ElideRight
-        }
-
-        Text {
-          Layout.fillWidth: true
-          visible: entry.subtitle !== ""
-          textFormat: Text.PlainText
-          text: entry.subtitle
-          color: panelRoot ? panelRoot.dim : Theme.foreground
-          font.family: panelRoot ? panelRoot.fontFamily : Theme.font.family
-          font.pixelSize: Theme.font.caption
-          elide: Text.ElideRight
-        }
-      }
-
-      PillRow {
-        Layout.alignment: Qt.AlignVCenter
-        pills: entry.pills
-        widths: panelRoot ? panelRoot.listColumnWidths : []
-      }
-    }
-
-    Rectangle {
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.bottom: parent.bottom
-      visible: entry.showDivider
-      height: 1
-      color: {
-        var fg = panelRoot ? panelRoot.foreground : Theme.foreground
-        return Qt.rgba(fg.r, fg.g, fg.b, 0.12)
-      }
-    }
-
-    MouseArea {
-      id: entryMouse
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: if (panelRoot) panelRoot.showItem(entry.row, panelRoot.shownDetail.kind)
     }
   }
 }

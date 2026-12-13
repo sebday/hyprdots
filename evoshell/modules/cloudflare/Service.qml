@@ -486,12 +486,18 @@ Item {
       var z = zoneList[i]
       var tag = String(z.zoneTag || "")
       var groups = Array.isArray(z.httpRequests1dGroups) ? z.httpRequests1dGroups : []
-      var agg = { requests: 0, bytes: 0, threats: 0 }
+      var agg = { requests: 0, bytes: 0, threats: 0, lastActive: "", recentRequests: 0 }
       for (var g = 0; g < groups.length; g++) {
         var sum = groups[g].sum || {}
-        agg.requests += Number(sum.requests) || 0
+        var dayRequests = Number(sum.requests) || 0
+        agg.requests += dayRequests
         agg.bytes += Number(sum.bytes) || 0
         agg.threats += Number(sum.threats) || 0
+        var date = String(groups[g].dimensions && groups[g].dimensions.date ? groups[g].dimensions.date : "")
+        if (dayRequests > 0 && date !== "" && (agg.lastActive === "" || date >= agg.lastActive)) {
+          agg.recentRequests = date === agg.lastActive ? agg.recentRequests + dayRequests : dayRequests
+          agg.lastActive = date
+        }
       }
       next.perZone[tag] = agg
       next.zoneRequests += agg.requests
