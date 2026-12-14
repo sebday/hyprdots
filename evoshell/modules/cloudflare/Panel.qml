@@ -100,7 +100,6 @@ Panel {
     root.usageSection.rows.length > 0
     || root.resourcesSection.rows.length > 0
     || root.attentionSection.rows.length > 0
-    || root.zoneRows.length > 0
 
   readonly property bool iconActive: cf && cf.loggedIn && !cf.warning
   readonly property string barTooltip: {
@@ -164,11 +163,7 @@ Panel {
   // Last non-null detail, kept so the view keeps its content while it closes.
   property var shownDetail: ({ kind: "", name: "", from: "" })
   readonly property bool detailOpen: detail !== null
-  property bool zonesExpanded: false
-  onDetailChanged: {
-    if (detail) shownDetail = detail
-    else if (zonesExpanded) Qt.callLater(root.ensureZoneListData)
-  }
+  onDetailChanged: if (detail) shownDetail = detail
 
   readonly property int mainWidth: panel.fittedContentWidth(Theme.space(380))
   readonly property int detailInnerWidth: keyCatcher.width > 0 ? keyCatcher.width : root.mainWidth
@@ -201,24 +196,6 @@ Panel {
     return out
   }
   readonly property var listColumnWidths: columnWidths(root.detailListPills)
-
-  readonly property var zoneRows: {
-    if (!cf) return []
-    void cf.analytics
-    void cf.zones.length
-    void cf.lastRefreshMs
-    return Model.typeRows("zone", cf.resourceState(), cf.analytics)
-  }
-  readonly property var zonePills: {
-    if (!cf) return []
-    void root.nowMs
-    var rows = root.zoneRows
-    var out = []
-    for (var i = 0; i < rows.length; i++)
-      out.push(Model.listPills(rows[i], cf.analytics, cf.health, root.nowMs))
-    return out
-  }
-  readonly property var zoneColumnWidths: columnWidths(root.zonePills)
 
   readonly property var zoneInfoEntry: {
     if (!cf || !root.detailItem || root.detailItem.kind !== "zone") return null
@@ -302,7 +279,6 @@ Panel {
   onDetailListRowsChanged: Qt.callLater(root.ensureDetailData)
   onDetailItemChanged: Qt.callLater(root.ensureDetailData)
   onDetailHostsChanged: Qt.callLater(root.ensureDetailData)
-  onZoneRowsChanged: Qt.callLater(root.ensureZoneListData)
 
   // Probes and zone lookups only run for what the pane is showing. DNS-only
   // hosts are often mail or verification records, so they wait for a click.
@@ -322,21 +298,6 @@ Panel {
     for (i = 0; i < root.detailHosts.length; i++)
       if (root.detailHosts[i].proxied) hosts.push(root.detailHosts[i].host)
     cf.checkHosts(hosts, false)
-  }
-
-  // Status pills are only needed while the zones table is open.
-  function ensureZoneListData() {
-    if (!cf || !root.opened || root.detail || !root.zonesExpanded) return
-    var hosts = []
-    var rows = root.zoneRows
-    for (var i = 0; i < rows.length; i++)
-      if (rows[i].liveHost) hosts.push(rows[i].liveHost)
-    cf.checkHosts(hosts, false)
-  }
-
-  function toggleZones() {
-    zonesExpanded = !zonesExpanded
-    if (zonesExpanded) ensureZoneListData()
   }
 
   function rowKind(row) {
@@ -454,7 +415,6 @@ Panel {
   onOpenedChanged: {
     if (opened) {
       detail = null
-      zonesExpanded = false
       nowMs = Date.now()
       refresh()
       tickTimer.start()
@@ -523,31 +483,50 @@ Panel {
             iconOpacity: root.iconActive ? 1 : 0.7
 
             iconComponent: Component {
-              Text {
-                textFormat: Text.PlainText
-                text: "󰊠"
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Theme.font.display
-                opacity: 0.92
+              MouseArea {
+                implicitWidth: logo.implicitWidth
+                implicitHeight: logo.implicitHeight
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Quickshell.execDetached(["xdg-open", "https://monitor.day.technology/"])
+
+                Text {
+                  id: logo
+                  textFormat: Text.PlainText
+                  text: "󰊠"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Theme.font.display
+                  opacity: 0.92
+                }
               }
             }
 
             trailingControl: Component {
-              Rectangle {
-                implicitWidth: zoneCount.implicitWidth + Theme.spacing.lg * 2
-                implicitHeight: zoneCount.implicitHeight + Theme.spacing.sm * 2
-                radius: implicitHeight / 2
-                color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14)
+              MouseArea {
+                implicitWidth: 34
+                implicitHeight: 34
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.showKind("zone")
+
+                ToolTip.visible: containsMouse
+                ToolTip.text: "Zones"
+                ToolTip.delay: 400
+
+                Rectangle {
+                  anchors.fill: parent
+                  radius: Theme.cornerRadius
+                  color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, root.kindSelected("zone") ? 0.28 : 0.14)
+                }
 
                 Text {
-                  id: zoneCount
                   anchors.centerIn: parent
                   textFormat: Text.PlainText
-                  text: cf ? String(cf.zones.length) : "0"
+                  text: Model.glyphFor("zone")
                   color: root.accent
                   font.family: root.fontFamily
-                  font.pixelSize: Theme.font.displayLarge
+                  font.pixelSize: Theme.font.title
                   font.bold: true
                 }
               }
@@ -657,116 +636,6 @@ Panel {
                 row: modelData
                 host: root
                 showDivider: index < root.attentionSection.rows.length - 1
-              }
-            }
-          }
-
-          Column {
-            id: zonesBlock
-            visible: root.zoneRows.length > 0
-            width: parent.width
-            spacing: Theme.space(8)
-
-            MouseArea {
-              id: zonesToggle
-              width: parent.width
-              implicitHeight: zonesHeader.implicitHeight
-              height: zonesHeader.implicitHeight
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.toggleZones()
-
-              Rectangle {
-                anchors.fill: parent
-                radius: Theme.cornerRadius
-                visible: zonesToggle.containsMouse
-                color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
-              }
-
-              RowLayout {
-                id: zonesHeader
-                width: parent.width
-                spacing: Theme.spacing.md
-
-                Item {
-                  Layout.preferredWidth: 34
-                  Layout.preferredHeight: 34
-
-                  Rectangle {
-                    anchors.fill: parent
-                    radius: Theme.cornerRadius
-                    color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14)
-                  }
-
-                  Text {
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: Model.glyphFor("zone")
-                    color: root.accent
-                    font.family: root.fontFamily
-                    font.pixelSize: Theme.font.title
-                    font.bold: true
-                  }
-                }
-
-                ColumnLayout {
-                  Layout.fillWidth: true
-                  spacing: 0
-
-                  Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: "Zones"
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Theme.font.title
-                    font.bold: true
-                    elide: Text.ElideRight
-                  }
-
-                  Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: root.zoneRows.length + " total"
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Theme.font.caption
-                    font.bold: true
-                    elide: Text.ElideRight
-                  }
-                }
-
-                Text {
-                  Layout.alignment: Qt.AlignVCenter
-                  textFormat: Text.PlainText
-                  text: root.zonesExpanded ? "\uf078" : "\uf054"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Theme.font.caption
-                }
-              }
-            }
-
-            Column {
-              id: zonesColumn
-              visible: root.zonesExpanded
-              width: parent.width
-              spacing: 0
-
-              Repeater {
-                model: root.zoneRows
-
-                ResourceEntry {
-                  required property var modelData
-                  required property int index
-                  width: zonesColumn.width
-                  panelRoot: root
-                  row: modelData
-                  pills: root.zonePills[index] ? root.zonePills[index] : []
-                  pillWidths: root.zoneColumnWidths
-                  openedFrom: ""
-                  showDivider: index < root.zoneRows.length - 1
-                }
               }
             }
           }
