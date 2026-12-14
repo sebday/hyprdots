@@ -12,7 +12,9 @@ alias lg='lazygit'
 alias tc='transmission-cli'
 
 # Projects
+# pub publishes the TGS notes site. mon deploys Cloudflare, apps, security, and scraping.
 alias pub='(cd /home/seb/Work/daytechnology-monitor && npm run publish)'
+alias mon='(cd /home/seb/Work/daytechnology-monitor && npm run deploy)'
 
 # Git
 alias gcm='git commit -m'
