@@ -34,11 +34,11 @@
           "id": "evo.steam"
         },
         {
-          "id": "evo.cloudflare",
-          "analyticsIntervalSec": 900
+          "id": "evo.cursor"
         },
         {
-          "id": "evo.cursor"
+          "id": "evo.cloudflare",
+          "analyticsIntervalSec": 900
         },
         {
           "id": "evo.github",

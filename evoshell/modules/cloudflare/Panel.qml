@@ -164,9 +164,10 @@ Panel {
   // Last non-null detail, kept so the view keeps its content while it closes.
   property var shownDetail: ({ kind: "", name: "", from: "" })
   readonly property bool detailOpen: detail !== null
+  property bool zonesExpanded: false
   onDetailChanged: {
     if (detail) shownDetail = detail
-    else Qt.callLater(root.ensureZoneListData)
+    else if (zonesExpanded) Qt.callLater(root.ensureZoneListData)
   }
 
   readonly property int mainWidth: panel.fittedContentWidth(Theme.space(380))
@@ -323,15 +324,19 @@ Panel {
     cf.checkHosts(hosts, false)
   }
 
-  // The overview lists every zone, so the status pills need the same probes
-  // the old side list ran when that pane was open.
+  // Status pills are only needed while the zones table is open.
   function ensureZoneListData() {
-    if (!cf || !root.opened || root.detail) return
+    if (!cf || !root.opened || root.detail || !root.zonesExpanded) return
     var hosts = []
     var rows = root.zoneRows
     for (var i = 0; i < rows.length; i++)
       if (rows[i].liveHost) hosts.push(rows[i].liveHost)
     cf.checkHosts(hosts, false)
+  }
+
+  function toggleZones() {
+    zonesExpanded = !zonesExpanded
+    if (zonesExpanded) ensureZoneListData()
   }
 
   function rowKind(row) {
@@ -449,10 +454,10 @@ Panel {
   onOpenedChanged: {
     if (opened) {
       detail = null
+      zonesExpanded = false
       nowMs = Date.now()
       refresh()
       tickTimer.start()
-      Qt.callLater(root.ensureZoneListData)
       Qt.callLater(function() { keyCatcher.forceActiveFocus() })
     } else {
       tickTimer.stop()
@@ -662,61 +667,89 @@ Panel {
             width: parent.width
             spacing: Theme.space(8)
 
-            RowLayout {
+            MouseArea {
+              id: zonesToggle
               width: parent.width
-              spacing: Theme.spacing.md
+              implicitHeight: zonesHeader.implicitHeight
+              height: zonesHeader.implicitHeight
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.toggleZones()
 
-              Item {
-                Layout.preferredWidth: 34
-                Layout.preferredHeight: 34
-
-                Rectangle {
-                  anchors.fill: parent
-                  radius: Theme.cornerRadius
-                  color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14)
-                }
-
-                Text {
-                  anchors.centerIn: parent
-                  textFormat: Text.PlainText
-                  text: Model.glyphFor("zone")
-                  color: root.accent
-                  font.family: root.fontFamily
-                  font.pixelSize: Theme.font.title
-                  font.bold: true
-                }
+              Rectangle {
+                anchors.fill: parent
+                radius: Theme.cornerRadius
+                visible: zonesToggle.containsMouse
+                color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
               }
 
-              ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 0
+              RowLayout {
+                id: zonesHeader
+                width: parent.width
+                spacing: Theme.spacing.md
 
-                Text {
+                Item {
+                  Layout.preferredWidth: 34
+                  Layout.preferredHeight: 34
+
+                  Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.cornerRadius
+                    color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14)
+                  }
+
+                  Text {
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: Model.glyphFor("zone")
+                    color: root.accent
+                    font.family: root.fontFamily
+                    font.pixelSize: Theme.font.title
+                    font.bold: true
+                  }
+                }
+
+                ColumnLayout {
                   Layout.fillWidth: true
-                  textFormat: Text.PlainText
-                  text: "Zones"
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Theme.font.title
-                  font.bold: true
-                  elide: Text.ElideRight
+                  spacing: 0
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: "Zones"
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Theme.font.title
+                    font.bold: true
+                    elide: Text.ElideRight
+                  }
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root.zoneRows.length + " total"
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Theme.font.caption
+                    font.bold: true
+                    elide: Text.ElideRight
+                  }
                 }
 
                 Text {
-                  Layout.fillWidth: true
+                  Layout.alignment: Qt.AlignVCenter
                   textFormat: Text.PlainText
-                  text: root.zoneRows.length + " total"
+                  text: root.zonesExpanded ? "\uf078" : "\uf054"
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Theme.font.caption
-                  font.bold: true
-                  elide: Text.ElideRight
                 }
               }
             }
 
             Column {
               id: zonesColumn
+              visible: root.zonesExpanded
               width: parent.width
               spacing: 0
 
