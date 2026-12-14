@@ -43,12 +43,6 @@ Item {
         width: parent.width
         spacing: Theme.spacing.md
 
-        PaneButton {
-          visible: detailPane.itemMode && panelRoot && panelRoot.shownDetail.from !== ""
-          glyph: "\uf053"
-          onClicked: if (panelRoot) panelRoot.stepBack()
-        }
-
         Item {
           Layout.preferredWidth: 34
           Layout.preferredHeight: 34
@@ -103,8 +97,8 @@ Item {
         }
 
         PaneButton {
-          glyph: "\uf00d"
-          onClicked: if (panelRoot) panelRoot.detail = null
+          glyph: "\uf053"
+          onClicked: if (panelRoot) panelRoot.stepBack()
         }
       }
 
@@ -243,21 +237,11 @@ Item {
         spacing: 0
         visible: detailPane.itemMode && panelRoot && panelRoot.detailHosts.length > 0
 
-        RowLayout {
+        PanelSectionHeader {
           width: parent.width
-          spacing: Theme.spacing.md
-
-          PanelSectionHeader {
-            Layout.fillWidth: true
-            text: "UPTIME"
-            foreground: panelRoot ? panelRoot.foreground : Theme.foreground
-            fontFamily: panelRoot ? panelRoot.fontFamily : Theme.font.family
-          }
-
-          PaneButton {
-            glyph: "\uf021"
-            onClicked: if (panelRoot) panelRoot.recheckAll()
-          }
+          text: "UPTIME"
+          foreground: panelRoot ? panelRoot.foreground : Theme.foreground
+          fontFamily: panelRoot ? panelRoot.fontFamily : Theme.font.family
         }
 
         Repeater {

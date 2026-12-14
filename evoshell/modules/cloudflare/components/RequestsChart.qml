@@ -13,6 +13,10 @@ Item {
   property color urgent: Theme.urgent
   property color dim: Qt.darker(Theme.foreground, 1.4)
   property string fontFamily: Theme.font.family
+  property bool clickable: false
+  property bool selected: false
+
+  signal clicked()
 
   implicitHeight: box.implicitHeight
 
@@ -22,6 +26,8 @@ Item {
     anchors.right: parent.right
     legend: "24h requests"
     legendColor: root.dim
+    borderColor: root.selected ? root.accent : Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
+    borderWidth: root.selected ? 2 : 1
     fontFamily: root.fontFamily
     paddingX: Theme.space(14)
     paddingTop: Theme.space(10)
@@ -98,5 +104,13 @@ Item {
         }
       }
     }
+  }
+
+  MouseArea {
+    anchors.fill: parent
+    enabled: root.clickable
+    hoverEnabled: enabled
+    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+    onClicked: root.clicked()
   }
 }

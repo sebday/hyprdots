@@ -334,14 +334,6 @@ Panel {
     cf.checkHosts(hosts, false)
   }
 
-  function recheckAll() {
-    if (!cf) return
-    var hosts = []
-    for (var i = 0; i < root.detailHosts.length; i++) hosts.push(root.detailHosts[i].host)
-    cf.checkHosts(hosts, true)
-    if (root.detailItem && root.detailItem.kind === "zone") cf.loadZoneInfo(root.detailItem.id, true)
-  }
-
   function rowKind(row) {
     if (!row) return ""
     if (row.kind === "usage") {
@@ -569,6 +561,9 @@ Panel {
             urgent: root.urgent
             dim: root.dim
             fontFamily: root.fontFamily
+            clickable: true
+            selected: root.kindSelected("worker")
+            onClicked: root.showKind("worker")
           }
 
           Flow {
