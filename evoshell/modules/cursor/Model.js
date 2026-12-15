@@ -220,7 +220,13 @@ function barsFor(detail, todayColor, dayColor, valueOf) {
 }
 
 function dailyBars(detail, todayColor, dayColor) {
-  return barsFor(detail, todayColor, dayColor, function(day) { return barValueOf(day, "tokens") })
+  var bars = barsFor(detail, todayColor, dayColor, function(day) { return barValueOf(day, "tokens") })
+  var total = 0
+  var i
+  for (i = 0; i < bars.length; i++) total += Number(bars[i].value) || 0
+  for (i = 0; i < bars.length; i++)
+    bars[i].percent = total > 0 ? (Number(bars[i].value) || 0) / total * 100 : 0
+  return bars
 }
 
 function requestBars(detail, todayColor, dayColor) {
@@ -237,15 +243,17 @@ function dayLabel(date) {
   return day + " " + month
 }
 
+function formatDayPercent(n) {
+  var v = Number(n) || 0
+  if (v >= 10) return String(Math.round(v))
+  return String(Math.round(v * 10) / 10)
+}
+
 function chartDayTip(bar) {
   if (!bar) return ""
-  var label = bar.today ? "Today" : dayLabel(bar.date)
+  var label = dayLabel(bar.date)
   if (!label) label = "Day"
-  var total = formatTokens(bar.value)
-  var requests = Number(bar.requests) || 0
-  if (requests > 0)
-    return label + " · " + total + " · " + formatTokens(bar.value / requests) + "/request"
-  return label + " · " + total
+  return label + " · " + formatDayPercent(bar.percent) + "%"
 }
 
 function barTooltip(data, loading) {
