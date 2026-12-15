@@ -2,5 +2,8 @@
 brave-bin
 omasnap-bin
 
+# Media #####################
+photocraft-bin
+
 # File Management ###########
 insync
