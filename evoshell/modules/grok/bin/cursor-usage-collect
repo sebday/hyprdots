@@ -456,7 +456,18 @@ JQ_BILLING='
       };
 '
 
-# autoPercentUsed / apiPercentUsed are 0–100. The record stores 0–1.
+# usage-summary autoPercentUsed stays 0 on The X Subscription. The weekly
+# included percent is planUsage.totalPercentUsed on get-current-period-usage,
+# already 0–100. The record stores 0–1.
+JQ_INCLUDED='
+    def included_percent($summary; $period):
+      ($summary.individualUsage.plan // {}) as $plan
+      | (($summary.membershipType // "") | tostring | ascii_downcase) as $tier
+      | ($period.planUsage.totalPercentUsed // null) as $weekly
+      | if ($tier | startswith("unified")) and ($weekly | type) == "number" then $weekly
+        else ($plan.autoPercentUsed // 0)
+        end;
+'
 build_record() {
   local summary="$1" cycle="${2:-}" today="${3:-}" daily="${4:-[]}"
   /usr/bin/jq -nc \
@@ -464,12 +475,14 @@ build_record() {
     --argjson cycle "${cycle:-null}" \
     --argjson today "${today:-null}" \
     --argjson daily "${daily:-[]}" \
+    --argjson period "${period:-null}" \
     --arg updatedAt "$(now_iso)" \
     --argjson fetchedAt "$(now_ms)" \
     '
     def iso($s):
       if ($s | type) == "string" and ($s | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}")) then $s else "" end;
     '"$JQ_BILLING"'
+    '"$JQ_INCLUDED"'
     def pct($n):
       (if ($n | type) == "number" then $n else ($n | tonumber? // 0) end) as $v
       | (if $v < 0 then 0 elif $v > 100 then 100 else $v end) / 100;
@@ -512,7 +525,7 @@ build_record() {
         authHelpText: "",
         retryAdvised: false,
         limits: [
-          {label: "Included", title: "Included", percent: pct($plan.autoPercentUsed // 0), resetsAt: $resets},
+          {label: "Included", title: "Included", percent: pct(included_percent($summary; $period)), resetsAt: $resets},
           {label: "API", title: "API", percent: pct($plan.apiPercentUsed // 0), resetsAt: $resets}
         ],
         limitsStale: false,
@@ -564,6 +577,19 @@ if ! /usr/bin/jq -e '.individualUsage.plan | type == "object"' >/dev/null 2>&1 <
   exit 0
 fi
 
+fetch_period_usage() {
+  local cookie="$1" raw
+  raw=$(curl_cookie "https://cursor.com/api/dashboard/get-current-period-usage" "$cookie" \
+    -H "Content-Type: application/json" \
+    -H "Origin: https://cursor.com" \
+    -d '{}') || return 1
+  /usr/bin/jq -e 'type == "object" and (.planUsage | type) == "object"' >/dev/null 2>&1 <<<"$raw" || return 1
+  printf '%s' "$raw"
+}
+
+period=$(fetch_period_usage "$cookie" || true)
+[[ -n $period ]] || period="null"
+
 cycle_json="null"
 today_json="null"
 if ((limits_only == 1)); then
@@ -571,6 +597,7 @@ if ((limits_only == 1)); then
     record=$(/usr/bin/jq -nc \
       --argjson summary "$summary" \
       --argjson cached "$cached" \
+      --argjson period "${period:-null}" \
       --arg updatedAt "$(now_iso)" \
       --argjson fetchedAt "$(now_ms)" \
       '
@@ -580,6 +607,7 @@ if ((limits_only == 1)); then
       def iso($s):
         if ($s | type) == "string" and ($s | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}")) then $s else "" end;
       '"$JQ_BILLING"'
+      '"$JQ_INCLUDED"'
       ($summary.individualUsage.plan // {}) as $plan
       | iso($summary.billingCycleEnd // "") as $resets
       | (($summary.membershipType // "") | tostring | gsub("[^A-Za-z0-9 _+-]"; "") | .[0:40]) as $tier
@@ -595,7 +623,7 @@ if ((limits_only == 1)); then
       | .hasPromptStats = false
       | .scope = "account"
       | .limits = [
-          {label: "Included", title: "Included", percent: pct($plan.autoPercentUsed // 0), resetsAt: $resets},
+          {label: "Included", title: "Included", percent: pct(included_percent($summary; $period)), resetsAt: $resets},
           {label: "API", title: "API", percent: pct($plan.apiPercentUsed // 0), resetsAt: $resets}
         ]
       | . + billing($summary)

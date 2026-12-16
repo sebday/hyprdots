@@ -52,4 +52,4 @@ evo ipc evo.grok refresh
 - `$EVOSHELL_CACHE/cursor/record.json`
 - `$EVOSHELL_STATE/cursor/usage.json`
 
-Network: https://cursor.com/api/usage-summary and https://cursor.com/api/dashboard/get-aggregated-usage-events.
+Network: https://cursor.com/api/usage-summary, https://cursor.com/api/dashboard/get-current-period-usage for the weekly included percent, and https://cursor.com/api/dashboard/get-aggregated-usage-events.

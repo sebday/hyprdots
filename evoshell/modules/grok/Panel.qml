@@ -26,24 +26,19 @@ Panel {
 
   readonly property string statusScript: Util.localPath(Qt.resolvedUrl("bin/cursor-usage"))
   readonly property int refreshIntervalSec: Math.max(30, parseInt(setting("refreshIntervalSec", 300), 10) || 300)
-  readonly property int usageContentWidth: Math.max(Theme.space(340), panel.contentWidth - Theme.space(24))
-  readonly property int gaugeSize: Math.max(Theme.space(96), Math.floor((usageContentWidth - Theme.space(12)) / 2))
-  readonly property int usageBlockWidth: gaugeSize
-  readonly property int gaugeLabelFont: Math.max(Theme.font.body, Math.round(gaugeSize * 0.22))
-  readonly property int usageStatTileCount: (showTokens ? 2 : 0) + (cycleDaysTotal > 0 ? 1 : 0)
+  readonly property int statTileHeight: Theme.font.heading + Theme.space(56)
+  readonly property int usageStatTileCount: (showTokens ? 1 : 0) + (cycleDaysTotal > 0 ? 1 : 0) + 1
 
   property bool loading: true
   property var data: Model.parsePayload("")
 
   property real shownCursorPercent: 0
-  property int usageCelebrateToken: 0
 
   NumberAnimation {
     id: cursorPercentAnim
     target: root
     property: "shownCursorPercent"
     easing.type: Easing.OutCubic
-    onFinished: root.usageCelebrateToken++
   }
 
   readonly property var detail: data.detail || Model.emptyDetail()
@@ -51,7 +46,6 @@ Panel {
   readonly property bool isError: !loading && !hasData && data.error !== ""
   readonly property bool showTokens: hasData && Model.showTokens(detail)
   readonly property bool hasModelDetails: hasData && Model.hasModelDetails(detail)
-  property bool breakdownOpen: false
   readonly property var modelSplit: Model.includedSplit(detail)
   readonly property var dailyBars: Model.dailyBars(detail, themeOrange, cursorColor)
   readonly property var requestBars: Model.requestBars(detail, themeOrange, cursorColor)
@@ -169,7 +163,6 @@ Panel {
   Component.onCompleted: refresh()
 
   onOpenedChanged: if (opened) {
-    breakdownOpen = false
     shownCursorPercent = 0
     if (hasData) syncAnimatedStats(true)
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
@@ -224,7 +217,7 @@ Panel {
         flickableDirection: Flickable.VerticalFlick
         interactive: contentHeight > height
         // AsNeeded stays hit-testable on the right edge even when the groove
-        // is hidden, which swallows clicks on the breakdown row.
+        // is hidden.
         ScrollBar.vertical: ScrollBar {
           id: panelScroll
           policy: panelFlick.contentHeight > panelFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
@@ -292,7 +285,7 @@ Panel {
           }
 
           Row {
-            visible: !root.isError && (root.showTokens || root.cycleDaysTotal > 0)
+            visible: !root.isError
             width: parent.width
             spacing: Theme.space(16)
 
@@ -328,46 +321,22 @@ Panel {
             }
 
             PanelStatTile {
-              visible: root.showTokens
               width: root.usageStatTileCount > 0
                 ? (parent.width - parent.spacing * (root.usageStatTileCount - 1)) / root.usageStatTileCount
                 : parent.width
               loading: root.loading
-              value: Model.formatTokensNearestM(root.detail.tokensToday || 0)
-              label: "today"
+              value: Math.round(root.shownCursorPercent) + "%"
+              label: "Included"
+              valueColor: root.foreground
+              progressColor: root.cursorGaugeColor
               foreground: root.foreground
               dim: root.dim
               fontFamily: root.fontFamily
+              showCycleChart: true
+              cycleDaysTotal: 100
+              cycleDaysUsed: root.shownCursorPercent
             }
 
-          }
-
-          Item {
-            width: parent.width
-            visible: !root.isError
-            implicitHeight: usageBlock.implicitHeight
-
-            Column {
-              id: usageBlock
-              anchors.horizontalCenter: parent.horizontalCenter
-              width: root.usageBlockWidth
-              spacing: Theme.space(12)
-
-              UsageGauge {
-                width: root.gaugeSize
-                percent: root.shownCursorPercent
-                gaugeColor: root.cursorGaugeColor
-                title: "Included"
-                titleColor: root.cursorGaugeColor
-                loading: root.loading
-                gaugeSize: root.gaugeSize
-                labelFontSize: root.gaugeLabelFont
-                foreground: root.foreground
-                trackColor: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.18)
-                fontFamily: root.fontFamily
-                celebrateToken: root.usageCelebrateToken
-              }
-            }
           }
 
           Item {
@@ -456,7 +425,6 @@ Panel {
                   required property int index
                   width: breakdownColumn.width
                   spacing: Theme.spacing.xs
-                  visible: root.breakdownOpen || index === 0
 
                   readonly property color barColor: Model.breakdownBarColor(root.palette, index)
 
@@ -512,7 +480,7 @@ Panel {
 
               Row {
                 width: parent.width
-                visible: root.breakdownOpen && root.detail.onDemand === true
+                visible: root.detail.onDemand === true
                 spacing: Theme.spacing.sm
 
                 Text {
@@ -532,128 +500,8 @@ Panel {
                 }
               }
             }
-
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.breakdownOpen = !root.breakdownOpen
-            }
           }
         }
-      }
-    }
-  }
-
-  component UsageGauge: Item {
-    id: gaugeRoot
-
-    property real percent: 0
-    property color gaugeColor: Theme.accent
-    property bool loading: false
-    property int gaugeSize: 130
-    property int labelFontSize: Theme.font.body
-    property color foreground: Theme.foreground
-    property color trackColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.18)
-    property string fontFamily: Theme.font.family
-    property int celebrateToken: 0
-    property string title: ""
-    property color titleColor: gaugeColor
-
-    property real popScale: 1
-
-    onCelebrateTokenChanged: if (celebrateToken > 0) popAnim.restart()
-
-    implicitWidth: gaugeRoot.gaugeSize
-    implicitHeight: ring.height
-    scale: popScale
-    transformOrigin: Item.Center
-
-    SequentialAnimation {
-      id: popAnim
-      NumberAnimation {
-        target: gaugeRoot
-        property: "popScale"
-        to: 1.06
-        duration: 140
-        easing.type: Easing.OutCubic
-      }
-      NumberAnimation {
-        target: gaugeRoot
-        property: "popScale"
-        to: 1
-        duration: 220
-        easing.type: Easing.OutBack
-      }
-    }
-
-    readonly property int ringSize: Math.round(gaugeRoot.gaugeSize * 0.91)
-    readonly property real ringRadius: gaugeRoot.gaugeSize * 0.34
-    readonly property real ringLineWidth: Math.max(10, gaugeRoot.gaugeSize * 0.077)
-    readonly property real sweep: Math.max(0, Math.min(100, percent)) / 100
-
-    Canvas {
-      id: ring
-      anchors.horizontalCenter: parent.horizontalCenter
-      width: gaugeRoot.ringSize
-      height: gaugeRoot.ringSize
-      onPaint: {
-        var ctx = getContext("2d")
-        ctx.reset()
-        var cx = width / 2
-        var cy = height / 2
-        var r = gaugeRoot.ringRadius
-        var lw = gaugeRoot.ringLineWidth
-
-        ctx.beginPath()
-        ctx.arc(cx, cy, r, 0, Math.PI * 2)
-        ctx.strokeStyle = gaugeRoot.trackColor
-        ctx.lineWidth = lw
-        ctx.lineCap = "round"
-        ctx.stroke()
-
-        if (gaugeRoot.sweep > 0) {
-          ctx.beginPath()
-          ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + gaugeRoot.sweep * Math.PI * 2)
-          ctx.strokeStyle = gaugeRoot.gaugeColor
-          ctx.lineWidth = lw
-          ctx.lineCap = "round"
-          ctx.stroke()
-        }
-      }
-      onWidthChanged: requestPaint()
-      onHeightChanged: requestPaint()
-      Connections {
-        target: gaugeRoot
-        function onPercentChanged() { ring.requestPaint() }
-        function onGaugeColorChanged() { ring.requestPaint() }
-        function onTrackColorChanged() { ring.requestPaint() }
-      }
-      Component.onCompleted: requestPaint()
-    }
-
-    Column {
-      anchors.centerIn: ring
-      spacing: Theme.spacing.xs
-
-      Text {
-        textFormat: Text.PlainText
-        anchors.horizontalCenter: parent.horizontalCenter
-        text: gaugeRoot.loading ? "…" : (Math.round(gaugeRoot.percent) + "%")
-        color: gaugeRoot.foreground
-        font.family: gaugeRoot.fontFamily
-        font.pixelSize: gaugeRoot.labelFontSize
-        font.bold: true
-      }
-
-      Text {
-        textFormat: Text.PlainText
-        visible: gaugeRoot.title !== "" && !gaugeRoot.loading
-        anchors.horizontalCenter: parent.horizontalCenter
-        text: gaugeRoot.title
-        color: gaugeRoot.titleColor
-        font.family: gaugeRoot.fontFamily
-        font.pixelSize: Theme.font.caption
-        font.bold: true
       }
     }
   }
@@ -671,7 +519,8 @@ Panel {
     property bool showCycleChart: false
     property string cycleSuffix: ""
     property int cycleDaysTotal: 0
-    property int cycleDaysUsed: 0
+    property real cycleDaysUsed: 0
+    property color progressColor: valueColor
 
     readonly property string displayValue: loading ? "…" : value
     readonly property string legendText: label !== "" ? label : cycleSuffix
@@ -681,7 +530,7 @@ Panel {
       : 0
 
     implicitWidth: Theme.space(108)
-    implicitHeight: Theme.font.heading + Theme.space(56)
+    implicitHeight: root.statTileHeight
 
     Rectangle {
       id: frame
@@ -741,7 +590,7 @@ Panel {
         if (fill <= 0) return
 
         var remain = (topHalf * 2 + side * 2 + across + sweep * radius * 4) * fill
-        ctx.strokeStyle = tileRoot.valueColor
+        ctx.strokeStyle = tileRoot.progressColor
         ctx.lineCap = "round"
 
         function paintLine(x1, y1, x2, y2, len) {
@@ -782,6 +631,7 @@ Panel {
         target: tileRoot
         function onCycleFillChanged() { progressBorder.requestPaint() }
         function onValueColorChanged() { progressBorder.requestPaint() }
+        function onProgressColorChanged() { progressBorder.requestPaint() }
         function onFrameColorChanged() { progressBorder.requestPaint() }
       }
       Component.onCompleted: requestPaint()
