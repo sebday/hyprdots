@@ -118,11 +118,10 @@ cmd_status() {
             else -1 end) as $poolDaysLeft
         | ([$todayModels[] | select(.model | test("fast"; "i"))] | map(.tokens) | add // 0) as $fastTokens
         | {
-            text: "\($cursor)% / \($other)%",
+            text: "\($cursor)%",
             class: "cursor-usage",
             chips: [
-              {label: "Grok", percent: $cursor, color: $cursorColor, group: "cursor"},
-              {label: "Other", percent: $other, color: $otherColor, group: "other"}
+              {label: "Included", percent: $cursor, color: $cursorColor, group: "cursor"}
             ],
             cursorPercent: $cursor,
             otherPercent: $other,

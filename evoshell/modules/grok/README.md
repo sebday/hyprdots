@@ -1,6 +1,6 @@
 # Grok
 
-EvoShell bar widget for Grok usage and the billing cycle: included usage, other API models, tokens by model, and the days left in the cycle. Under the gauges, one chart shows each day of the cycle. The bars are that day's total tokens and the line is tokens per request. Today is the orange bar. Completed days are cached, and today is measured again on refresh. The bar tooltip says when today is heavy, Fast is on, or the pool runs out before the cycle. The header and middle-click open https://grok.com/dashboard/billing in a new Brave window. Usage still comes from the Cursor session on this machine.
+EvoShell bar widget for included Grok usage and the billing cycle: the weekly included pool, Grok and Composer tokens, and the days left in the billing cycle. Under the gauge, one chart shows each day of the cycle. The bars are that day's total tokens and the line is tokens per request. Today is the orange bar. Completed days are cached, and today is measured again on refresh. The bar tooltip says when today is heavy or Fast is on. The header and middle-click open https://grok.com/dashboard/billing in a new Brave window. Usage still comes from the Cursor session on this machine.
 
 ## Install
 

@@ -13,7 +13,7 @@
   },
   "barWidget": {
     "displayName": "Grok",
-    "description": "Grok and API model usage",
+    "description": "Included Grok usage",
     "category": "Info",
     "allowMultiple": false,
     "defaultSection": "right",

@@ -120,6 +120,33 @@ function modelLabel(name) {
     .replace(/-/g, " ")
 }
 
+function includedModel(name) {
+  var key = String(name || "").toLowerCase()
+  return key.indexOf("grok") === 0 || key.indexOf("composer") === 0
+}
+
+function includedSplit(detail) {
+  var rows = detail && Array.isArray(detail.modelSplit) ? detail.modelSplit : []
+  var kept = []
+  var total = 0
+  var i
+  for (i = 0; i < rows.length; i++) {
+    var row = rows[i]
+    if (!row || !includedModel(row.model)) continue
+    var tokens = Number(row.tokens) || 0
+    kept.push({
+      model: row.model,
+      tokens: tokens,
+      percent: 0,
+      color: row.color
+    })
+    total += tokens
+  }
+  for (i = 0; i < kept.length; i++)
+    kept[i].percent = total > 0 ? kept[i].tokens / total * 100 : 0
+  return kept
+}
+
 function heatmapColors(accent) {
   var accentColor = String(accent || DEFAULT_HEATMAP_COLORS[1])
   return [
@@ -158,7 +185,7 @@ function cycleColor(detail, palette) {
 
 function iconActive(data) {
   if (!data || !data.ok) return false
-  return (data.cursorPercent || 0) > 0 || (data.otherPercent || 0) > 0
+  return (data.cursorPercent || 0) > 0
 }
 
 function formatMultiple(n) {
@@ -174,8 +201,12 @@ function todayHot(detail) {
   return (Number(detail.todayMultiple) || 0) >= 1.5
 }
 
+function weeklyPlan(detail) {
+  return String(detail && detail.membership || "").toLowerCase().indexOf("unified_") === 0
+}
+
 function poolHot(detail) {
-  if (!detail) return false
+  if (!detail || weeklyPlan(detail)) return false
   var pool = Number(detail.poolDaysLeft)
   var left = cycleDaysLeft({
     cycleDaysTotal: detail.cycleDaysTotal,
@@ -289,10 +320,8 @@ function barTooltip(data, loading) {
 function barValue(data) {
   if (!data || !data.ok) return ""
   var cursor = parseInt(data.cursorPercent, 10)
-  var other = parseInt(data.otherPercent, 10)
   if (isNaN(cursor)) cursor = 0
-  if (isNaN(other)) other = 0
-  return plain(cursor + "% / " + other + "%", 16)
+  return plain(cursor + "%", 8)
 }
 
 function showTokens(detail) {

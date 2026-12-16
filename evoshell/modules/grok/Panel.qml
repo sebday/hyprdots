@@ -26,10 +26,9 @@ Panel {
 
   readonly property string statusScript: Util.localPath(Qt.resolvedUrl("bin/cursor-usage"))
   readonly property int refreshIntervalSec: Math.max(30, parseInt(setting("refreshIntervalSec", 300), 10) || 300)
-  readonly property int gaugeSpacing: Theme.space(12)
   readonly property int usageContentWidth: Math.max(Theme.space(340), panel.contentWidth - Theme.space(24))
-  readonly property int gaugeSize: Math.max(Theme.space(96), Math.floor((usageContentWidth - gaugeSpacing) / 2))
-  readonly property int usageBlockWidth: gaugeSize * 2 + gaugeSpacing
+  readonly property int gaugeSize: Math.max(Theme.space(96), Math.floor((usageContentWidth - Theme.space(12)) / 2))
+  readonly property int usageBlockWidth: gaugeSize
   readonly property int gaugeLabelFont: Math.max(Theme.font.body, Math.round(gaugeSize * 0.22))
   readonly property int usageStatTileCount: (showTokens ? 2 : 0) + (cycleDaysTotal > 0 ? 1 : 0)
 
@@ -37,7 +36,6 @@ Panel {
   property var data: Model.parsePayload("")
 
   property real shownCursorPercent: 0
-  property real shownOtherPercent: 0
   property int usageCelebrateToken: 0
 
   NumberAnimation {
@@ -48,31 +46,22 @@ Panel {
     onFinished: root.usageCelebrateToken++
   }
 
-  NumberAnimation {
-    id: otherPercentAnim
-    target: root
-    property: "shownOtherPercent"
-    easing.type: Easing.OutCubic
-  }
-
   readonly property var detail: data.detail || Model.emptyDetail()
   readonly property bool hasData: data.ok === true
   readonly property bool isError: !loading && !hasData && data.error !== ""
   readonly property bool showTokens: hasData && Model.showTokens(detail)
   readonly property bool hasModelDetails: hasData && Model.hasModelDetails(detail)
   property bool breakdownOpen: false
-  readonly property var modelSplit: Array.isArray(detail.modelSplit) ? detail.modelSplit : []
+  readonly property var modelSplit: Model.includedSplit(detail)
   readonly property var dailyBars: Model.dailyBars(detail, themeOrange, cursorColor)
   readonly property var requestBars: Model.requestBars(detail, themeOrange, cursorColor)
   readonly property color cycleColor: Model.cycleColor(detail, palette)
   readonly property color cursorColor: detail.cursorColor || palette[2]
-  readonly property color otherColor: detail.otherColor || palette[4]
   readonly property color themeGreen: hostWidget ? hostWidget.themeGreen : Theme.ansiFallback("green")
   readonly property color themeBlue: hostWidget ? hostWidget.themeBlue : Theme.ansiFallback("blue")
   readonly property color themeOrange: hostWidget ? hostWidget.themeOrange : Theme.ansiFallback("orange")
   readonly property color themeRed: hostWidget ? hostWidget.themeRed : Theme.ansiFallback("red")
   readonly property color cursorGaugeColor: Model.usageStageColor(shownCursorPercent, themeGreen, themeBlue, themeOrange, themeRed)
-  readonly property color otherGaugeColor: Model.usageStageColor(shownOtherPercent, themeGreen, themeBlue, themeOrange, themeRed)
   readonly property int cycleDaysUsed: parseInt(data.cycleDaysUsed, 10) || 0
   readonly property int cycleDaysTotal: parseInt(data.cycleDaysTotal, 10) || 0
   readonly property bool iconActive: Model.iconActive(data)
@@ -89,7 +78,7 @@ Panel {
       return plan ? plan + " · last saved" : "last saved"
     }
     if (detail.membership) return Model.planLabel(detail.membership)
-    if (hasData) return (data.cursorPercent || 0) + "% grok · " + (data.otherPercent || 0) + "% other"
+    if (hasData) return (data.cursorPercent || 0) + "% included"
     return ""
   }
 
@@ -102,14 +91,11 @@ Panel {
   function syncAnimatedStats(fromZero) {
     if (!hasData) {
       cursorPercentAnim.stop()
-      otherPercentAnim.stop()
       shownCursorPercent = 0
-      shownOtherPercent = 0
       return
     }
 
     animateStat(cursorPercentAnim, "shownCursorPercent", data.cursorPercent || 0, fromZero)
-    animateStat(otherPercentAnim, "shownOtherPercent", data.otherPercent || 0, fromZero)
   }
 
   function animateStat(anim, propertyName, target, fromZero) {
@@ -185,7 +171,6 @@ Panel {
   onOpenedChanged: if (opened) {
     breakdownOpen = false
     shownCursorPercent = 0
-    shownOtherPercent = 0
     if (hasData) syncAnimatedStats(true)
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
@@ -318,8 +303,8 @@ Panel {
                 : parent.width
               loading: root.loading
               value: root.loading ? "…" : String(Model.cycleDaysLeft(root.data))
-              cycleSuffix: root.loading ? "" : (Model.cycleDaysLeft(root.data) === 1 ? "day left" : "days left")
-              label: ""
+              cycleSuffix: ""
+              label: "billing"
               valueColor: root.cycleColor
               foreground: root.foreground
               dim: root.dim
@@ -368,38 +353,19 @@ Panel {
               width: root.usageBlockWidth
               spacing: Theme.space(12)
 
-              Row {
-                width: parent.width
-                spacing: root.gaugeSpacing
-
-                UsageGauge {
-                  width: root.gaugeSize
-                  percent: root.shownCursorPercent
-                  gaugeColor: root.cursorGaugeColor
-                  title: "Grok"
-                  titleColor: root.cursorGaugeColor
-                  loading: root.loading
-                  gaugeSize: root.gaugeSize
-                  labelFontSize: root.gaugeLabelFont
-                  foreground: root.foreground
-                  trackColor: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.18)
-                  fontFamily: root.fontFamily
-                  celebrateToken: root.usageCelebrateToken
-                }
-
-                UsageGauge {
-                  width: root.gaugeSize
-                  percent: root.shownOtherPercent
-                  gaugeColor: root.otherGaugeColor
-                  title: "Other"
-                  titleColor: root.otherGaugeColor
-                  loading: root.loading
-                  gaugeSize: root.gaugeSize
-                  labelFontSize: root.gaugeLabelFont
-                  foreground: root.foreground
-                  trackColor: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.18)
-                  fontFamily: root.fontFamily
-                }
+              UsageGauge {
+                width: root.gaugeSize
+                percent: root.shownCursorPercent
+                gaugeColor: root.cursorGaugeColor
+                title: "Included"
+                titleColor: root.cursorGaugeColor
+                loading: root.loading
+                gaugeSize: root.gaugeSize
+                labelFontSize: root.gaugeLabelFont
+                foreground: root.foreground
+                trackColor: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.18)
+                fontFamily: root.fontFamily
+                celebrateToken: root.usageCelebrateToken
               }
             }
           }
