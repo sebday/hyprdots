@@ -31,7 +31,7 @@ IDE tokens stored as `cursor-safe-storage:v1:` are decrypted with the `applicati
 | Click | Action |
 |---|---|
 | Left | Toggle the panel |
-| Middle | Open the Cursor spending dashboard |
+| Middle | Open the Grok billing dashboard |
 | Right | Refresh now |
 
 ## Settings

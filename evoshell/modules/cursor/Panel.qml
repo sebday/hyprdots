@@ -84,8 +84,8 @@ Panel {
   readonly property string heroMeta: {
     if (loading) return "Refreshing…"
     if (isError) return data.error || "Unavailable"
-    if (detail.stale) return (detail.membership ? String(detail.membership) + " · " : "") + "last saved"
-    if (detail.membership) return String(detail.membership)
+    if (detail.stale) return (Model.planLabel(detail.membership) || "") + (Model.planLabel(detail.membership) ? " · " : "") + "last saved"
+    if (detail.membership) return Model.planLabel(detail.membership)
     if (hasData) return (data.cursorPercent || 0) + "% cursor · " + (data.otherPercent || 0) + "% other"
     return ""
   }
@@ -131,12 +131,12 @@ Panel {
   }
 
   function openDashboard() {
-    Quickshell.execDetached(["xdg-open", "https://cursor.com/dashboard/spending"])
+    Quickshell.execDetached(["brave", "--new-window", "https://grok.com/dashboard/billing"])
     root.close()
   }
 
   function openBilling() {
-    Quickshell.execDetached(["brave", "--new-window", "https://cursor.com/v2/billing"])
+    Quickshell.execDetached(["brave", "--new-window", "https://grok.com/dashboard/billing"])
     root.close()
   }
 
@@ -287,7 +287,7 @@ Panel {
             textFormat: Text.PlainText
             width: parent.width
             visible: root.isError
-            text: "Open Cursor spending →"
+            text: "Open Grok billing →"
             color: root.accent
             font.family: root.fontFamily
             font.pixelSize: Theme.font.bodySmall
@@ -370,7 +370,7 @@ Panel {
                   width: root.gaugeSize
                   percent: root.shownCursorPercent
                   gaugeColor: root.cursorGaugeColor
-                  title: "Cursor"
+                  title: "Grok"
                   titleColor: root.cursorGaugeColor
                   loading: root.loading
                   gaugeSize: root.gaugeSize

@@ -17,13 +17,13 @@ PanelHost {
       panel.openDashboard()
       return
     }
-    Quickshell.execDetached(["xdg-open", "https://cursor.com/dashboard/spending"])
+    Quickshell.execDetached(["brave", "--new-window", "https://grok.com/dashboard/billing"])
   }
 
   readonly property bool iconError: panel ? panel.iconError === true : false
   readonly property bool iconBusy: panel ? panel.iconBusy === true : false
   readonly property bool iconMuted: panel ? panel.iconMuted === true : false
-  readonly property string tooltip: panel ? panel.barTooltip : "Cursor usage"
+  readonly property string tooltip: panel ? panel.barTooltip : "Grok usage"
   readonly property string valueText: panel ? panel.barValue : ""
   readonly property color themeGreen: Theme.green
   readonly property color themeBlue: Theme.blue

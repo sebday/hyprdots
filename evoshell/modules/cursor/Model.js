@@ -256,16 +256,25 @@ function chartDayTip(bar) {
   return label + " · " + formatDayPercent(bar.percent) + "%"
 }
 
+function planLabel(membership) {
+  var key = String(membership || "").trim().toLowerCase().replace(/[\s-]+/g, "_")
+  if (!key) return ""
+  if (key === "unified_ultra" || key === "grok_ultra" || key === "ultra") return "Ultra"
+  if (key === "unified_pro" || key === "pro") return "Pro"
+  if (key === "unified_free" || key === "free" || key === "hobby") return "Free"
+  return String(membership).replace(/_/g, " ")
+}
+
 function barTooltip(data, loading) {
   if (!data || !data.ok) {
-    if (loading) return "Cursor usage"
-    return plain(data && data.error ? data.error : "Cursor usage")
+    if (loading) return "Grok usage"
+    return plain(data && data.error ? data.error : "Grok usage")
   }
   var cursor = parseInt(data.cursorPercent, 10)
   if (isNaN(cursor)) cursor = 0
-  if (data.detail && data.detail.stale) return plain(cursor + "% Cursor, last saved")
+  if (data.detail && data.detail.stale) return plain(cursor + "% Grok, last saved")
   var detail = data.detail
-  if (!detail || (!todayHot(detail) && !poolHot(detail))) return plain(cursor + "% Cursor")
+  if (!detail || (!todayHot(detail) && !poolHot(detail))) return plain(cursor + "% Grok")
   var extra = ""
   var mult = Number(detail.todayMultiple) || 0
   if (mult >= 1.5) extra += " · " + formatMultiple(mult) + "× usual"
@@ -274,7 +283,7 @@ function barTooltip(data, loading) {
     var pool = Number(detail.poolDaysLeft)
     extra += pool < 0.5 ? " · pool under a day" : " · pool " + Math.max(1, Math.round(pool)) + "d"
   }
-  return plain(cursor + "% Cursor" + extra)
+  return plain(cursor + "% Grok" + extra)
 }
 
 function barValue(data) {
