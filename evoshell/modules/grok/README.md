@@ -1,10 +1,10 @@
-# Cursor
+# Grok
 
-EvoShell bar widget for Cursor usage and billing cycle: included Cursor models, other API models, tokens by model, and the days left in the cycle. Under the gauges, one chart shows each day of the cycle. The bars are that day's total tokens and the line is tokens per request. Today is the orange bar. Completed days are cached, and today is measured again on refresh. The bar tooltip says when today is heavy, Fast is on, or the pool runs out before the cycle.
+EvoShell bar widget for Grok usage and the billing cycle: included usage, other API models, tokens by model, and the days left in the cycle. Under the gauges, one chart shows each day of the cycle. The bars are that day's total tokens and the line is tokens per request. Today is the orange bar. Completed days are cached, and today is measured again on refresh. The bar tooltip says when today is heavy, Fast is on, or the pool runs out before the cycle. The header and middle-click open https://grok.com/dashboard/billing in a new Brave window. Usage still comes from the Cursor session on this machine.
 
 ## Install
 
-EvoShell discovers `modules/cursor/manifest.json` at startup. Add `{ "id": "evo.cursor" }` to a bar layout section and run `evo system restart`.
+EvoShell discovers `modules/grok/manifest.json` at startup. Add `{ "id": "evo.grok" }` to a bar layout section and run `evo system restart`.
 
 ## Requirements
 
@@ -43,8 +43,8 @@ IDE tokens stored as `cursor-safe-storage:v1:` are decrypted with the `applicati
 ## IPC
 
 ```bash
-evo ipc evo.cursor toggle
-evo ipc evo.cursor refresh
+evo ipc evo.grok toggle
+evo ipc evo.grok refresh
 ```
 
 ## Data

@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "id": "evo.cursor",
-  "name": "Cursor",
+  "id": "evo.grok",
+  "name": "Grok",
   "version": "1.0.0",
   "author": "seb",
-  "description": "Cursor IDE usage and billing cycle",
+  "description": "Grok usage and billing cycle",
   "kinds": [
     "bar-widget"
   ],
@@ -12,8 +12,8 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "Cursor",
-    "description": "Cursor and API model usage",
+    "displayName": "Grok",
+    "description": "Grok and API model usage",
     "category": "Info",
     "allowMultiple": false,
     "defaultSection": "right",

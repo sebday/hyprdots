@@ -7,7 +7,7 @@ import "Model.js" as Model
 
 PanelHost {
   id: root
-  moduleName: "evo.cursor"
+  moduleName: "evo.grok"
   panelUrl: Qt.resolvedUrl("Panel.qml")
   anchor: button
   forceRefresh: true
@@ -38,7 +38,7 @@ PanelHost {
 
   IpcHandler {
     enabled: root.ownsIpc
-    target: "evo.cursor"
+    target: "evo.grok"
 
     function refresh(): void { root.refresh() }
     function open(): void { root.open() }

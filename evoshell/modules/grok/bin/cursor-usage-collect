@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Print one agent usage record for Cursor (schemaVersion 1, same shape as the
-# Agent usage records, plus billing cycle fields for evo.cursor).
+# Agent usage records, plus billing cycle fields for evo.grok).
 # Auth is the session Cursor already stores on this machine. The CLI token
 # may live in the secret store (auth.json storedIn=os-secret-store). The IDE
 # token in state.vscdb may be Electron safeStorage ciphertext
@@ -283,7 +283,7 @@ unavailable() {
     '{
       schemaVersion: 1,
       id: "cursor",
-      name: "Cursor",
+      name: "Grok",
       updatedAt: $updatedAt,
       ready: false,
       hasLocalStats: false,
@@ -318,7 +318,7 @@ stale_from_cache() {
       | .limitsStale = true
       | .retryAdvised = true
       | .usageStatusText = "Usage unavailable"
-      | .authHelpText = "Could not reach Cursor"' <<<"$cached"
+      | .authHelpText = "Could not reach Grok"' <<<"$cached"
 }
 
 event_count() {
@@ -443,7 +443,7 @@ fetch_aggregated() {
   printf '%s' "$resp"
 }
 
-# Billing cycle and on-demand fields evo.cursor shows; needs iso() defined first.
+# Billing cycle and on-demand fields evo.grok shows; needs iso() defined first.
 JQ_BILLING='
     def billing($s):
       {
@@ -501,7 +501,7 @@ build_record() {
     | {
         schemaVersion: 1,
         id: "cursor",
-        name: "Cursor",
+        name: "Grok",
         updatedAt: $updatedAt,
         ready: true,
         hasLocalStats: true,
@@ -554,13 +554,13 @@ if [[ -z $summary ]] || ! /usr/bin/jq -e 'type == "object" and (.error | not)' >
   elif [[ -n $summary ]] && /usr/bin/jq -e '.error' >/dev/null 2>&1 <<<"$summary"; then
     unavailable "Not signed in" "Sign in to Cursor IDE or the Cursor CLI" false
   else
-    unavailable "Usage unavailable" "Could not reach Cursor" true
+    unavailable "Usage unavailable" "Could not reach Grok" true
   fi
   exit 0
 fi
 
 if ! /usr/bin/jq -e '.individualUsage.plan | type == "object"' >/dev/null 2>&1 <<<"$summary"; then
-  unavailable "No plan usage" "Cursor did not return plan usage" false
+  unavailable "No plan usage" "Grok did not return plan usage" false
   exit 0
 fi
 
@@ -630,7 +630,7 @@ daily_json=$(collect_daily "$cookie" "$cycle_start_raw" "${today_json:-null}" ||
 [[ $daily_json == \[*\] ]] || daily_json='[]'
 record=$(build_record "$summary" "$cycle_json" "$today_json" "$daily_json") || record=""
 if [[ -z $record ]] || ! /usr/bin/jq -e '.id == "cursor"' >/dev/null 2>&1 <<<"$record"; then
-  unavailable "Usage unavailable" "Could not read Cursor usage" true
+  unavailable "Usage unavailable" "Could not read Grok usage" true
   exit 0
 fi
 

@@ -7,8 +7,8 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "evo.cursor"
-  ipcTarget: "evo.cursor"
+  moduleName: "evo.grok"
+  ipcTarget: "evo.grok"
   manageIpc: false
 
   property var anchorItem: null
@@ -84,9 +84,12 @@ Panel {
   readonly property string heroMeta: {
     if (loading) return "Refreshing…"
     if (isError) return data.error || "Unavailable"
-    if (detail.stale) return (Model.planLabel(detail.membership) || "") + (Model.planLabel(detail.membership) ? " · " : "") + "last saved"
+    if (detail.stale) {
+      var plan = Model.planLabel(detail.membership)
+      return plan ? plan + " · last saved" : "last saved"
+    }
     if (detail.membership) return Model.planLabel(detail.membership)
-    if (hasData) return (data.cursorPercent || 0) + "% cursor · " + (data.otherPercent || 0) + "% other"
+    if (hasData) return (data.cursorPercent || 0) + "% grok · " + (data.otherPercent || 0) + "% other"
     return ""
   }
 
@@ -257,16 +260,19 @@ Panel {
             PanelHero {
               id: hero
               width: parent.width
-              title: "Cursor"
+              title: "Grok"
               meta: root.heroMeta
               foreground: root.foreground
               fontFamily: root.fontFamily
               iconOpacity: root.loading ? 0.7 : (root.iconError ? 1 : (root.iconActive ? 1 : 0.7))
 
               iconComponent: Component {
-                CursorIcon {
-                  iconSize: Theme.font.display
+                Text {
+                  textFormat: Text.PlainText
+                  text: "󱚣"
                   color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Theme.font.display
                 }
               }
             }

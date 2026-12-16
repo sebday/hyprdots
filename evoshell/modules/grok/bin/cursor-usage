@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cursor usage for the evo.cursor bar widget. Runs cursor-usage-collect,
+# Usage for the evo.grok bar widget. Runs cursor-usage-collect,
 # publishes its record to $EVOSHELL_STATE/cursor/usage.json, and prints the
 # panel payload derived from it.
 set -euo pipefail
@@ -10,7 +10,7 @@ _paths_lib="${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}/evo-paths-lib"
 [[ -r $_paths_lib ]] && source "$_paths_lib"
 EVOSHELL_STATE="${EVOSHELL_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/evoshell}"
 
-SPENDING_URL="https://cursor.com/dashboard/spending"
+BILLING_URL="https://grok.com/dashboard/billing"
 COLLECTOR="${_bin_dir}/cursor-usage-collect"
 STATE_DIR="${EVOSHELL_STATE}/cursor"
 STATE_PATH="${STATE_DIR}/usage.json"
@@ -25,7 +25,7 @@ EOF
 }
 
 cmd_open() {
-    exec /usr/bin/xdg-open "$SPENDING_URL"
+    exec brave --new-window "$BILLING_URL"
 }
 
 json_error() {
@@ -52,7 +52,7 @@ cmd_status() {
     local record
     record=$("$COLLECTOR" "$@" 2>/dev/null) || record=""
     if [[ -z $record ]] || ! jq -e '.id == "cursor"' >/dev/null 2>&1 <<<"$record"; then
-        json_error "…" "Cursor usage collector failed"
+        json_error "…" "Grok usage collector failed"
         exit 0
     fi
     publish_record "$record" || true
@@ -63,7 +63,7 @@ cmd_status() {
         if jq -e '.usageStatusText == "Not signed in"' >/dev/null 2>&1 <<<"$record"; then
             json_error "auth" "${msg:-Sign in to Cursor IDE or the Cursor CLI}"
         else
-            json_error "…" "${msg:-Cursor usage unavailable}"
+            json_error "…" "${msg:-Grok usage unavailable}"
         fi
         exit 0
     fi
@@ -121,7 +121,7 @@ cmd_status() {
             text: "\($cursor)% / \($other)%",
             class: "cursor-usage",
             chips: [
-              {label: "Cursor", percent: $cursor, color: $cursorColor, group: "cursor"},
+              {label: "Grok", percent: $cursor, color: $cursorColor, group: "cursor"},
               {label: "Other", percent: $other, color: $otherColor, group: "other"}
             ],
             cursorPercent: $cursor,
@@ -163,7 +163,7 @@ cmd_status() {
               stale: (.limitsStale == true)
             }
           }
-        ' <<<"$record" || json_error "…" "Could not parse Cursor usage"
+        ' <<<"$record" || json_error "…" "Could not parse Grok usage"
 }
 
 case "${1:-}" in
