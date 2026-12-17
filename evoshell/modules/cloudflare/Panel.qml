@@ -326,25 +326,39 @@ Panel {
       && root.detail.kind === rowKind(row) && root.detail.name === String(row.name || "")
   }
 
-  function showKind(kind) {
-    if (!kind) return
-    root.detail = kindSelected(kind) ? null : { kind: kind, name: "", from: "" }
+  function monitorSection(kind) {
+    switch (String(kind || "")) {
+    case "worker": return "workers"
+    case "pages": return "pages"
+    case "r2": return "r2"
+    case "d1": return "d1"
+    case "kv": return "kv"
+    case "queue": return "queues"
+    case "zone": return "zones"
+    default: return ""
+    }
   }
 
-  function showItem(row, from) {
-    var kind = rowKind(row)
-    if (!kind) return
-    if (!from && entrySelected(row)) {
-      root.detail = null
-      return
-    }
-    root.detail = { kind: kind, name: String(row.name || ""), from: from || "" }
+  function openMonitor(kind, name) {
+    var section = monitorSection(kind)
+    if (!section) return
+    var item = String(name || "")
+    var url = item !== ""
+      ? "https://monitor.day.technology/" + section + "/" + encodeURIComponent(item)
+      : "https://monitor.day.technology/cloudflare#" + section
+    Quickshell.execDetached(["xdg-open", url])
+  }
+
+  function showKind(kind) {
+    openMonitor(kind, "")
   }
 
   function selectRow(row) {
-    if (!row || !cf) return
-    if (row.kind === "usage" || row.kind === "group") showKind(rowKind(row))
-    else showItem(row, "")
+    if (!row) return
+    var kind = rowKind(row)
+    if (!kind) return
+    if (row.kind === "usage" || row.kind === "group") openMonitor(kind, "")
+    else openMonitor(kind, String(row.name || ""))
   }
 
   function stepBack() {
@@ -488,7 +502,7 @@ Panel {
                 implicitHeight: logo.implicitHeight
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: Quickshell.execDetached(["xdg-open", "https://monitor.day.technology/"])
+                onClicked: Quickshell.execDetached(["xdg-open", "https://monitor.day.technology/cloudflare"])
 
                 Text {
                   id: logo
