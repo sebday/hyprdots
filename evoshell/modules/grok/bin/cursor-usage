@@ -71,6 +71,55 @@ gemini_quotas() {
     ' <<<"$raw" 2>/dev/null || printf '[]'
 }
 
+# Cursor's event log has been empty since the weekly reset, while local Grok
+# sessions still record each turn. Use those turns for today when the log is empty.
+grok_local_today() {
+    /usr/bin/python3 - <<'PY' 2>/dev/null || printf '{"tokens":0,"requests":0}'
+import json, os, glob
+from datetime import datetime
+
+now = datetime.now().astimezone()
+today = now.date()
+midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+tokens = 0
+calls = 0
+root = os.path.expanduser("~/.grok/agent-host/sessions")
+
+def num(obj, key):
+    try:
+        return int(obj.get(key) or 0)
+    except Exception:
+        return 0
+
+for path in glob.glob(root + "/*/usage.json"):
+    if os.path.islink(path):
+        continue
+    try:
+        if os.path.getmtime(path) < midnight:
+            continue
+        with open(path) as handle:
+            doc = json.load(handle)
+    except Exception:
+        continue
+    for turn in doc.get("turns") or []:
+        ended = str(turn.get("endedAt") or "")
+        try:
+            dt = datetime.fromisoformat(ended)
+        except Exception:
+            continue
+        if dt.astimezone().date() != today:
+            continue
+        tokens += (
+            num(turn, "inputTokens")
+            + num(turn, "outputTokens")
+            + num(turn, "cachedReadTokens")
+            + num(turn, "cacheCreationTokens")
+        )
+        calls += num(turn, "modelCalls")
+print(json.dumps({"tokens": tokens, "requests": calls}))
+PY
+}
+
 # Daily Gemini tokens from local Antigravity transcripts.
 # Always the last 30 local days so the chart bar width stays put.
 # Bars are total tokens.
@@ -195,8 +244,14 @@ cmd_status() {
     [[ $gemini == \[*\] ]] || gemini='[]'
     gemini_daily=$(gemini_days)
     [[ $gemini_daily == \[*\] ]] || gemini_daily='[]'
+    local local_today='{"tokens":0,"requests":0}' today_date
+    local_today=$(grok_local_today)
+    [[ $local_today == \{*\} ]] || local_today='{"tokens":0,"requests":0}'
+    today_date=$(date +%F)
 
     jq -c \
+        --arg todayDate "$today_date" \
+        --argjson localToday "$local_today" \
         --argjson colors "$HEATMAP_JSON" \
         --argjson cycleDaysUsed "$cycle_days_used" \
         --argjson cycleDaysTotal "$cycle_days_total" \
@@ -264,7 +319,10 @@ cmd_status() {
               fastToday: ($fastTokens > 0),
               daily: ((.recentDays // []) | if type == "array" then .[:40] else [] end
                 | map(select((.date | type) == "string" and (.tokens | type) == "number"))
-                | map({date: .date, tokens: .tokens, requests: (.requests // 0), today: (.today == true)})),
+                | map({date: .date, tokens: .tokens, requests: (.requests // 0), today: (.today == true)})
+                | map(if .date == $todayDate and .tokens == 0 and ($localToday.tokens > 0)
+                    then .tokens = $localToday.tokens | .requests = ($localToday.requests // 0)
+                    else . end)),
               modelSplit: ($top | to_entries | map({
                 model: .value.model,
                 tokens: .value.tokens,
