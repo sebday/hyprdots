@@ -217,11 +217,11 @@ print(json.dumps({"grok": grok, "gemini": gemini, "claude": claude}))
 PY
 }
 
-# Daily Gemini tokens from local Antigravity transcripts.
+# Daily Gemini and Claude tokens from local Antigravity transcripts.
 # Always the last 30 local days so the chart bar width stays put.
-# Bars are total tokens.
+# Bars are total tokens. Gemini stays its own series for the Grok panel.
 gemini_days() {
-    /usr/bin/python3 - <<'PY' 2>/dev/null || printf '[]'
+    /usr/bin/python3 - <<'PY' 2>/dev/null || printf '{"gemini":[],"claude":[]}'
 import json, os, glob
 from datetime import datetime, timedelta
 from collections import defaultdict
@@ -233,8 +233,9 @@ start_day = today - timedelta(days=29)
 def local_day(dt):
     return dt.astimezone().date()
 
-tokens = defaultdict(int)
-reqs = defaultdict(int)
+gem_tokens = defaultdict(int)
+gem_reqs = defaultdict(int)
+claude_tokens = defaultdict(int)
 root = os.path.expanduser("~/.gemini/antigravity-cli/brain")
 for path in glob.glob(root + "/*/.system_generated/logs/transcript.jsonl"):
     if os.path.islink(path) or not os.path.isfile(path):
@@ -245,14 +246,21 @@ for path in glob.glob(root + "/*/.system_generated/logs/transcript.jsonl"):
         continue
     with handle:
         for line in handle:
-            if "input_tokens" not in line or "gemini" not in line.lower():
+            if "input_tokens" not in line:
+                continue
+            lower = line.lower()
+            if "gemini" not in lower and "claude" not in lower:
                 continue
             try:
                 obj = json.loads(line)
             except Exception:
                 continue
-            model = str(obj.get("model") or "")
-            if not model.lower().startswith("gemini"):
+            model = str(obj.get("model") or "").lower()
+            if model.startswith("gemini"):
+                bucket = "gemini"
+            elif model.startswith("claude"):
+                bucket = "claude"
+            else:
                 continue
             created = str(obj.get("created_at") or "")
             try:
@@ -268,21 +276,31 @@ for path in glob.glob(root + "/*/.system_generated/logs/transcript.jsonl"):
                 except Exception:
                     return 0
             key = day.isoformat()
-            tokens[key] += num("input_tokens") + num("output_tokens") + num("cache_read_tokens")
-            reqs[key] += 1
+            amount = num("input_tokens") + num("output_tokens") + num("cache_read_tokens")
+            if bucket == "gemini":
+                gem_tokens[key] += amount
+                gem_reqs[key] += 1
+            else:
+                claude_tokens[key] += amount
 
-series = []
-day = start_day
-for _ in range(30):
-    key = day.isoformat()
-    series.append({
-        "date": key,
-        "tokens": tokens.get(key, 0),
-        "requests": reqs.get(key, 0),
-        "today": day == today,
-    })
-    day += timedelta(days=1)
-print(json.dumps(series))
+def series(tokens, reqs):
+    out = []
+    day = start_day
+    for _ in range(30):
+        key = day.isoformat()
+        out.append({
+            "date": key,
+            "tokens": tokens.get(key, 0),
+            "requests": reqs.get(key, 0) if reqs is not None else 0,
+            "today": day == today,
+        })
+        day += timedelta(days=1)
+    return out
+
+print(json.dumps({
+    "gemini": series(gem_tokens, gem_reqs),
+    "claude": series(claude_tokens, None),
+}))
 PY
 }
 
@@ -336,7 +354,8 @@ cmd_status() {
         fi
     fi
 
-    local gemini='[]' gemini_daily='[]' families='{"grok":0,"gemini":0,"claude":0}'
+    local gemini='[]' gemini_daily='[]' claude_daily='[]' families='{"grok":0,"gemini":0,"claude":0}'
+    local transcript_daily
     local cycle_start period_start today_cursor
     cycle_start=$(jq -r '.billingCycleStart // .usagePeriodStart // ""' <<<"$record")
     period_start=$(jq -r '.usagePeriodStart // ""' <<<"$record")
@@ -345,8 +364,13 @@ cmd_status() {
     [[ $families == \{*\} ]] || families='{"grok":0,"gemini":0,"claude":0}'
     gemini=$(gemini_quotas)
     [[ $gemini == \[*\] ]] || gemini='[]'
-    gemini_daily=$(gemini_days)
+    transcript_daily=$(gemini_days)
+    if jq -e 'type == "object"' >/dev/null 2>&1 <<<"$transcript_daily"; then
+        gemini_daily=$(jq -c '.gemini // []' <<<"$transcript_daily")
+        claude_daily=$(jq -c '.claude // []' <<<"$transcript_daily")
+    fi
     [[ $gemini_daily == \[*\] ]] || gemini_daily='[]'
+    [[ $claude_daily == \[*\] ]] || claude_daily='[]'
     local local_today='{"tokens":0,"requests":0}' today_date
     local_today=$(grok_local_today)
     [[ $local_today == \{*\} ]] || local_today='{"tokens":0,"requests":0}'
@@ -361,6 +385,7 @@ cmd_status() {
         --argjson cycleProgress "$cycle_progress" \
         --argjson gemini "$gemini" \
         --argjson geminiDaily "$gemini_daily" \
+        --argjson claudeDaily "$claude_daily" \
         --argjson families "$families" \
         '
         def pct($l): (($l.percent // 0) * 100 + 0.5 | floor) as $p
@@ -391,6 +416,14 @@ cmd_status() {
             then ((100 - $cursor) / ($cursor / $cycleDaysUsed))
             else -1 end) as $poolDaysLeft
         | ([$todayModels[] | select(.model | test("fast"; "i"))] | map(.tokens) | add // 0) as $fastTokens
+        | ((.recentDays // []) | if type == "array" then .[:40] else [] end
+            | map(select((.date | type) == "string" and (.tokens | type) == "number"))
+            | map({date: .date, tokens: .tokens, requests: (.requests // 0), today: (.today == true)})
+            | map(if .date == $todayDate and .tokens == 0 and ($localToday.tokens > 0)
+                then .tokens = $localToday.tokens | .requests = ($localToday.requests // 0)
+                else . end)) as $dailyPatched
+        | ($geminiDaily | map(select((.date | type) == "string")) | map({key: .date, value: (.tokens // 0)}) | from_entries) as $gemDays
+        | ($claudeDaily | map(select((.date | type) == "string")) | map({key: .date, value: (.tokens // 0)}) | from_entries) as $claudeDays
         | {
             text: "\($cursor)%",
             class: "cursor-usage",
@@ -422,12 +455,10 @@ cmd_status() {
               todayMultiple: $todayMultiple,
               poolDaysLeft: $poolDaysLeft,
               fastToday: ($fastTokens > 0),
-              daily: ((.recentDays // []) | if type == "array" then .[:40] else [] end
-                | map(select((.date | type) == "string" and (.tokens | type) == "number"))
-                | map({date: .date, tokens: .tokens, requests: (.requests // 0), today: (.today == true)})
-                | map(if .date == $todayDate and .tokens == 0 and ($localToday.tokens > 0)
-                    then .tokens = $localToday.tokens | .requests = ($localToday.requests // 0)
-                    else . end)),
+              daily: $dailyPatched,
+              combinedDaily: ($dailyPatched | map(
+                .tokens += (($gemDays[.date] // 0) + ($claudeDays[.date] // 0))
+              )),
               modelSplit: ($top | to_entries | map({
                 model: .value.model,
                 tokens: .value.tokens,

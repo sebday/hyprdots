@@ -27,6 +27,8 @@ Item {
   readonly property int contentHeight: stack.implicitHeight
   // Matches the store Daily revenue panel, measured from the first store.
   property int chartHeight: 0
+  // Wide layout: the AI chart takes the leftover column height. Narrow layout keeps a fixed chart.
+  property bool fitUsageChart: false
 
   function openSection(id) {
     Quickshell.execDetached(["xdg-open", Model.monitorUrl(id)])
@@ -34,6 +36,44 @@ Item {
 
   function cardWidth(columns) {
     return Math.max(1, Math.floor((width - gap * (columns - 1)) / columns))
+  }
+
+  readonly property int appsBlockHeight: {
+    if (!appsBlock.visible)
+      return 0
+    var h = appsHeader.height + gap + Theme.space(78)
+    if (appsChartPanel.visible)
+      h += gap + appsChartPanel.height
+    return h
+  }
+
+  readonly property int scrapingBlockHeight: {
+    if (!scrapingBlock.visible)
+      return 0
+    return scrapingHeader.height + gap + Theme.space(78)
+  }
+
+  // Chart box height that leaves a few pixels under the column, so it does not scroll.
+  readonly property int usageChartBoxHeight: {
+    if (!fitUsageChart || !usageCol.chartVisible)
+      return 0
+    var parts = usageCol.blockAboveChart
+    var blocks = 1
+    if (monitorStatus.visible) {
+      parts += monitorStatus.height
+      blocks++
+    }
+    if (appsBlock.visible) {
+      parts += appsBlockHeight
+      blocks++
+    }
+    if (scrapingBlock.visible) {
+      parts += scrapingBlockHeight
+      blocks++
+    }
+    var gaps = sectionGap * Math.max(0, blocks - 1)
+    var room = scroll.height - parts - gaps - Theme.space(4)
+    return Math.max(Theme.space(44), Math.floor(room))
   }
 
   Flickable {
@@ -56,6 +96,7 @@ Item {
     spacing: root.sectionGap
 
     Text {
+      id: monitorStatus
       visible: !root.view.ok
       width: parent.width
       wrapMode: Text.WordWrap
@@ -67,6 +108,7 @@ Item {
     }
 
     Column {
+      id: appsBlock
       visible: root.view.ok
       width: parent.width
       spacing: root.gap
@@ -251,11 +293,13 @@ Item {
     }
 
     Column {
+      id: scrapingBlock
       visible: root.view.ok
       width: parent.width
       spacing: root.gap
 
       Row {
+        id: scrapingHeader
         width: parent.width
         spacing: Theme.space(8)
 
@@ -337,10 +381,12 @@ Item {
     }
 
     UsageColumn {
+      id: usageCol
       width: parent.width
       usageRaw: root.usageRaw
       loading: root.usageLoading
       fontFamily: root.fontFamily
+      chartBoxHeight: root.usageChartBoxHeight
     }
     }
   }

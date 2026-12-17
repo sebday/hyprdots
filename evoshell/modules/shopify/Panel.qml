@@ -810,6 +810,7 @@ Item {
             infoColor: root.colInfo
             fontFamily: root.fontFamily
             chartHeight: cols.storeChartHeight
+            fitUsageChart: !split.stacked
           }
 
         Item {

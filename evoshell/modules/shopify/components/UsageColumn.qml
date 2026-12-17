@@ -11,6 +11,8 @@ Column {
   property string usageRaw: ""
   property bool loading: false
   property string fontFamily: Theme.font.family
+  // Outer height of the 30-day chart. 0 keeps the short fixed chart.
+  property int chartBoxHeight: 0
 
   spacing: Theme.space(8)
 
@@ -32,6 +34,11 @@ Column {
   }
   readonly property bool showTokens: tokensCombined > 0 || Grok.showTokens(detail)
   readonly property string tokensText: Grok.formatTokensStat(tokensCombined) + " tokens"
+  readonly property var usageBars: Grok.dailyBars(
+    { daily: detail.combinedDaily || detail.daily || [] },
+    themeOrange,
+    themeBlue
+  )
 
   function capLabel(text) {
     var s = String(text || "")
@@ -89,6 +96,17 @@ Column {
 
   function openBilling() {
     Quickshell.execDetached(["brave", "--new-window", "https://grok.com/dashboard/billing"])
+  }
+
+  readonly property bool chartVisible: ready && usageBars.length > 1
+  // Header, tiles, and the gaps above the chart. The chart box sits under this.
+  readonly property int blockAboveChart: {
+    if (!chartVisible)
+      return 0
+    var h = aiHeader.height
+    if (aiTiles.length > 0)
+      h += spacing + Theme.space(78)
+    return h + spacing
   }
 
   function tileWidth(count) {
@@ -244,6 +262,83 @@ Column {
           }
         }
       }
+    }
+  }
+
+  FieldsetBox {
+    id: usageChart
+    width: parent.width
+    visible: root.ready && root.usageBars.length > 1
+    legend: "30 days"
+    legendColor: root.dim
+    borderColor: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
+    chipBackground: Theme.background
+    fontFamily: root.fontFamily
+    paddingX: Theme.space(14)
+    paddingTop: Theme.space(10)
+    paddingBottom: Theme.space(12)
+    contentHeight: {
+      if (root.chartBoxHeight <= 0)
+        return Theme.space(48)
+      return Math.max(Theme.space(16), root.chartBoxHeight - paddingTop - paddingBottom - legendOffset)
+    }
+
+    property int hoveredIndex: -1
+
+    SparklineChart {
+      id: spark
+      anchors.fill: parent
+      chartHeight: Math.max(1, Math.round(usageChart.resolvedContentHeight))
+      barSpacing: Math.max(1, Theme.space(2))
+      fillWidth: true
+      showEmptyLabel: false
+      bars: root.usageBars
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      acceptedButtons: Qt.NoButton
+      z: 2
+      onContainsMouseChanged: syncHover()
+      onPositionChanged: syncHover()
+
+      function syncHover() {
+        var n = root.usageBars.length
+        var stride = spark.effectiveBarWidth + spark.scaledBarSpacing
+        if (!containsMouse || n <= 0 || stride <= 0) {
+          usageChart.hoveredIndex = -1
+          return
+        }
+        var index = Math.floor(mouseX / stride)
+        if (index < 0)
+          index = 0
+        if (index >= n)
+          index = n - 1
+        usageChart.hoveredIndex = index
+      }
+    }
+
+    PanelToolTip {
+      readonly property var bar: usageChart.hoveredIndex >= 0
+        ? (root.usageBars[usageChart.hoveredIndex] || null)
+        : null
+      visible: bar !== null
+      delay: 0
+      margins: 0
+      text: Grok.chartDayTip(bar)
+      fontFamily: root.fontFamily
+
+      x: {
+        if (!bar)
+          return 0
+        var slot = spark.effectiveBarWidth
+        var cellX = usageChart.hoveredIndex * (slot + spark.scaledBarSpacing)
+        var raw = cellX + (slot - implicitWidth) / 2
+        var limit = Math.max(0, spark.width - implicitWidth)
+        return Math.round(Math.max(0, Math.min(raw, limit)))
+      }
+      y: Math.round(-implicitHeight - Theme.space(4))
     }
   }
 }

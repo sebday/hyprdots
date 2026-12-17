@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "disabledPlugins": ["evo.grok"],
   "idle": {
     "lock": 1200
   },
@@ -32,9 +33,6 @@
         },
         {
           "id": "evo.steam"
-        },
-        {
-          "id": "evo.grok"
         },
         {
           "id": "evo.cloudflare",
