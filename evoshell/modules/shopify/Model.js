@@ -503,29 +503,54 @@ function chartTitle(payload, metricId) {
   return "Daily " + metricById(metricId).label
 }
 
+function sanitizeDays(raw) {
+  if (!raw || !raw.length) return []
+  var out = []
+  for (var i = 0; i < raw.length; i++) {
+    var row = raw[i] || {}
+    var date = plain(row.date, 10)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
+    out.push({
+      date: date,
+      installs: Math.max(0, Math.round(finite(row.installs) || 0)),
+      uninstalls: Math.max(0, Math.round(finite(row.uninstalls) || 0)),
+      errors: Math.max(0, Math.round(finite(row.errors) || 0))
+    })
+  }
+  return out
+}
+
 function countLabel(n, singular, plural) {
   var rounded = Math.round(finite(n) || 0)
   return commaInt(rounded) + " " + (rounded === 1 ? singular : plural)
 }
 
-function monitorDelta(value, previous, better, rangeLabel, compared) {
-  var diff = Math.round(finite(value) || 0) - Math.round(finite(previous) || 0)
-  var against = compared === "ago" ? rangeLabel + " ago" : "previous " + rangeLabel
-  if (diff === 0) return { tone: "flat", text: "No change vs " + against }
+function monitorDelta(value, previous, higherIsWorse) {
+  var current = Math.round(finite(value) || 0)
+  var prior = Math.round(finite(previous) || 0)
+  var delta = pctDelta(current, prior)
+  var tone = toneOf(delta, higherIsWorse === true)
+  // A zero baseline has no percent, but the count still moved.
+  if (tone === "flat" && current !== prior) {
+    var rose = current > prior
+    tone = (higherIsWorse === true ? !rose : rose) ? "up" : "down"
+  }
   return {
-    tone: (diff > 0) === (better === "up") ? "up" : "down",
-    text: (diff > 0 ? "+" : "\u2212") + commaInt(Math.abs(diff)) + " vs " + against
+    tone: tone,
+    delta: formatDelta(delta),
+    compare: versusText(commaInt(prior))
   }
 }
 
-function monitorCard(id, label, value, delta, tone, section) {
+function monitorCard(id, label, value, delta, tone, section, unit, compare) {
   return {
     id: id,
     section: section,
     label: label,
     value: value,
+    unit: unit || "",
     delta: delta || "",
-    compare: "",
+    compare: compare || "",
     spark: [],
     priorSpark: [],
     tone: tone || "flat",
@@ -534,21 +559,21 @@ function monitorCard(id, label, value, delta, tone, section) {
   }
 }
 
-function usageCard(id, label, used, limit, windowKind, section) {
+function usageCard(id, label, used, limit, windowKind, section, change) {
   var has = typeof used === "number" && isFinite(used)
   var note = ""
-  if (has && typeof limit === "number" && isFinite(limit))
+  if (!change && has && typeof limit === "number" && isFinite(limit))
     note = "of " + commaInt(Math.round(limit)) + (windowKind === "today" ? " today" : "")
   return {
     id: id,
     section: section,
     label: label,
     value: has ? commaInt(Math.round(used)) : "\u2014",
-    delta: "",
-    compare: note,
+    delta: change ? change.delta : "",
+    compare: change ? change.compare : note,
     spark: [],
     priorSpark: [],
-    tone: "flat",
+    tone: change ? change.tone : "flat",
     selected: false,
     clickable: true
   }
@@ -562,33 +587,38 @@ function monitorSections(raw) {
   var range = "7 days"
   var shops = finite(apps.shops) || 0
   var installs = finite(apps.installs) || 0
-  var shopDelta = monitorDelta(shops, apps.shopsThen, "up", range, "ago")
-  var uninstallDelta = monitorDelta(apps.uninstalls, apps.uninstallsPrev, "down", range, "previous")
-  var errorDelta = monitorDelta(apps.errors, apps.errorsPrev, "down", range, "previous")
+  var shopDelta = monitorDelta(shops, apps.shopsThen, false)
+  var uninstallDelta = monitorDelta(apps.uninstalls, apps.uninstallsPrev, true)
+  var errorDelta = monitorDelta(apps.errors, apps.errorsPrev, true)
   var failures = Math.round(finite(scraping.failures) || 0)
+  var failureDelta = monitorDelta(failures, scraping.failuresPrev, true)
+  var siteDelta = monitorDelta(scraping.sites, scraping.sitesPrev, false)
+  var ebayDelta = monitorDelta(scraping.ebayUsed, scraping.ebayPrev, true)
   var scraped = finite(scraping.scraped)
   return {
     ok: data.ok === true,
     error: plain(data.error, 180),
     appsPill: countLabel(installs, "install", "installs"),
     appsRange: "Last " + range,
+    days: sanitizeDays(apps.days),
     scrapingPill: isFinite(scraped) ? countLabel(scraped, "URL", "URLs") : "",
     scrapingRange: "Last 24 hours",
     apps: [
       monitorCard("liveShops", "Active shops",
-        countLabel(shops, "shop", "shops") + " (" + countLabel(installs, "install", "installs") + ")",
-        shopDelta.text, shopDelta.tone, "apps"),
+        commaInt(Math.round(shops)),
+        shopDelta.delta, shopDelta.tone, "apps", shops === 1 ? "shop" : "shops", shopDelta.compare),
       monitorCard("apps", "Apps", commaInt(Math.round(finite(apps.monitored) || 0)), "Monitored", "flat", "apps"),
       monitorCard("uninstalls", "Uninstalls", commaInt(Math.round(finite(apps.uninstalls) || 0)),
-        uninstallDelta.text, uninstallDelta.tone, "apps"),
+        uninstallDelta.delta, uninstallDelta.tone, "apps", "", uninstallDelta.compare),
       monitorCard("errors", "Errors", commaInt(Math.round(finite(apps.errors) || 0)),
-        errorDelta.text, errorDelta.tone, "apps")
+        errorDelta.delta, errorDelta.tone, "apps", "", errorDelta.compare)
     ],
     scraping: [
-      monitorCard("failures", "Failures", String(failures), "", failures > 0 ? "down" : "flat", "scraping"),
-      monitorCard("sites", "Sites", String(Math.round(finite(scraping.sites) || 0)), "", "flat", "scraping"),
-      monitorCard("urls", "URLs", String(Math.round(finite(scraping.urls) || 0)), "", "flat", "scraping"),
-      usageCard("ebay", "eBay API", scraping.ebayUsed, scraping.ebayLimit, scraping.ebayWindow || "today", "scraping"),
+      monitorCard("failures", "Failures", String(failures),
+        failureDelta.delta, failureDelta.tone, "scraping", "", failureDelta.compare),
+      monitorCard("sites", "Sites", String(Math.round(finite(scraping.sites) || 0)),
+        siteDelta.delta, siteDelta.tone, "scraping", "", siteDelta.compare),
+      usageCard("ebay", "eBay API", scraping.ebayUsed, scraping.ebayLimit, scraping.ebayWindow || "today", "scraping", ebayDelta),
       usageCard("bee", "ScrapingBee", scraping.beeUsed, scraping.beeLimit, scraping.beeWindow || "cycle", "scraping")
     ]
   }

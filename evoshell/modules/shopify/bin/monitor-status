@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Apps and Scraping counts for the dashboard's right column.
-# Reads the monitor D1 databases with the project wrangler. ScrapingBee account
-# usage stays empty: that figure is the scraper's secret, not a database row.
+# Reads the monitor D1 databases with the project wrangler. ScrapingBee usage
+# is the account credit total, the same figure as the monitor site. The key
+# stays in pass and is never printed. A failed account call uses paid_budget.
 set -euo pipefail
 
 _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,6 +22,8 @@ import json
 import os
 import re
 import subprocess
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 
 mode = __import__("sys").argv[1]
@@ -79,10 +82,74 @@ def num(value):
 def first(sets, index, key):
     if index >= len(sets):
         return None
-    rows = sets[index].get("results") or []
-    if not rows:
+    found = sets[index].get("results") or []
+    if not found:
         return None
-    return rows[0].get(key)
+    return found[0].get(key)
+
+def result_rows(sets, index):
+    if index >= len(sets):
+        return []
+    found = sets[index].get("results") or []
+    return found if isinstance(found, list) else []
+
+def bee_account():
+    # Same endpoint as shopify-price-monitor scraper provider usage.
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/pass", "show", "apps/price-monitor/scrapingbee-api-key"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        key = proc.stdout.splitlines()[0].strip()
+        if not key or any(char in key for char in '"\\'):
+            return None
+        endpoint = "https://app.scrapingbee.com/api/v1/usage?api_key=" + urllib.parse.quote(key, safe="")
+        request = urllib.request.Request(endpoint, headers={"accept": "application/json"})
+        with urllib.request.urlopen(request, timeout=8) as response:
+            body = json.loads(response.read(65536).decode("utf-8", "replace"))
+    except Exception:
+        return None
+    if not isinstance(body, dict):
+        return None
+    used = body.get("used_api_credit")
+    limit = body.get("max_api_credit")
+    if isinstance(used, bool) or not isinstance(used, (int, float)):
+        return None
+    cap = limit if isinstance(limit, (int, float)) and not isinstance(limit, bool) else None
+    return num(used), None if cap is None else num(cap), "cycle"
+
+def bee_recorded(price):
+    used = first(price, 6, "used")
+    limit = first(price, 6, "limit_count")
+    if used is None:
+        return None, None, "cycle"
+    cap = 200 if limit is None else num(limit)
+    return num(used), cap, "today"
+
+def daily_counts(found, today):
+    by_day = {}
+    for row in found:
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("day") or "")
+        if not DAY.match(key):
+            continue
+        by_day[key] = {
+            "date": key,
+            "installs": num(row.get("installs")),
+            "uninstalls": num(row.get("uninstalls")),
+            "errors": num(row.get("errors")),
+        }
+    out = []
+    for offset in range(6, -1, -1):
+        key = (today - timedelta(days=offset)).isoformat()
+        out.append(by_day.get(key) or {"date": key, "installs": 0, "uninstalls": 0, "errors": 0})
+    return out
 
 def d1(database, sql):
     wrangler = os.path.join(repo, "node_modules", ".bin", "wrangler")
@@ -120,8 +187,11 @@ def load():
     since = iso(now - timedelta(days=7))
     prev = iso(now - timedelta(days=14))
     day_ago = iso(now - timedelta(days=1))
+    two_days_ago = iso(now - timedelta(days=2))
     day = now.strftime("%Y-%m-%d")
-    if not ISO.match(since) or not ISO.match(prev) or not ISO.match(day_ago) or not DAY.match(day):
+    yesterday = (now.date() - timedelta(days=1)).isoformat()
+    chart_from = (now.date() - timedelta(days=6)).strftime("%Y-%m-%d") + "T00:00:00.000Z"
+    if not ISO.match(since) or not ISO.match(prev) or not ISO.match(day_ago) or not ISO.match(two_days_ago) or not ISO.match(chart_from) or not DAY.match(day) or not DAY.match(yesterday):
         raise RuntimeError("bad clock")
     apps_sql = f"""
 WITH latest AS (
@@ -158,6 +228,14 @@ SELECT
   SUM(CASE WHEN created_at >= '{prev}' AND created_at < '{since}' AND level = 'error' THEN 1 ELSE 0 END) AS errors_prev
 FROM events
 WHERE app != 'secmon' AND created_at >= '{prev}';
+SELECT substr(created_at, 1, 10) AS day,
+  SUM(CASE WHEN name = 'app_installed' THEN 1 ELSE 0 END) AS installs,
+  SUM(CASE WHEN name = 'app_uninstalled' THEN 1 ELSE 0 END) AS uninstalls,
+  SUM(CASE WHEN level = 'error' THEN 1 ELSE 0 END) AS errors
+FROM events
+WHERE app != 'secmon' AND created_at >= '{chart_from}'
+GROUP BY substr(created_at, 1, 10)
+ORDER BY substr(created_at, 1, 10);
 """
     price_sql = f"""
 SELECT COUNT(*) AS urls FROM competitor_pages;
@@ -188,10 +266,29 @@ SELECT COUNT(*) AS fetch_failures FROM (
    GROUP BY c.domain, f.reason
    LIMIT 15
 );
+SELECT used, limit_count FROM paid_budget WHERE day = '{day}';
+SELECT COUNT(DISTINCT c.domain) AS sites_prev
+  FROM shop_competitors link
+  JOIN shops s ON s.id = link.shop_id AND s.uninstalled_at IS NULL
+  JOIN competitors c ON c.id = link.competitor_id
+ WHERE link.active = 1
+   AND replace(COALESCE(link.created_at, ''), ' ', 'T') < '{day_ago}';
+SELECT used FROM ebay_api_budget WHERE day = '{yesterday}';
+SELECT COUNT(*) AS fetch_failures_prev FROM (
+  SELECT 1
+    FROM fetch_log f
+    LEFT JOIN competitors c ON c.id = f.competitor_id
+   WHERE f.outcome != 'ok'
+     AND replace(f.created_at, ' ', 'T') >= '{two_days_ago}'
+     AND replace(f.created_at, ' ', 'T') < '{day_ago}'
+   GROUP BY c.domain, f.reason
+   LIMIT 15
+);
 """
     apps = d1("daytech-analytics", apps_sql)
     price = d1("shopify-price-monitor", price_sql)
     ebay_used = first(price, 3, "used")
+    bee = bee_account() or bee_recorded(price)
     return {
         "ok": True,
         "error": "",
@@ -205,18 +302,22 @@ SELECT COUNT(*) AS fetch_failures FROM (
             "uninstallsPrev": num(first(apps, 3, "uninstalls_prev")),
             "errors": num(first(apps, 3, "errors")),
             "errorsPrev": num(first(apps, 3, "errors_prev")),
+            "days": daily_counts(result_rows(apps, 4), now.date()),
         },
         "scraping": {
             "urls": num(first(price, 0, "urls")),
             "scraped": num(first(price, 1, "scraped")),
             "sites": num(first(price, 2, "sites")),
             "failures": num(first(price, 4, "scan_failures")) + num(first(price, 5, "fetch_failures")),
+            "failuresPrev": num(first(price, 4, "scan_failures")) + num(first(price, 9, "fetch_failures_prev")),
+            "sitesPrev": num(first(price, 7, "sites_prev")),
             "ebayUsed": 0 if ebay_used is None else num(ebay_used),
+            "ebayPrev": None if first(price, 8, "used") is None else num(first(price, 8, "used")),
             "ebayLimit": 5000,
             "ebayWindow": "today",
-            "beeUsed": None,
-            "beeLimit": None,
-            "beeWindow": "cycle",
+            "beeUsed": bee[0],
+            "beeLimit": bee[1],
+            "beeWindow": bee[2],
         },
     }
 

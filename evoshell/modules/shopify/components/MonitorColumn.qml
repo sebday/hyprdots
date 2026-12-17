@@ -18,12 +18,15 @@ Item {
   property color textColor: Theme.foreground
   property color upColor: Theme.ansiFallback("green")
   property color downColor: Theme.urgent
+  property color infoColor: Theme.accent
   property string fontFamily: "monospace"
 
   readonly property var view: Model.monitorSections(snapshot)
   readonly property int gap: Theme.space(8)
-  readonly property int sectionGap: Theme.space(22)
+  readonly property int sectionGap: Theme.space(12)
   readonly property int contentHeight: stack.implicitHeight
+  // Matches the store Daily revenue panel, measured from the first store.
+  property int chartHeight: 0
 
   function openSection(id) {
     Quickshell.execDetached(["xdg-open", Model.monitorUrl(id)])
@@ -151,6 +154,100 @@ Item {
           }
         }
       }
+
+      Rectangle {
+        id: appsChartPanel
+        width: parent.width
+        height: root.chartHeight
+        visible: root.chartHeight > 0
+        radius: Theme.space(8)
+        color: root.surfaceColor
+        border.width: 1
+        border.color: root.lineColor
+
+        readonly property int pad: Theme.space(16)
+
+        Text {
+          id: appsChartTitle
+          anchors.left: parent.left
+          anchors.top: parent.top
+          anchors.margins: appsChartPanel.pad
+          textFormat: Text.PlainText
+          text: "Daily"
+          color: root.textColor
+          font.family: root.fontFamily
+          font.pixelSize: Theme.font.body
+          font.bold: true
+        }
+
+        Row {
+          anchors.right: parent.right
+          anchors.rightMargin: appsChartPanel.pad
+          anchors.verticalCenter: appsChartTitle.verticalCenter
+          spacing: Theme.space(14)
+
+          Repeater {
+            model: [
+              { color: root.upColor, text: "Installs", mark: "bar" },
+              { color: root.downColor, text: "Uninstalls", mark: "bar" },
+              { color: root.infoColor, text: "Errors", mark: "line" }
+            ]
+
+            Row {
+              required property var modelData
+              spacing: Theme.space(6)
+
+              Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Theme.space(8)
+                height: modelData.mark === "line" ? Theme.space(3) : width
+                radius: modelData.mark === "line" ? 1 : 2
+                color: modelData.color
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: modelData.text
+                color: root.mutedColor
+                font.family: root.fontFamily
+                font.pixelSize: Theme.font.caption
+              }
+            }
+          }
+        }
+
+        Text {
+          anchors.centerIn: appsPlot
+          visible: !root.view.days || root.view.days.length === 0
+          textFormat: Text.PlainText
+          text: root.loading ? "Loading…" : "no data"
+          color: root.mutedColor
+          font.family: root.fontFamily
+          font.pixelSize: Theme.font.body
+        }
+
+        AppsChart {
+          id: appsPlot
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: appsChartTitle.bottom
+          anchors.bottom: parent.bottom
+          anchors.leftMargin: appsChartPanel.pad
+          anchors.rightMargin: appsChartPanel.pad
+          anchors.topMargin: Theme.space(10)
+          anchors.bottomMargin: Theme.space(10)
+          visible: root.view.days && root.view.days.length > 0
+          days: root.view.days
+          fontFamily: root.fontFamily
+          installColor: root.upColor
+          uninstallColor: root.downColor
+          errorColor: root.infoColor
+          textColor: root.textColor
+          mutedColor: root.mutedColor
+          gridColor: root.lineColor
+          surfaceColor: Theme.background
+        }
+      }
     }
 
     Column {
@@ -220,7 +317,7 @@ Item {
 
           StatCard {
             required property var modelData
-            width: root.cardWidth(5)
+            width: root.cardWidth(Math.max(1, root.view.scraping.length))
             height: Theme.space(78)
             card: modelData
             alignSpark: false

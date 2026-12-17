@@ -64,18 +64,48 @@ Item {
       anchors.verticalCenter: parent.verticalCenter
       spacing: Theme.space(2)
 
-      Text {
-        id: valueText
+      Row {
+        id: valueRow
         width: textCol.width
-        textFormat: Text.PlainText
-        text: root.card.value || "—"
-        fontSizeMode: Text.HorizontalFit
-        minimumPixelSize: Theme.font.caption
-        color: root.textColor
-        font.family: root.fontFamily
-        font.pixelSize: Math.round(Theme.font.heading * 1.35)
-        font.bold: true
-        font.letterSpacing: -0.5
+        spacing: unitText.visible ? Theme.space(4) : 0
+
+        Text {
+          id: valueText
+          visible: !unitText.visible
+          width: valueRow.width
+          textFormat: Text.PlainText
+          text: root.card.value || "—"
+          fontSizeMode: Text.HorizontalFit
+          minimumPixelSize: Theme.font.caption
+          color: root.textColor
+          font.family: root.fontFamily
+          font.pixelSize: Math.round(Theme.font.heading * 1.35)
+          font.bold: true
+          font.letterSpacing: -0.5
+        }
+
+        Text {
+          id: valueWithUnit
+          visible: unitText.visible
+          textFormat: Text.PlainText
+          text: root.card.value || "—"
+          color: root.textColor
+          font.family: root.fontFamily
+          font.pixelSize: Math.round(Theme.font.heading * 1.35)
+          font.bold: true
+          font.letterSpacing: -0.5
+        }
+
+        Text {
+          id: unitText
+          visible: text !== ""
+          anchors.baseline: valueWithUnit.baseline
+          textFormat: Text.PlainText
+          text: root.card.unit || ""
+          color: root.mutedColor
+          font.family: root.fontFamily
+          font.pixelSize: Theme.font.caption
+        }
       }
 
       Row {

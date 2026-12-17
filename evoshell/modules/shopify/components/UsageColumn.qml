@@ -4,7 +4,7 @@ import qs.commons
 import qs.ui
 import "../../grok/Model.js" as Grok
 
-// One AI row: Grok and Gemini quota tiles, the same figures as evo.grok.
+// One AI row: Grok, Gemini, and Claude. The heading pill is the token total.
 Column {
   id: root
 
@@ -17,59 +17,69 @@ Column {
   readonly property var payload: Grok.parsePayload(usageRaw)
   readonly property var detail: payload.detail || Grok.emptyDetail()
   readonly property bool ready: payload.ok === true
-  readonly property var palette: Grok.heatmapColors(Theme.accent)
   readonly property color foreground: Theme.foreground
   readonly property color dim: Qt.darker(foreground, 1.4)
-  readonly property color cycleColor: Grok.cycleColor(detail, palette)
-  readonly property color dayColor: detail.cursorColor || palette[2]
   readonly property color themeGreen: Theme.ansiFallback("green")
   readonly property color themeBlue: Theme.ansiFallback("blue")
   readonly property color themeOrange: Theme.ansiFallback("orange")
   readonly property color themeRed: Theme.ansiFallback("red")
   readonly property int daysLeft: Grok.grokDaysLeft(detail, payload)
-  readonly property int geminiDays: Grok.geminiDaysLeft(detail)
   readonly property real includedLeft: Math.max(0, Math.min(100, 100 - (Number(payload.cursorPercent) || 0)))
+  readonly property real tokensCombined: {
+    var combined = Number(detail.tokensCombined)
+    if (isFinite(combined) && combined > 0) return combined
+    return Number(detail.tokensTotal) || 0
+  }
+  readonly property bool showTokens: tokensCombined > 0 || Grok.showTokens(detail)
+  readonly property string tokensText: Grok.formatTokensStat(tokensCombined) + " tokens"
+
+  function capLabel(text) {
+    var s = String(text || "")
+    if (!s.length) return s
+    return s.charAt(0).toUpperCase() + s.slice(1)
+  }
+
+  function daysLeftText(n) {
+    if (!(n >= 0)) return ""
+    return n === 1 ? "1 day" : n + " days"
+  }
+
+  function quotaRow(name, label) {
+    var rows = root.detail && root.detail.gemini
+    if (!rows || !rows.length) return null
+    var i
+    for (i = 0; i < rows.length; i++) {
+      var row = rows[i]
+      if (!row || String(row.label || "") !== label) continue
+      if (String(row.group || "") !== name) continue
+      return row
+    }
+    return null
+  }
+
+  function weekDaysLeft(name) {
+    var row = root.quotaRow(name, "week")
+    return row ? Grok.daysUntil(row.resetAt) : -1
+  }
 
   readonly property var aiTiles: {
     var tiles = []
-    if (root.daysLeft >= 0) {
-      tiles.push({
-        label: "grok days",
-        value: String(root.daysLeft),
-        border: root.cycleColor,
-        valueColor: root.cycleColor
-      })
-    }
-    if (Grok.showTokens(root.detail)) {
-      tiles.push({
-        label: "tokens",
-        value: Grok.formatTokensStat(root.detail.tokensTotal || 0),
-        border: root.dayColor,
-        valueColor: root.foreground
-      })
-    }
     var grokTone = Grok.remainingStageColor(root.includedLeft, root.themeGreen, root.themeBlue, root.themeOrange, root.themeRed)
     tiles.push({
-      label: "grok",
+      label: "Grok",
       value: Math.round(root.includedLeft) + "%",
+      pill: root.daysLeftText(root.daysLeft),
       border: grokTone,
       valueColor: root.foreground
     })
-    if (root.geminiDays >= 0) {
-      tiles.push({
-        label: "gemini days",
-        value: String(root.geminiDays),
-        border: root.cycleColor,
-        valueColor: root.cycleColor
-      })
-    }
     var weeks = Grok.geminiWeeks(root.detail)
     var i
     for (i = 0; i < weeks.length; i++) {
       var tone = Grok.remainingStageColor(weeks[i].remaining, root.themeGreen, root.themeBlue, root.themeOrange, root.themeRed)
       tiles.push({
-        label: weeks[i].label,
+        label: root.capLabel(weeks[i].label),
         value: Math.round(weeks[i].remaining) + "%",
+        pill: root.daysLeftText(root.weekDaysLeft(weeks[i].label)),
         border: tone,
         valueColor: root.foreground
       })
@@ -99,7 +109,7 @@ Column {
 
   MouseArea {
     width: parent.width
-    height: aiHeader.implicitHeight
+    height: aiHeader.height
     visible: root.ready
     cursorShape: Qt.PointingHandCursor
     onClicked: root.openBilling()
@@ -107,9 +117,11 @@ Column {
     Row {
       id: aiHeader
       width: parent.width
+      height: Math.max(aiIcon.implicitHeight, aiTitle.implicitHeight)
       spacing: Theme.space(8)
 
       Text {
+        id: aiIcon
         textFormat: Text.PlainText
         text: "󰧑"
         color: root.foreground
@@ -119,6 +131,7 @@ Column {
       }
 
       Text {
+        id: aiTitle
         textFormat: Text.PlainText
         text: "AI"
         color: root.foreground
@@ -126,6 +139,26 @@ Column {
         font.pixelSize: Theme.font.heading
         font.bold: true
         anchors.verticalCenter: parent.verticalCenter
+      }
+
+      Rectangle {
+        visible: root.showTokens
+        radius: height / 2
+        color: Theme.mixColors(Theme.background, root.foreground, 0.08)
+        width: tokensPillText.implicitWidth + Theme.space(16)
+        height: tokensPillText.implicitHeight + Theme.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+
+        Text {
+          id: tokensPillText
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: root.tokensText
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Theme.font.caption
+          font.bold: true
+        }
       }
     }
   }
@@ -152,18 +185,63 @@ Column {
         paddingBottom: Theme.space(10)
         contentHeight: Math.max(0, height - legendOffset - paddingTop - paddingBottom)
 
-        Text {
+        Column {
           width: parent.width
           anchors.verticalCenter: parent.verticalCenter
-          horizontalAlignment: Text.AlignHCenter
-          textFormat: Text.PlainText
-          text: modelData.value
-          fontSizeMode: Text.HorizontalFit
-          minimumPixelSize: Theme.font.caption
-          color: modelData.valueColor
-          font.family: root.fontFamily
-          font.pixelSize: Math.round(Theme.font.heading * 1.6)
-          font.bold: true
+          spacing: Theme.space(4)
+
+          Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            text: modelData.value
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: Theme.font.caption
+            color: modelData.valueColor
+            font.family: root.fontFamily
+            font.pixelSize: Math.round(Theme.font.heading * 1.6)
+            font.bold: true
+          }
+
+          Item {
+            visible: modelData.pill !== ""
+            width: parent.width
+            height: resetRow.implicitHeight
+
+            Row {
+              id: resetRow
+              anchors.horizontalCenter: parent.horizontalCenter
+              spacing: Theme.space(4)
+
+              Rectangle {
+                radius: height / 2
+                color: Theme.mixColors(Theme.background, root.foreground, 0.08)
+                width: daysPillText.implicitWidth + Theme.space(12)
+                height: daysPillText.implicitHeight + Theme.space(4)
+                anchors.verticalCenter: parent.verticalCenter
+
+                Text {
+                  id: daysPillText
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: modelData.pill || ""
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Theme.font.caption
+                  font.bold: true
+                }
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: "left"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Theme.font.caption
+                anchors.verticalCenter: parent.verticalCenter
+              }
+            }
+          }
         }
       }
     }

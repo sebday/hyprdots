@@ -40,6 +40,7 @@ Item {
     return Model.countLabel(p.today.orders, "order", "orders")
   }
   readonly property int headerHeight: header.height
+  readonly property int chartHeight: chartPanel.height
   readonly property int cardColumns: Math.max(1, cells.length)
   readonly property int cardWidth: Math.max(1, Math.floor((width - gap * (cardColumns - 1)) / cardColumns))
   // One width for every spark, so the columns line up across both rows.

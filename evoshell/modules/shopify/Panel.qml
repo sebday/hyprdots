@@ -807,7 +807,9 @@ Item {
             textColor: root.colText
             upColor: root.colGood
             downColor: root.colWarn
+            infoColor: root.colInfo
             fontFamily: root.fontFamily
+            chartHeight: cols.storeChartHeight
           }
 
         Item {
@@ -889,6 +891,7 @@ Item {
           visible: root.columns.length > 0
 
           property int sectionHeaderHeight: Theme.space(32)
+          property int storeChartHeight: 0
           readonly property int count: root.displayColumns ? root.displayColumns.length : 0
           readonly property int gap: Theme.space(12)
           readonly property int slot: count > 0
@@ -910,6 +913,7 @@ Item {
               icon: Model.storeIcon(modelData.store.key)
               headerRight: index === 0 ? parkedHost.reserve : 0
               onHeaderHeightChanged: if (index === 0) cols.sectionHeaderHeight = headerHeight
+              onChartHeightChanged: if (index === 0) cols.storeChartHeight = chartHeight
               payload: root.payloads[modelData.store.key] || null
               metric: root.metric
               storeColor: Model.storeColor(modelData.store.key, modelData.index, root.palette, root.fallbackAccent)
