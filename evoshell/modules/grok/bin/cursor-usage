@@ -72,8 +72,8 @@ gemini_quotas() {
 }
 
 # Daily Gemini tokens from local Antigravity transcripts.
-# Always the last 14 local days so the chart bar width stays put.
-# Bars are total tokens; the panel line is tokens per step.
+# Always the last 30 local days so the chart bar width stays put.
+# Bars are total tokens.
 gemini_days() {
     /usr/bin/python3 - <<'PY' 2>/dev/null || printf '[]'
 import json, os, glob
@@ -82,7 +82,7 @@ from collections import defaultdict
 
 now = datetime.now().astimezone()
 today = now.date()
-start_day = today - timedelta(days=13)
+start_day = today - timedelta(days=29)
 
 def local_day(dt):
     return dt.astimezone().date()
@@ -127,7 +127,7 @@ for path in glob.glob(root + "/*/.system_generated/logs/transcript.jsonl"):
 
 series = []
 day = start_day
-for _ in range(14):
+for _ in range(30):
     key = day.isoformat()
     series.append({
         "date": key,
@@ -247,6 +247,8 @@ cmd_status() {
               membership: (if (.tierLabel // "") == "" then "unknown" else .tierLabel end),
               billingCycleStart: (.billingCycleStart // ""),
               billingCycleEnd: (.billingCycleEnd // ($included.resetsAt // "")),
+              usagePeriodStart: (.usagePeriodStart // ""),
+              usagePeriodEnd: (.usagePeriodEnd // ""),
               autoMessage: (.autoMessage // ""),
               apiMessage: (.apiMessage // ""),
               onDemand: (.onDemandEnabled == true),

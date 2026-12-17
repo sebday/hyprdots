@@ -351,8 +351,14 @@ collect_daily() {
   local cookie="$1" start_raw="$2" today_json="$3"
   local start_date today_date day total cached_total next raw start_ms end_ms tmp entry
   local days_cache='{}' series='[]' today_tokens=0 today_requests=0 guard=0 n=0 req=0
+  local window_start
   start_date=$(date -d "$start_raw" +%F 2>/dev/null || true)
   today_date=$(date +%F)
+  # The chart is the last 30 local days, which can start before this invoice month.
+  window_start=$(date -d "29 days ago" +%F 2>/dev/null || true)
+  if [[ $window_start =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $start_date > $window_start ]]; then
+    start_date=$window_start
+  fi
   [[ $start_date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $start_date < $today_date ]] || {
     printf '%s\n' '[]'
     return 0
@@ -444,6 +450,8 @@ fetch_aggregated() {
 }
 
 # Billing cycle and on-demand fields evo.grok shows; needs iso() defined first.
+# The invoice month is billingCycle*. The usage reset on the billing page is
+# get-current-period-usage, a week stored as epoch milliseconds.
 JQ_BILLING='
     def billing($s):
       {
@@ -454,6 +462,12 @@ JQ_BILLING='
         onDemandEnabled: ($s.individualUsage.onDemand.enabled == true),
         onDemandUsed: (($s.individualUsage.onDemand.used // 0) | tonumber? // 0)
       };
+    def epoch_iso($n):
+      (if ($n | type) == "string" then ($n | tonumber? // null) else $n end) as $v
+      | if ($v | type) == "number" and $v > 100000000000 then
+          (($v / 1000) | floor | strftime("%Y-%m-%dT%H:%M:%SZ"))
+        elif ($n | type) == "string" and ($n | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}")) then $n
+        else "" end;
 '
 
 # usage-summary autoPercentUsed stays 0 on The X Subscription. The weekly
@@ -539,7 +553,9 @@ build_record() {
         totalSessions: 0,
         activeDays: 0,
         activeDates: [],
-        modelUsage: $models
+        modelUsage: $models,
+        usagePeriodStart: epoch_iso($period.billingCycleStart // null),
+        usagePeriodEnd: epoch_iso($period.billingCycleEnd // null)
       } + billing($summary)
     '
 }
@@ -627,6 +643,8 @@ if ((limits_only == 1)); then
           {label: "API", title: "API", percent: pct($plan.apiPercentUsed // 0), resetsAt: $resets}
         ]
       | . + billing($summary)
+      | .usagePeriodStart = epoch_iso($period.billingCycleStart // null)
+      | .usagePeriodEnd = epoch_iso($period.billingCycleEnd // null)
       ') || record=""
     if [[ -n $record ]]; then
       printf '%s\n' "$record" | cache_write || true

@@ -10,6 +10,8 @@ function emptyDetail() {
     membership: "",
     billingCycleStart: "",
     billingCycleEnd: "",
+    usagePeriodStart: "",
+    usagePeriodEnd: "",
     autoMessage: "",
     apiMessage: "",
     onDemand: false,
@@ -175,19 +177,13 @@ function barValueOf(day, field) {
   return Number(day && day[field]) || 0
 }
 
-function requestValue(day) {
-  var requests = Number(day && day.requests) || 0
-  if (requests <= 0) return 0
-  return (Number(day.tokens) || 0) / requests
-}
-
-var chartDayCount = 14
+var chartDayCount = 30
 
 function isoDay(date) {
   return date.getFullYear() + "-" + twoDigits(date.getMonth() + 1) + "-" + twoDigits(date.getDate())
 }
 
-// Last 14 local days, ending today. Missing days stay in the series at zero
+// Last 30 local days, ending today. Missing days stay in the series at zero
 // so both charts keep the same bar width.
 function chartWindow(days) {
   var byDate = {}
@@ -209,7 +205,6 @@ function chartWindow(days) {
     out.push({
       date: dateKey,
       tokens: found ? (Number(found.tokens) || 0) : 0,
-      requests: found ? (Number(found.requests) || 0) : 0,
       today: i === chartDayCount - 1
     })
     cursor.setDate(cursor.getDate() + 1)
@@ -235,8 +230,7 @@ function barsFor(detail, todayColor, dayColor, valueOf) {
       value: values[i],
       color: today ? todayColor : dayColor,
       date: days[i] && days[i].date ? String(days[i].date) : "",
-      today: today,
-      requests: Number(days[i] && days[i].requests) || 0
+      today: today
     })
   }
   return bars
@@ -250,10 +244,6 @@ function dailyBars(detail, todayColor, dayColor) {
   for (i = 0; i < bars.length; i++)
     bars[i].percent = total > 0 ? (Number(bars[i].value) || 0) / total * 100 : 0
   return bars
-}
-
-function requestBars(detail, todayColor, dayColor) {
-  return barsFor(detail, todayColor, dayColor, requestValue)
 }
 
 function dayLabel(date) {
@@ -369,10 +359,6 @@ function geminiDailyBars(detail, todayColor, dayColor) {
   return dailyBars({ daily: detail && detail.geminiDaily }, todayColor, dayColor)
 }
 
-function geminiRequestBars(detail, todayColor, dayColor) {
-  return requestBars({ daily: detail && detail.geminiDaily }, todayColor, dayColor)
-}
-
 function geminiWeeks(detail) {
   var rows = detail && Array.isArray(detail.gemini) ? detail.gemini : []
   var out = []
@@ -393,6 +379,32 @@ function geminiWeeks(detail) {
     })
   }
   return out
+}
+
+function periodLengthDays(detail) {
+  var start = new Date(String(detail && detail.usagePeriodStart || ""))
+  var end = new Date(String(detail && detail.usagePeriodEnd || ""))
+  if (isNaN(start.getTime()) || isNaN(end.getTime()) || end.getTime() <= start.getTime())
+    return 7
+  var days = Math.round((end.getTime() - start.getTime()) / 86400000)
+  return days > 0 ? days : 7
+}
+
+function grokDaysLeft(detail, data) {
+  var period = daysUntil(detail && detail.usagePeriodEnd)
+  if (period >= 0)
+    return period
+  var total = parseInt(data && data.cycleDaysTotal, 10) || 0
+  if (total > 0)
+    return cycleDaysLeft(data)
+  return -1
+}
+
+function grokPeriodDays(detail, data) {
+  if (detail && detail.usagePeriodEnd)
+    return periodLengthDays(detail)
+  var total = parseInt(data && data.cycleDaysTotal, 10) || 0
+  return total > 0 ? total : 7
 }
 
 function cycleDaysLeft(data) {

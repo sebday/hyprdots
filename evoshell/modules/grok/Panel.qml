@@ -27,7 +27,9 @@ Panel {
   readonly property string statusScript: Util.localPath(Qt.resolvedUrl("bin/cursor-usage"))
   readonly property int refreshIntervalSec: Math.max(30, parseInt(setting("refreshIntervalSec", 300), 10) || 300)
   readonly property int statTileHeight: Theme.font.heading + Theme.space(56)
-  readonly property int usageStatTileCount: (showTokens ? 1 : 0) + (cycleDaysTotal > 0 ? 1 : 0) + 1
+  readonly property int grokDaysLeft: Model.grokDaysLeft(detail, data)
+  readonly property int grokPeriodDays: Model.grokPeriodDays(detail, data)
+  readonly property int usageStatTileCount: (showTokens ? 1 : 0) + (grokDaysLeft >= 0 ? 1 : 0) + 1
 
   property bool loading: true
   property var data: Model.parsePayload("")
@@ -48,9 +50,7 @@ Panel {
   readonly property var geminiWeeks: Model.geminiWeeks(detail)
   readonly property int geminiDaysLeft: Model.geminiDaysLeft(detail)
   readonly property var geminiDailyBars: Model.geminiDailyBars(detail, themeOrange, cursorColor)
-  readonly property var geminiRequestBars: Model.geminiRequestBars(detail, themeOrange, cursorColor)
   readonly property var dailyBars: Model.dailyBars(detail, themeOrange, cursorColor)
-  readonly property var requestBars: Model.requestBars(detail, themeOrange, cursorColor)
   readonly property color cycleColor: Model.cycleColor(detail, palette)
   readonly property color cursorColor: detail.cursorColor || palette[2]
   readonly property color themeGreen: hostWidget ? hostWidget.themeGreen : Theme.ansiFallback("green")
@@ -240,7 +240,7 @@ Panel {
             PanelHero {
               id: hero
               width: parent.width
-              title: "Grok · Gemini"
+              title: "Grok"
               meta: root.heroMeta
               foreground: root.foreground
               fontFamily: root.fontFamily
@@ -292,12 +292,12 @@ Panel {
             spacing: Theme.space(16)
 
             PanelStatTile {
-              visible: root.cycleDaysTotal > 0
+              visible: root.grokDaysLeft >= 0
               width: root.usageStatTileCount > 0
                 ? (parent.width - parent.spacing * (root.usageStatTileCount - 1)) / root.usageStatTileCount
                 : parent.width
               loading: root.loading
-              value: root.loading ? "…" : String(Model.cycleDaysLeft(root.data))
+              value: root.loading ? "…" : String(root.grokDaysLeft)
               cycleSuffix: ""
               label: "days left"
               valueColor: root.cycleColor
@@ -305,8 +305,8 @@ Panel {
               dim: root.dim
               fontFamily: root.fontFamily
               showCycleChart: true
-              cycleDaysTotal: root.cycleDaysTotal
-              cycleDaysUsed: Model.cycleDaysLeft(root.data)
+              cycleDaysTotal: root.grokPeriodDays
+              cycleDaysUsed: root.grokDaysLeft
             }
 
             PanelStatTile {
@@ -343,7 +343,25 @@ Panel {
 
           DayUsageChart {
             bars: root.dailyBars
-            overlay: root.requestBars
+          }
+
+          PanelHero {
+            width: parent.width
+            visible: !root.isError && ((root.geminiDaysLeft >= 0) || root.geminiWeeks.length > 0)
+            title: "Gemini"
+            meta: "Pro"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+
+            iconComponent: Component {
+              Text {
+                textFormat: Text.PlainText
+                text: "󰪁"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Theme.font.display
+              }
+            }
           }
 
           Item {
@@ -395,24 +413,28 @@ Panel {
 
           DayUsageChart {
             bars: root.geminiDailyBars
-            overlay: root.geminiRequestBars
           }
         }
       }
     }
   }
 
-  component DayUsageChart: Item {
+  component DayUsageChart: FieldsetBox {
     id: dayChart
 
     property var bars: []
-    property var overlay: []
+    property int hoveredIndex: -1
 
     width: parent ? parent.width : implicitWidth
-    height: spark.chartHeight
     visible: !root.isError && dayChart.bars.length > 1
-
-    property int hoveredIndex: -1
+    legend: "30 days"
+    legendColor: root.dim
+    borderColor: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
+    fontFamily: root.fontFamily
+    paddingX: Theme.space(14)
+    paddingTop: Theme.space(10)
+    paddingBottom: Theme.space(12)
+    contentHeight: Theme.space(48)
 
     SparklineChart {
       id: spark
@@ -422,8 +444,6 @@ Panel {
       fillWidth: true
       showEmptyLabel: false
       bars: dayChart.bars
-      overlayBars: dayChart.overlay
-      overlayColor: root.foreground
     }
 
     MouseArea {
@@ -466,7 +486,7 @@ Panel {
         var slot = spark.effectiveBarWidth
         var cellX = dayChart.hoveredIndex * (slot + spark.scaledBarSpacing)
         var raw = cellX + (slot - implicitWidth) / 2
-        var limit = Math.max(0, dayChart.width - implicitWidth)
+        var limit = Math.max(0, spark.width - implicitWidth)
         return Math.round(Math.max(0, Math.min(raw, limit)))
       }
       y: Math.round(-implicitHeight - Theme.space(4))
