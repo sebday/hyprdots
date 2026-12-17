@@ -5,7 +5,7 @@ var MAX_STORES = 16
 var MAX_BARS = 400
 var MAX_TEXT = 80
 
-var STORE_COLOR_NAMES = { DIY: "cyan", TGS: "blue", IN: "bright_green" }
+var STORE_COLOR_NAMES = { TGS: "blue", IN: "bright_green" }
 // Bed for The Good Sheet, home-and-thermometer for Insulation Nation.
 var STORE_ICONS = { TGS: "󰋣", IN: "󰽔" }
 var STORE_COLOR_FALLBACK = ["cyan", "bright_green", "blue", "yellow", "magenta"]
@@ -96,7 +96,7 @@ function emptyPayload() {
     ok: false,
     error: "No data",
     symbol: "£",
-    today: { date: "", calendarDate: "", revenue: 0, orders: 0, sessions: 0, cos: "", spend: null, cvr: null, refunds: null },
+    today: { date: "", calendarDate: "", revenue: 0, orders: 0, sessions: 0, cos: "", spend: null, cvr: null, refunds: null, prev: null },
     period: { days: 0, revenue: 0, prevRevenue: 0, orders: 0, sessions: 0, spend: 0, refunds: null, prevRefunds: null },
     channels: emptyChannels(),
     channelBars: emptyChannelBars(),
@@ -177,6 +177,17 @@ function normalizePayload(json) {
   var symbol = plain(json.symbol, 4)
   if (!symbol) symbol = "£"
 
+  var todayPrev = today.prev && typeof today.prev === "object" ? {
+    revenue: finiteOrNull(today.prev.revenue),
+    orders: finiteOrNull(today.prev.orders),
+    sessions: finiteOrNull(today.prev.sessions),
+    spend: finiteOrNull(today.prev.spend),
+    refunds: finiteOrNull(today.prev.refunds),
+    cos: finiteOrNull(today.prev.cos),
+    cvr: finiteOrNull(today.prev.cvr),
+    aov: finiteOrNull(today.prev.aov)
+  } : null
+
   var payload = {
     ok: false,
     error: "",
@@ -190,7 +201,8 @@ function normalizePayload(json) {
       cos: plain(today.cos, 16),
       spend: finiteOrNull(today.spend),
       cvr: finiteOrNull(today.cvr),
-      refunds: finiteOrNull(today.refunds)
+      refunds: finiteOrNull(today.refunds),
+      prev: todayPrev
     },
     period: {
       days: days,

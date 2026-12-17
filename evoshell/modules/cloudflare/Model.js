@@ -1,5 +1,6 @@
 .pragma library
 .import "../../commons/TextUtil.js" as TextUtil
+.import "../../commons/NumberFormat.js" as NumberFormat
 
 function plain(value, maxLen) { return TextUtil.plain(value, maxLen) }
 // Formatting and row-shaping. Pure functions only — the panel renders whatever
@@ -58,16 +59,9 @@ function relativeTime(thenMs, nowMs) {
 // Grouped digits for the hover text. The row itself shows "128k"; the tooltip
 // is where the real number belongs.
 function formatExact(value) {
-  var n = Math.round(Number(value))
+  var n = Number(value)
   if (!isFinite(n)) return "—"
-  var sign = n < 0 ? "-" : ""
-  var digits = String(Math.abs(n))
-  var out = ""
-  for (var i = 0; i < digits.length; i++) {
-    if (i > 0 && (digits.length - i) % 3 === 0) out += ","
-    out += digits[i]
-  }
-  return sign + out
+  return NumberFormat.formatIntCommas(n)
 }
 
 function two(n) { return (n < 10 ? "0" : "") + n }
@@ -683,6 +677,15 @@ function hasUnderscoreLabel(name) {
 // minus DKIM keys, wildcards and other underscore records. Proxied hosts come
 // first because those are the ones the panel probes without being asked.
 function webHosts(zone, dns) {
+  if (zone && Array.isArray(zone.hosts)) {
+    var pre = []
+    for (var j = 0; j < zone.hosts.length; j++) {
+      var h = zone.hosts[j]
+      if (!h || !h.host) continue
+      pre.push({ host: String(h.host).toLowerCase(), proxied: !!h.proxied })
+    }
+    return pre
+  }
   var apex = String(zone && zone.name ? zone.name : "").toLowerCase()
   var seen = {}
   var out = []
@@ -732,6 +735,15 @@ function txtRecord(dns, name, prefix) {
 // Each row is a label and one pill; the tone says whether it needs a look.
 function securityChecks(zone, info) {
   if (!info) return []
+  if (Array.isArray(info.security)) {
+    var pre = []
+    for (var i = 0; i < info.security.length; i++) {
+      var item = info.security[i]
+      if (!item || !item.label) continue
+      pre.push({ label: String(item.label), pill: pill(item.value, item.tone) })
+    }
+    return pre
+  }
   var s = info.settings || {}
   var out = []
   var apex = String(zone && zone.name ? zone.name : "").toLowerCase()
@@ -1024,4 +1036,238 @@ function activityTimeLabel(row, nowMs) {
   if (!row) return ""
   if (row.kind === "deploy") return deployTimeLabel(row, nowMs)
   return ""
+}
+
+// Map monitor.day.technology GET /api/cloudflare (ZonesView) into the reactive
+// collections and analytics structure consumed by Service.qml and Panel.qml.
+function mapZonesView(view, errorRateThreshold) {
+  if (!view || typeof view !== "object" || view.ok !== true) {
+    return {
+      ok: false,
+      error: plain(view && view.error ? view.error : "Could not load Cloudflare data", 180)
+    }
+  }
+
+  var threshold = Number(errorRateThreshold) || 1
+  var checkedMs = parseTime(view.checkedAt) || Date.now()
+  var account = view.account && typeof view.account === "object" ? view.account : {}
+
+  var analytics = {
+    loaded: !!account.loaded,
+    workerRequests: Number(account.requests) || 0,
+    workerErrors: Number(account.errors) || 0,
+    r2Bytes: Number(account.r2Bytes) || 0,
+    r2Objects: Number(account.r2Objects) || 0,
+    d1RowsRead: Number(account.d1Reads) || 0,
+    d1RowsWritten: 0,
+    zoneRequests: 0,
+    zoneBytes: 0,
+    zoneThreats: 0,
+    workersOverErrorRate: 0,
+    requestHours: Array.isArray(account.hours) ? account.hours : [],
+    perWorker: {},
+    perBucket: {},
+    perDatabase: {},
+    perZone: {}
+  }
+
+  var workers = []
+  var workerDomains = {}
+  var workerRows = Array.isArray(account.workerRows) ? account.workerRows : []
+  for (var wi = 0; wi < workerRows.length; wi++) {
+    var w = workerRows[wi]
+    if (!w || !w.name) continue
+    var wname = String(w.name)
+    workers.push({
+      id: wname,
+      routes: Array.isArray(w.routes) ? w.routes : [],
+      modified_on: String(w.deployedOn || ""),
+      last_deployed_from: String(w.deployedFrom || ""),
+      handlers: Array.isArray(w.handlers) ? w.handlers : [],
+      compatibility_date: String(w.compatibility || ""),
+      usage_model: String(w.usageModel || ""),
+      created_on: String(w.createdOn || "")
+    })
+    if (w.liveHost) workerDomains[wname] = String(w.liveHost)
+    if (typeof w.requests === "number" && isFinite(w.requests)) {
+      var werrs = Number(w.errors) || 0
+      var rate = w.requests > 0 ? (werrs / w.requests) * 100 : 0
+      analytics.perWorker[wname] = { requests: w.requests, errors: werrs, errorRate: rate }
+      if (rate >= threshold) analytics.workersOverErrorRate++
+    }
+  }
+
+  var pages = []
+  var pageRows = Array.isArray(account.pageRows) ? account.pageRows : []
+  for (var pi = 0; pi < pageRows.length; pi++) {
+    var p = pageRows[pi]
+    if (!p || !p.name) continue
+    var pname = String(p.name)
+    var stageRaw = String(p.stage || "")
+    var stageParts = stageRaw.split("  \u00b7  ")
+    var stageName = stageParts.length > 1 ? stageParts[0] : (p.status ? "deploy" : stageRaw)
+    var repoParts = String(p.repository || "").split("/")
+    var source = repoParts.length === 2 && repoParts[0] && repoParts[1]
+      ? { config: { owner: repoParts[0], repo_name: repoParts[1] } } : null
+    var latestDeployment = (p.when || p.status) ? {
+      created_on: String(p.when || ""),
+      environment: String(p.environment || ""),
+      latest_stage: { name: stageName, status: String(p.status || "") },
+      deployment_trigger: {
+        metadata: {
+          branch: String(p.branch || ""),
+          commit_hash: "",
+          commit_message: String(p.commit || "")
+        }
+      }
+    } : null
+    pages.push({
+      id: pname,
+      name: pname,
+      domains: Array.isArray(p.domains) ? p.domains : [],
+      subdomain: String(p.liveHost || ""),
+      production_branch: String(p.production || ""),
+      created_on: String(p.createdOn || ""),
+      source: source,
+      latest_deployment: latestDeployment
+    })
+  }
+
+  var buckets = []
+  var bucketRows = Array.isArray(account.bucketRows) ? account.bucketRows : []
+  for (var bi = 0; bi < bucketRows.length; bi++) {
+    var b = bucketRows[bi]
+    if (!b || !b.name) continue
+    var bname = String(b.name)
+    buckets.push({
+      name: bname,
+      location: String(b.location || ""),
+      storage_class: String(b.storageClass || ""),
+      creation_date: String(b.createdOn || "")
+    })
+    if (typeof b.bytes === "number" && isFinite(b.bytes)) {
+      analytics.perBucket[bname] = { bytes: b.bytes, objects: Number(b.objects) || 0 }
+    }
+  }
+
+  var databases = []
+  var databaseRows = Array.isArray(account.databaseRows) ? account.databaseRows : []
+  for (var di = 0; di < databaseRows.length; di++) {
+    var d = databaseRows[di]
+    if (!d || !d.name) continue
+    var dname = String(d.name)
+    var did = String(d.id || dname)
+    databases.push({
+      name: dname,
+      uuid: did,
+      id: did,
+      file_size: Number(d.bytes) || 0,
+      version: String(d.version || ""),
+      created_at: String(d.createdOn || "")
+    })
+    if (typeof d.reads === "number" && isFinite(d.reads)) {
+      var dwrites = Number(d.writes) || 0
+      analytics.perDatabase[did] = { rowsRead: d.reads, rowsWritten: dwrites }
+      analytics.d1RowsWritten += dwrites
+    }
+  }
+
+  var namespaces = []
+  var namespaceRows = Array.isArray(account.namespaceRows) ? account.namespaceRows : []
+  for (var ni = 0; ni < namespaceRows.length; ni++) {
+    var ns = namespaceRows[ni]
+    if (!ns || !ns.name) continue
+    namespaces.push({ title: String(ns.name), id: String(ns.id || "") })
+  }
+
+  var queues = []
+  var queueRows = Array.isArray(account.queueRows) ? account.queueRows : []
+  for (var qi = 0; qi < queueRows.length; qi++) {
+    var q = queueRows[qi]
+    if (!q || !q.name) continue
+    var producers = []
+    var rawProducers = Array.isArray(q.producers) ? q.producers : []
+    for (var pr = 0; pr < rawProducers.length; pr++) producers.push({ script: String(rawProducers[pr]) })
+    var consumers = []
+    var rawConsumers = Array.isArray(q.consumers) ? q.consumers : []
+    for (var cr = 0; cr < rawConsumers.length; cr++) consumers.push({ script: String(rawConsumers[cr]) })
+    queues.push({
+      queue_name: String(q.name),
+      queue_id: String(q.id || ""),
+      producers: producers,
+      consumers: consumers,
+      created_on: String(q.createdOn || "")
+    })
+  }
+
+  var zones = []
+  var zoneInfo = {}
+  var health = {}
+  var rawZones = Array.isArray(view.zones) ? view.zones : []
+  for (var zi = 0; zi < rawZones.length; zi++) {
+    var z = rawZones[zi]
+    if (!z || !z.name) continue
+    var zname = String(z.name)
+    var zhosts = Array.isArray(z.hosts) ? z.hosts : []
+    zones.push({
+      id: zname,
+      name: zname,
+      status: String(z.status || ""),
+      name_servers: Array.isArray(z.nameServers) ? z.nameServers : [],
+      activated_on: String(z.activatedOn || ""),
+      hosts: zhosts
+    })
+    zoneInfo[zname] = {
+      loading: false,
+      error: String(z.dnsError || ""),
+      security: Array.isArray(z.security) ? z.security : [],
+      dns: [],
+      dnssec: null,
+      loadedMs: checkedMs
+    }
+    if (typeof z.requests === "number" && isFinite(z.requests)) {
+      var zbytes = Number(z.bytes) || 0
+      var zthreats = Number(z.threats) || 0
+      analytics.perZone[zname] = {
+        requests: z.requests,
+        bytes: zbytes,
+        threats: zthreats,
+        lastActive: String(z.lastDate || ""),
+        recentRequests: Number(z.lastDayRequests) || 0
+      }
+      analytics.zoneRequests += z.requests
+      analytics.zoneBytes += zbytes
+      analytics.zoneThreats += zthreats
+    }
+    for (var hi = 0; hi < zhosts.length; hi++) {
+      var hostRow = zhosts[hi]
+      if (!hostRow || !hostRow.host || !hostRow.health) continue
+      var tone = String(hostRow.health.tone || "")
+      var hstate = (tone === "good" || tone === "info") ? "up" : (tone === "warn" ? "warn" : "down")
+      health[String(hostRow.host).toLowerCase()] = {
+        state: hstate,
+        label: String(hostRow.health.label || ""),
+        target: tone === "info" ? "redirect" : "",
+        ms: Number(hostRow.health.ms) || 0,
+        checkedMs: checkedMs
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    error: plain(account.error || "", 180),
+    checkedMs: checkedMs,
+    workers: workers,
+    pages: pages,
+    buckets: buckets,
+    databases: databases,
+    namespaces: namespaces,
+    queues: queues,
+    zones: zones,
+    workerDomains: workerDomains,
+    zoneInfo: zoneInfo,
+    health: health,
+    analytics: analytics
+  }
 }

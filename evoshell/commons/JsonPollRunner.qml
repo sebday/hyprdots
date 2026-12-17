@@ -19,12 +19,18 @@ Item {
     property bool clearEnvironment: false
     property var processEnvironment: ({})
     readonly property bool running: runner.running
+    readonly property bool timedOut: runner.timedOut
 
     signal polled(var json)
     signal exited(int exitCode, string stdoutText, string stderrText)
 
     function run(cmd) {
         return runner.run(cmd)
+    }
+
+    function stop() {
+        intervalTimer.stop()
+        runner.stop()
     }
 
     function parseJson(raw) {

@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Shared HTTP client and atomic cache helpers for monitor.day.technology.
+
+[[ -n "${_EVO_MONITOR_LIB_LOADED:-}" ]] && return 0
+_EVO_MONITOR_LIB_LOADED=1
+
+_evo_monitor_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=evo-paths-lib
+source "${_evo_monitor_lib_dir}/evo-paths-lib"
+# shellcheck source=evo-secrets-lib
+source "${_evo_monitor_lib_dir}/evo-secrets-lib"
+
+evo_monitor_url() {
+    local url="${MONITOR_URL:-https://monitor.day.technology}"
+    printf '%s' "${url%/}"
+}
+
+_evo_monitor_resolve_secret() {
+    local var_name="$1" val=""
+    val="${!var_name:-}"
+    if [[ -z "$val" ]]; then
+        val="$(evo_secrets_get "$var_name" 2>/dev/null || true)"
+    fi
+    val="${val%%$'\n'*}"
+    val="${val%$'\r'}"
+    case "$val" in
+        *'"'*|*\\*) return 1 ;;
+    esac
+    printf '%s' "$val"
+}
+
+# Usage: evo_monitor_request <METHOD> <PATH> [JSON_BODY]
+evo_monitor_request() {
+    local method="${1:-GET}" path="${2:-/}" body="${3:-}"
+    local base url token cf_id cf_secret config
+    local -a curl_args
+
+    [[ "$path" == /* ]] || path="/${path}"
+    base="$(evo_monitor_url)"
+    url="${base}${path}"
+    case "$url" in
+        https://*|http://127.0.0.1*|http://localhost*) ;;
+        *)
+            echo "evo-monitor-lib: unsupported URL scheme" >&2
+            return 1
+            ;;
+    esac
+
+    token="$(_evo_monitor_resolve_secret MONITOR_API_TOKEN)" || {
+        echo "evo-monitor-lib: invalid MONITOR_API_TOKEN" >&2
+        return 1
+    }
+    if [[ -z "$token" ]]; then
+        echo "evo-monitor-lib: missing MONITOR_API_TOKEN" >&2
+        return 1
+    fi
+
+    cf_id="$(_evo_monitor_resolve_secret MONITOR_ACCESS_CLIENT_ID || true)"
+    cf_secret="$(_evo_monitor_resolve_secret MONITOR_ACCESS_CLIENT_SECRET || true)"
+
+    config=$'header = "Accept: application/json"\n'
+    config+="header = \"Authorization: Bearer ${token}\""$'\n'
+    if [[ -n "$cf_id" && -n "$cf_secret" ]]; then
+        config+="header = \"CF-Access-Client-Id: ${cf_id}\""$'\n'
+        config+="header = \"CF-Access-Client-Secret: ${cf_secret}\""$'\n'
+    fi
+    if [[ -n "$body" ]]; then
+        config+=$'header = "Content-Type: application/json"\n'
+    fi
+
+    curl_args=(
+        -q
+        --config -
+        --connect-timeout 8
+        --max-time 25
+        --silent
+        --show-error
+        --fail-with-body
+        -X "$method"
+    )
+    if [[ "$url" == https://* ]]; then
+        curl_args+=(--proto '=https' --proto-redir '=https')
+    fi
+    if [[ -n "$body" ]]; then
+        curl_args+=(--data-binary "$body")
+    fi
+    curl_args+=(-- "$url")
+
+    printf '%s' "$config" | /usr/bin/curl "${curl_args[@]}"
+}
+
+# Usage: evo_monitor_cache_write <CACHE_FILE> <CONTENT>
+evo_monitor_cache_write() {
+    local cache_file="$1" content="$2" dir tmp
+    [[ -n "$cache_file" ]] || return 1
+    dir="$(dirname "$cache_file")"
+    mkdir -p -m 700 "$dir" || return 1
+    chmod 700 "$dir" || return 1
+    (
+        umask 077
+        tmp="$(/usr/bin/mktemp -p "$dir" .tmp.XXXXXXXXXX)" || exit 1
+        if ! printf '%s\n' "$content" >"$tmp"; then
+            rm -f -- "$tmp"
+            exit 1
+        fi
+        chmod 600 "$tmp" || { rm -f -- "$tmp"; exit 1; }
+        mv -f -- "$tmp" "$cache_file"
+    )
+}

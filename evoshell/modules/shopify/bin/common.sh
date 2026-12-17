@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local cache and heatmap helpers for evo.shopify.
+# Shared config, worker HTTP, and cache helpers for evo.shopify.
 
 _evo_paths_lib="${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}/evo-paths-lib"
 if [[ -r "$_evo_paths_lib" ]]; then
@@ -10,11 +10,7 @@ EVOSHELL_CONFIG="${EVOSHELL_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/evoshell}"
 EVOSHELL_CACHE="${EVOSHELL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/evoshell}"
 
 EVO_BAR_CACHE_DIR="${EVO_BAR_CACHE_DIR:-${EVOSHELL_CACHE}/shopify/bar}"
-EVO_SHOPIFY_ICON_DIR="${EVO_SHOPIFY_ICON_DIR:-${EVOSHELL_CACHE}/shopify/icons}"
 EVO_THEME_DIR="${EVO_THEME_DIR:-$HOME/.themes/current}"
-EVO_BAR_THEME_CSS="${EVO_BAR_THEME_CSS:-${EVO_THEME_DIR}/evo-bar.css}"
-
-declare -gA GITHUB_COLORS=()
 
 # Effective {shopify: ...} config. The panel passes the shell config in
 # EVO_SHOPIFY_CONFIG; run by hand, read shell.json.
@@ -32,10 +28,14 @@ evo_shopify_config() {
 }
 
 evo_worker_api_token() {
-  local token=""
-  token="$(pass show apps/daymarketing-data/api-token 2>/dev/null || true)"
+  local token="${ECOMMERCE_API_TOKEN:-}"
+  if [[ -z "$token" ]]; then
+    token="$(pass show apps/daymarketing-data/api-token 2>/dev/null || true)"
+  fi
+  token="${token%%$'\n'*}"
+  token="${token%$'\r'}"
   [[ -n "$token" ]] || return 1
-  case "$token" in *'"'*|*\\*|$'\n'*) return 1 ;; esac
+  case "$token" in *'"'*|*\\*) return 1 ;; esac
   printf '%s' "$token"
 }
 
@@ -73,22 +73,6 @@ evo_worker_post() {
   printf '%s' "$resp"
 }
 
-evo_bar_load_heatmap_colors() {
-  declare -gA GITHUB_COLORS=()
-  local i color
-  if [[ -f "$EVO_BAR_THEME_CSS" ]]; then
-    for i in {0..4}; do
-      color=$(grep "@define-color github-$i" "$EVO_BAR_THEME_CSS" | awk '{print $3}' | tr -d ';' || true)
-      [[ -n "$color" ]] && GITHUB_COLORS[$i]="$color"
-    done
-  fi
-  : "${GITHUB_COLORS[0]:=#45475a}"
-  : "${GITHUB_COLORS[1]:=#89b4fa}"
-  : "${GITHUB_COLORS[2]:=#74c7ec}"
-  : "${GITHUB_COLORS[3]:=#89dceb}"
-  : "${GITHUB_COLORS[4]:=#cba6f7}"
-}
-
 evo_bar_cache_path() {
   printf '%s/%s.json' "$EVO_BAR_CACHE_DIR" "$1"
 }
@@ -109,8 +93,6 @@ evo_read_bounded() {
   size=$(stat -c %s "$file" 2>/dev/null) || return 1
   [[ "$size" =~ ^[0-9]+$ ]] || return 1
   (( size <= max )) || return 1
-  # Command substitution drops trailing newlines, so a size check on $data
-  # would accept a file cut off at the next newline.
   data=$(/usr/bin/dd if="$file" iflag=nofollow,nonblock,count_bytes,fullblock bs=1 count="$size" status=none) || return 1
   printf '%s' "$data"
 }
@@ -118,20 +100,6 @@ evo_read_bounded() {
 evo_bar_cache_read_any() {
   local key="$1" path content
   path="$(evo_bar_cache_path "$key")"
-  content="$(evo_read_bounded "$path")" || return 1
-  [[ -n "${content//[[:space:]]/}" ]] || return 1
-  printf '%s' "$content"
-}
-
-evo_bar_cache_read() {
-  local key="$1" ttl="${2:-60}"
-  local path now mtime age content
-  path="$(evo_bar_cache_path "$key")"
-  [[ -e "$path" ]] || return 1
-  now=$(date +%s)
-  mtime=$(stat -c %Y "$path" 2>/dev/null || echo 0)
-  age=$((now - mtime))
-  (( age < ttl )) || return 1
   content="$(evo_read_bounded "$path")" || return 1
   [[ -n "${content//[[:space:]]/}" ]] || return 1
   printf '%s' "$content"
@@ -145,22 +113,4 @@ evo_bar_cache_write() {
   tmp="$(/usr/bin/mktemp -p "$EVO_BAR_CACHE_DIR" .cache.XXXXXXXXXX)" || return 1
   cat >"$tmp" || { rm -f -- "$tmp"; return 1; }
   mv -f -T -- "$tmp" "$path"
-}
-
-evo_resolve_icon_path() {
-  local icon_key=$1
-  local path
-  [[ -n "$icon_key" ]] || return 1
-  for path in \
-    "${EVO_SHOPIFY_ICON_DIR}/${icon_key}.favicon.png"
-  do
-    [[ -n "$path" && -f "$path" ]] || continue
-    readlink -f "$path"
-    return 0
-  done
-  return 1
-}
-
-evo_valid_date() {
-  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
 }

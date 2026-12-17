@@ -2,17 +2,11 @@ pragma Singleton
 
 import Quickshell
 import QtQuick
+import "NumberFormat.js" as NumberFormat
 
 Singleton {
     function formatRevenue(val, symbol) {
-        var n = Math.round(parseFloat(val) || 0)
-        var s = String(n)
-        var out = ""
-        for (var i = 0; i < s.length; i++) {
-            if (i > 0 && (s.length - i) % 3 === 0) out += ","
-            out += s.charAt(i)
-        }
-        return String(symbol || "£") + out
+        return String(symbol || "£") + NumberFormat.formatIntCommas(parseFloat(val) || 0)
     }
 
     function tempColor(temp) {

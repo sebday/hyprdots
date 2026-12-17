@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell
 import Quickshell.Hyprland
-import Quickshell.Io
 import qs.commons
 import qs.ui
 import "Model.js" as Model
@@ -130,11 +129,6 @@ Item {
     root.metric = id
   }
 
-  function activeRange() {
-    var day = Model.isoToday()
-    return { from: day, to: day }
-  }
-
   function stepMetric(dir) {
     var payload = root.leftPayload()
     if (!payload) return
@@ -211,22 +205,10 @@ Item {
     root.configToken += 1
     root.monitorToken += 1
     root.usageToken += 1
-    if (snapshotProc.running) {
-      snapshotProc.signal(15)
-      snapKillTimer.start()
-    }
-    if (configProc.running) {
-      configProc.signal(15)
-      configKillTimer.start()
-    }
-    if (monitorProc.running) {
-      monitorProc.signal(15)
-      monitorKillTimer.start()
-    }
-    if (usageProc.running) {
-      usageProc.signal(15)
-      usageKillTimer.start()
-    }
+    snapshotRunner.stop()
+    configRunner.stop()
+    monitorRunner.stop()
+    usageRunner.stop()
     root.closingFromHost = false
   }
 
@@ -255,22 +237,18 @@ Item {
 
   function runUsage() {
     if (!root.usageScript || !root.panelRun) return
-    if (usageProc.running) {
+    if (usageRunner.running) {
       root.pendingUsage = true
       return
     }
     root.usageToken += 1
-    usageProc.token = root.usageToken
-    usageProc.overflow = false
-    usageProc.stdoutBuf = ""
-    usageProc.stderrBuf = ""
-    usageProc.environment = root.usageEnv()
-    usageProc.command = [
+    usageRunner.token = root.usageToken
+    usageRunner.processEnvironment = root.usageEnv()
+    if (!root.usageRaw) root.usageLoading = true
+    usageRunner.run([
       "/usr/bin/python3", "-I", "-S", root.panelRun,
       "/usr/bin/bash", root.usageScript
-    ]
-    if (!root.usageRaw) root.usageLoading = true
-    usageProc.running = true
+    ])
   }
 
   function applyUsage(raw) {
@@ -286,23 +264,19 @@ Item {
   function runMonitor(mode) {
     if (mode !== "cache" && mode !== "refresh") return
     if (!root.monitorScript || !root.panelRun) return
-    if (monitorProc.running) {
+    if (monitorRunner.running) {
       if (mode === "refresh") root.pendingMonitor = true
       return
     }
     root.monitorToken += 1
-    monitorProc.token = root.monitorToken
-    monitorProc.mode = mode
-    monitorProc.overflow = false
-    monitorProc.stdoutBuf = ""
-    monitorProc.stderrBuf = ""
-    monitorProc.environment = root.childEnv()
-    monitorProc.command = [
+    monitorRunner.token = root.monitorToken
+    monitorRunner.mode = mode
+    monitorRunner.processEnvironment = root.childEnv()
+    if (!root.monitor || root.monitor.ok !== true) root.monitorLoading = true
+    monitorRunner.run([
       "/usr/bin/python3", "-I", "-S", root.panelRun,
       "/usr/bin/bash", root.monitorScript, mode
-    ]
-    if (!root.monitor || root.monitor.ok !== true) root.monitorLoading = true
-    monitorProc.running = true
+    ])
   }
 
   function applyMonitor(raw) {
@@ -318,31 +292,19 @@ Item {
   function runSnapshot(mode) {
     if (mode !== "cache" && mode !== "refresh") return
     if (!root.statusScript || !root.panelRun) return
-    if (snapshotProc.running) {
+    if (snapshotRunner.running) {
       if (mode === "refresh") root.pendingRefresh = true
       return
     }
     root.snapToken += 1
-    snapshotProc.token = root.snapToken
-    snapshotProc.mode = mode
-    snapshotProc.overflow = false
-    snapshotProc.stdoutBuf = ""
-    snapshotProc.stderrBuf = ""
-    snapshotProc.environment = root.childEnv()
-    var range = root.activeRange()
-    snapshotProc.rangeFrom = range.from || ""
-    snapshotProc.rangeTo = range.to || ""
-    var cmd = [
+    snapshotRunner.token = root.snapToken
+    snapshotRunner.mode = mode
+    snapshotRunner.processEnvironment = root.childEnv()
+    root.refreshing = true
+    snapshotRunner.run([
       "/usr/bin/python3", "-I", "-S", root.panelRun,
       "/usr/bin/bash", root.statusScript, mode
-    ]
-    if (snapshotProc.rangeFrom && snapshotProc.rangeTo) {
-      cmd.push(snapshotProc.rangeFrom)
-      cmd.push(snapshotProc.rangeTo)
-    }
-    snapshotProc.command = cmd
-    root.refreshing = true
-    snapshotProc.running = true
+    ])
   }
 
   function applySnapshot(raw, mode) {
@@ -364,21 +326,17 @@ Item {
 
   function loadConfig() {
     if (!root.panelRun || !root.panelConfig) return
-    if (configProc.running) {
+    if (configRunner.running) {
       root.pendingConfig = true
       return
     }
     root.configToken += 1
-    configProc.token = root.configToken
-    configProc.overflow = false
-    configProc.stdoutBuf = ""
-    configProc.stderrBuf = ""
-    configProc.environment = root.childEnv()
-    configProc.command = [
+    configRunner.token = root.configToken
+    configRunner.processEnvironment = root.childEnv()
+    configRunner.run([
       "/usr/bin/python3", "-I", "-S", root.panelRun,
       "/usr/bin/bash", root.panelConfig
-    ]
-    configProc.running = true
+    ])
   }
 
   function applyConfig(raw) {
@@ -394,158 +352,81 @@ Item {
   Component.onCompleted: root.loadConfig()
   Component.onDestruction: root.close()
 
-  Process {
-    id: snapshotProc
+  JsonPollRunner {
+    id: snapshotRunner
+    active: false
+    autoStart: false
+    timeoutSec: 240
+    maxStdoutBytes: 262144
     clearEnvironment: true
-    property string stdoutBuf: ""
-    property string stderrBuf: ""
     property string mode: ""
-    property string rangeFrom: ""
-    property string rangeTo: ""
     property int token: 0
-    property bool overflow: false
 
-    stdout: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        if (snapshotProc.token !== root.snapToken || snapshotProc.overflow) return
-        var next = snapshotProc.stdoutBuf + chunk
-        if (next.length > 262144) {
-          snapshotProc.overflow = true
-          snapshotProc.stdoutBuf = ""
-          snapshotProc.signal(15)
-          snapKillTimer.start()
-          return
-        }
-        snapshotProc.stdoutBuf = next
-      }
-    }
-    stderr: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        if (snapshotProc.token !== root.snapToken) return
-        var next = snapshotProc.stderrBuf + chunk
-        if (next.length > 4096) {
-          snapshotProc.stderrBuf = next.slice(0, 4096)
-          return
-        }
-        snapshotProc.stderrBuf = next
-      }
-    }
-    onExited: function(exitCode) {
-      snapKillTimer.stop()
+    onExited: function(exitCode, stdoutText, stderrText) {
       root.refreshing = false
-      if (snapshotProc.token !== root.snapToken || !root.opened) return
-      var mode = snapshotProc.mode
-      var current = root.activeRange()
-      var stale = snapshotProc.rangeFrom !== ""
-          && (snapshotProc.rangeFrom !== current.from || snapshotProc.rangeTo !== current.to)
-      if (snapshotProc.overflow) {
+      if (snapshotRunner.token !== root.snapToken || !root.opened) return
+      var mode = snapshotRunner.mode
+      if (snapshotRunner.timedOut) {
         root.loading = false
-        if (root.stores.length === 0) root.errorText = "Output exceeded the limit"
+        if (root.stores.length === 0) root.errorText = "Timed out loading stores"
       } else if (exitCode !== 0) {
         root.loading = false
         if (root.stores.length === 0) {
-          var err = Model.plain(snapshotProc.stderrBuf, 160)
+          var err = Model.plain(stderrText, 160)
           root.errorText = err || "Could not load stores"
         }
-      } else if (!stale) {
-        root.applySnapshot(snapshotProc.stdoutBuf, mode)
+      } else {
+        root.applySnapshot(stdoutText, mode)
       }
 
       var follow = ""
-      if (stale) follow = "refresh"
-      else if (mode === "cache" && root.opened && !snapshotProc.overflow) follow = "refresh"
+      if (mode === "cache" && root.opened && !snapshotRunner.timedOut) follow = "refresh"
       else if (root.pendingRefresh) follow = "refresh"
       root.pendingRefresh = false
       if (follow) root.runSnapshot(follow)
     }
   }
 
-  Process {
-    id: monitorProc
+  JsonPollRunner {
+    id: monitorRunner
+    active: false
+    autoStart: false
+    timeoutSec: 60
+    maxStdoutBytes: 65536
     clearEnvironment: true
-    property string stdoutBuf: ""
-    property string stderrBuf: ""
     property string mode: ""
     property int token: 0
-    property bool overflow: false
 
-    stdout: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        if (monitorProc.token !== root.monitorToken || monitorProc.overflow) return
-        var next = monitorProc.stdoutBuf + chunk
-        if (next.length > 65536) {
-          monitorProc.overflow = true
-          monitorProc.stdoutBuf = ""
-          monitorProc.signal(15)
-          monitorKillTimer.start()
-          return
-        }
-        monitorProc.stdoutBuf = next
-      }
-    }
-    stderr: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        if (monitorProc.stderrBuf.length > 1024) return
-        monitorProc.stderrBuf += chunk
-      }
-    }
-    onExited: function(exitCode) {
-      monitorKillTimer.stop()
-      if (monitorProc.token !== root.monitorToken || !root.opened) return
+    onExited: function(exitCode, stdoutText) {
+      if (monitorRunner.token !== root.monitorToken || !root.opened) return
       var json = null
-      if (!monitorProc.overflow && exitCode === 0)
-        json = root.applyMonitor(monitorProc.stdoutBuf)
+      if (!monitorRunner.timedOut && exitCode === 0)
+        json = root.applyMonitor(stdoutText)
       else
         root.monitorLoading = false
       if ((!json || json.ok !== true) && (!root.monitor || root.monitor.ok !== true))
         root.monitor = { ok: false, error: "Could not read the monitor" }
       var follow = ""
-      if (monitorProc.mode === "cache" && json && json.cached === true) follow = "refresh"
+      if (monitorRunner.mode === "cache" && json && json.cached === true) follow = "refresh"
       else if (root.pendingMonitor) follow = "refresh"
       root.pendingMonitor = false
       if (follow) root.runMonitor(follow)
     }
   }
 
-  Process {
-    id: usageProc
+  JsonPollRunner {
+    id: usageRunner
+    active: false
+    autoStart: false
+    timeoutSec: 60
+    maxStdoutBytes: 262144
     clearEnvironment: true
-    property string stdoutBuf: ""
-    property string stderrBuf: ""
     property int token: 0
-    property bool overflow: false
 
-    stdout: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        if (usageProc.token !== root.usageToken || usageProc.overflow) return
-        var next = usageProc.stdoutBuf + chunk
-        if (next.length > 262144) {
-          usageProc.overflow = true
-          usageProc.stdoutBuf = ""
-          usageProc.signal(15)
-          usageKillTimer.start()
-          return
-        }
-        usageProc.stdoutBuf = next
-      }
-    }
-    stderr: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        if (usageProc.stderrBuf.length > 1024) return
-        usageProc.stderrBuf += chunk
-      }
-    }
-    onExited: function(exitCode) {
-      usageKillTimer.stop()
-      if (usageProc.token !== root.usageToken || !root.opened) return
-      if (!usageProc.overflow && exitCode === 0)
-        root.applyUsage(usageProc.stdoutBuf)
+    onExited: function(exitCode, stdoutText) {
+      if (usageRunner.token !== root.usageToken || !root.opened) return
+      if (!usageRunner.timedOut && exitCode === 0)
+        root.applyUsage(stdoutText)
       else
         root.usageLoading = false
       var again = root.pendingUsage
@@ -554,41 +435,19 @@ Item {
     }
   }
 
-  Process {
-    id: configProc
+  JsonPollRunner {
+    id: configRunner
+    active: false
+    autoStart: false
+    timeoutSec: 15
+    maxStdoutBytes: 16384
     clearEnvironment: true
-    property string stdoutBuf: ""
-    property string stderrBuf: ""
     property int token: 0
-    property bool overflow: false
 
-    stdout: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        if (configProc.token !== root.configToken || configProc.overflow) return
-        var next = configProc.stdoutBuf + chunk
-        if (next.length > 16384) {
-          configProc.overflow = true
-          configProc.stdoutBuf = ""
-          configProc.signal(15)
-          configKillTimer.start()
-          return
-        }
-        configProc.stdoutBuf = next
-      }
-    }
-    stderr: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        if (configProc.stderrBuf.length > 1024) return
-        configProc.stderrBuf += chunk
-      }
-    }
-    onExited: function(exitCode) {
-      configKillTimer.stop()
-      if (configProc.token !== root.configToken) return
-      if (exitCode === 0 && !configProc.overflow)
-        root.applyConfig(configProc.stdoutBuf)
+    onExited: function(exitCode, stdoutText) {
+      if (configRunner.token !== root.configToken) return
+      if (exitCode === 0 && !configRunner.timedOut)
+        root.applyConfig(stdoutText)
       if (root.pendingConfig && root.opened) {
         root.pendingConfig = false
         root.loadConfig()
@@ -596,30 +455,6 @@ Item {
         root.pendingConfig = false
       }
     }
-  }
-
-  Timer {
-    id: snapKillTimer
-    interval: 2000
-    onTriggered: if (snapshotProc.running) snapshotProc.signal(9)
-  }
-
-  Timer {
-    id: configKillTimer
-    interval: 2000
-    onTriggered: if (configProc.running) configProc.signal(9)
-  }
-
-  Timer {
-    id: monitorKillTimer
-    interval: 2000
-    onTriggered: if (monitorProc.running) monitorProc.signal(9)
-  }
-
-  Timer {
-    id: usageKillTimer
-    interval: 2000
-    onTriggered: if (usageProc.running) usageProc.signal(9)
   }
 
   Timer {

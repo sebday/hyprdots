@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Cloudflare ZonesView JSON for evo.cloudflare, fetched via monitor.day.technology.
+set -euo pipefail
+
+_bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_monitor_lib=""
+for _cand in \
+  "${_bin_dir}/../../../bin/evo-monitor-lib" \
+  "${EVOSHELL_BIN:-}/evo-monitor-lib" \
+  "${EVOSHELL_ROOT:-}/bin/evo-monitor-lib" \
+  "${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}/evo-monitor-lib"; do
+  if [[ -r "$_cand" ]]; then
+    _monitor_lib="$_cand"
+    break
+  fi
+done
+if [[ -z "$_monitor_lib" ]]; then
+  /usr/bin/jq -nc '{ok:false, error:"Missing evo-monitor-lib"}'
+  exit 1
+fi
+# shellcheck source=/dev/null
+source "$_monitor_lib"
+
+CLOUDFLARE_CACHE="${CLOUDFLARE_CACHE:-${EVOSHELL_CACHE}/cloudflare/status.json}"
+
+mode="${1:-status}"
+case "$mode" in
+cache)
+  [[ -f $CLOUDFLARE_CACHE && ! -L $CLOUDFLARE_CACHE ]] || exit 1
+  cat "$CLOUDFLARE_CACHE"
+  exit 0
+  ;;
+--fresh|fresh)
+  path="/api/cloudflare?fresh=1&wait=1"
+  ;;
+status|"")
+  path="/api/cloudflare?wait=1"
+  ;;
+*)
+  echo "usage: $0 [status|--fresh|cache]" >&2
+  exit 2
+  ;;
+esac
+
+if out="$(evo_monitor_request GET "$path" 2>/dev/null)" \
+  && /usr/bin/jq -e '.ok == true' <<<"$out" >/dev/null 2>&1; then
+  compact="$(/usr/bin/jq -c '.' <<<"$out")"
+  evo_monitor_cache_write "$CLOUDFLARE_CACHE" "$compact" || true
+  printf '%s\n' "$compact"
+  exit 0
+fi
+
+err=""
+if [[ -n "${out:-}" ]]; then
+  err="$(/usr/bin/jq -r '.error // empty' <<<"$out" 2>/dev/null || true)"
+fi
+/usr/bin/jq -nc --arg err "${err:-Could not reach monitor Cloudflare API}" '{ok:false, error:$err}'

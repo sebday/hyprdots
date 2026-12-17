@@ -1,5 +1,6 @@
 .pragma library
 .import qs.commons as Commons
+.import "../../commons/NumberFormat.js" as NumberFormat
 .import "Normalize.js" as Normalize
 .import "DateRange.js" as DateRange
 
@@ -36,15 +37,7 @@ function currency(p) {
 }
 
 function commaInt(n) {
-  var rounded = Math.round(n)
-  var neg = rounded < 0
-  var s = String(Math.abs(rounded))
-  var out = ""
-  for (var i = 0; i < s.length; i++) {
-    if (i > 0 && (s.length - i) % 3 === 0) out += ","
-    out += s.charAt(i)
-  }
-  return (neg ? "-" : "") + out
+  return NumberFormat.formatIntCommas(n)
 }
 
 function formatRevenue(val, symbol) {
@@ -456,6 +449,10 @@ function todayKpiCells(payload, metricId) {
     var spec = specs[i]
     var current = todayPoint(d, spec[0])
     var previous = pointOnDate(prevBarsFor(p, spec[0]), ago)
+    if (previous === null && d.prev && typeof d.prev === "object") {
+      var fallback = d.prev[spec[0]]
+      if (typeof fallback === "number" && isFinite(fallback)) previous = fallback
+    }
     var delta = pctDelta(current, previous)
     var compare = previous === null ? "" : versusText(formatSeriesValue(spec[0], previous, cur))
     out.push({

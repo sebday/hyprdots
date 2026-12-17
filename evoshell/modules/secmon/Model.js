@@ -1,5 +1,6 @@
 .pragma library
 .import "../../commons/TextUtil.js" as TextUtil
+.import "../../commons/NumberFormat.js" as NumberFormat
 
 var SEVERITIES = ["info", "low", "medium", "high", "critical"]
 var STALE_SEC = 3 * 3600
@@ -316,11 +317,5 @@ function targetAnchor(reportUrl, target) {
 }
 
 function formatCount(n) {
-  var digits = String(Math.max(0, Math.round(Number(n) || 0)))
-  var out = ""
-  for (var i = 0; i < digits.length; i++) {
-    if (i > 0 && (digits.length - i) % 3 === 0) out += ","
-    out += digits.charAt(i)
-  }
-  return out
+  return NumberFormat.formatIntCommas(Math.max(0, Number(n) || 0))
 }

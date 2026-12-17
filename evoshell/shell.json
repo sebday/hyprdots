@@ -134,17 +134,11 @@
     "stores": [
       {
         "key": "TGS",
-        "title": "TGS",
-        "adminSlug": "thegoodsheet-uk",
-        "barPrefix": "T ",
-        "sqliteKey": "tgs"
+        "title": "TGS"
       },
       {
         "key": "IN",
-        "title": "IN",
-        "adminSlug": "insulation-nation",
-        "barPrefix": "I ",
-        "sqliteKey": "in"
+        "title": "IN"
       }
     ]
   },

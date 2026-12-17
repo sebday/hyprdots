@@ -77,98 +77,9 @@ function parseGraphql(text) {
 
 // ---------------------------------------------------------------- endpoints
 
-function accountsUrl() { return API + "/accounts?per_page=50" }
 function zonesUrl() { return API + "/zones?per_page=50" }
-function workersUrl(acc) { return API + "/accounts/" + acc + "/workers/scripts" }
-// The Pages list endpoint rejects `per_page` outright ("Invalid list options
-// provided"), unlike every other list endpoint here. It must stay bare.
-function pagesUrl(acc) { return API + "/accounts/" + acc + "/pages/projects" }
-function r2Url(acc) { return API + "/accounts/" + acc + "/r2/buckets?per_page=100" }
-function d1Url(acc) { return API + "/accounts/" + acc + "/d1/database?per_page=100" }
-function kvUrl(acc) { return API + "/accounts/" + acc + "/storage/kv/namespaces?per_page=100" }
-function queuesUrl(acc) { return API + "/accounts/" + acc + "/queues" }
-
-// Live URLs. Custom domains come back for the whole account in one call, which
-// is the cheap half of the problem.
-function workersDomainsUrl(acc) { return API + "/accounts/" + acc + "/workers/domains" }
-function workersSubdomainUrl(acc) { return API + "/accounts/" + acc + "/workers/subdomain" }
-// The expensive half: whether <name>.<subdomain>.workers.dev is actually served
-// is per script, with no bulk endpoint. A script with it disabled would
-// otherwise be given a link that 404s, so this has to be asked for each one.
-function scriptSubdomainUrl(acc, name) {
-  return API + "/accounts/" + acc + "/workers/scripts/" + encodeURIComponent(name) + "/subdomain"
-}
-function graphqlUrl() { return API + "/graphql" }
+function zoneByNameUrl(name) { return API + "/zones?name=" + encodeURIComponent(name) }
 function purgeUrl(zoneId) { return API + "/zones/" + zoneId + "/purge_cache" }
-function zoneSettingsUrl(zoneId) { return API + "/zones/" + zoneId + "/settings" }
-function dnsRecordsUrl(zoneId) { return API + "/zones/" + zoneId + "/dns_records?per_page=200" }
-function dnssecUrl(zoneId) { return API + "/zones/" + zoneId + "/dnssec" }
-
-// ---------------------------------------------------------------- uptime
-
-// Probes every hostname given as an argument in parallel and prints one line
-// each: `<host> <curl exit> <http code> <seconds> <final url>`. Redirects are
-// followed so an Access-gated host lands on its login page and reads as up.
-// The hosts arrive as argv, never interpolated into the script.
-var healthScript = [
-  'probe() {',
-  '  local out rc',
-  '  out=$(curl -q -s -o /dev/null -L --max-redirs 5 --max-time 10 --proto "=https" --proto-redir "=http,https" \\',
-  '    -A "evoshell-uptime/1" -w "%{http_code} %{time_total} %{url_effective}" "https://$1/" 2>/dev/null)',
-  '  rc=$?',
-  '  printf "%s %s %s\\n" "$1" "$rc" "${out:-000 0 -}"',
-  '}',
-  'for h in "$@"; do probe "$h" & done',
-  'wait'
-].join("\n")
-
-function parseHealthLine(line) {
-  var parts = String(line || "").trim().split(/\s+/)
-  if (parts.length < 4) return null
-  return {
-    host: parts[0].toLowerCase(),
-    exitCode: parseInt(parts[1], 10) || 0,
-    httpCode: parseInt(parts[2], 10) || 0,
-    ms: Math.round((parseFloat(parts[3]) || 0) * 1000),
-    finalUrl: parts.length > 4 ? parts[4] : ""
-  }
-}
-
-// ---------------------------------------------------------------- graphql
-
-function isoDay(ms) { return new Date(ms).toISOString().slice(0, 10) }
-function isoStamp(ms) { return new Date(ms).toISOString().slice(0, 19) + "Z" }
-
-// One query covering every dataset the panel meters. Batched because each
-// GraphQL round trip costs about as much as the whole REST sweep.
-//
-// `zoneTag` is selected alongside the zone's groups: the zones array comes back
-// in an unspecified order, so correlating by position would silently attribute
-// one domain's traffic to another.
-function usageQuery(accountId, zoneIds, nowMs) {
-  var dayAgo = nowMs - 24 * 60 * 60 * 1000
-  var weekAgo = nowMs - 7 * 24 * 60 * 60 * 1000
-  var q = 'query{viewer{'
-  q += 'accounts(filter:{accountTag:"' + accountId + '"}){'
-  q += 'workersInvocationsAdaptive(limit:200,filter:{datetime_geq:"' + isoStamp(dayAgo) + '",datetime_leq:"' + isoStamp(nowMs) + '"})'
-  q += '{sum{requests errors subrequests}dimensions{scriptName}}'
-  q += 'workerHours:workersInvocationsAdaptive(limit:48,filter:{datetime_geq:"' + isoStamp(dayAgo) + '",datetime_leq:"' + isoStamp(nowMs) + '"})'
-  q += '{sum{requests}dimensions{datetimeHour}}'
-  q += 'r2StorageAdaptiveGroups(limit:100,filter:{datetime_geq:"' + isoStamp(dayAgo) + '",datetime_leq:"' + isoStamp(nowMs) + '"})'
-  q += '{max{payloadSize objectCount}dimensions{bucketName}}'
-  q += 'd1AnalyticsAdaptiveGroups(limit:100,filter:{datetime_geq:"' + isoStamp(dayAgo) + '",datetime_leq:"' + isoStamp(nowMs) + '"})'
-  q += '{sum{readQueries writeQueries rowsRead rowsWritten}dimensions{databaseId}}'
-  q += '}'
-  if (zoneIds && zoneIds.length > 0) {
-    var tags = zoneIds.map(function(id) { return '"' + id + '"' }).join(",")
-    q += 'zones(filter:{zoneTag_in:[' + tags + ']}){zoneTag '
-    q += 'httpRequests1dGroups(limit:60,filter:{date_geq:"' + isoDay(weekAgo) + '",date_leq:"' + isoDay(nowMs) + '"})'
-    q += '{dimensions{date}sum{requests bytes cachedRequests threats}}'
-    q += '}'
-  }
-  q += '}}'
-  return JSON.stringify({ query: q })
-}
 
 // ---------------------------------------------------------------- dashboard
 
@@ -212,6 +123,8 @@ function defaultLinuxProjectRoots(home, evoshellRoot) {
     roots.push(path)
   }
   if (home) {
+    add(home + "/Projects")
+    add(home + "/Work")
     add(home + "/projects")
     add(home + "/src")
     add(home + "/dev")
