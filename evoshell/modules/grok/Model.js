@@ -25,6 +25,8 @@ function emptyDetail() {
     fastToday: false,
     daily: [],
     modelSplit: [],
+    gemini: [],
+    geminiDaily: [],
     cycleDaysUsed: 0,
     cycleDaysTotal: 0,
     cycleProgress: 0,
@@ -73,6 +75,8 @@ function parsePayload(raw) {
 
   var detail = json.detail && typeof json.detail === "object" ? json.detail : emptyDetail()
   if (!Array.isArray(detail.modelSplit)) detail.modelSplit = []
+  if (!Array.isArray(detail.gemini)) detail.gemini = []
+  if (!Array.isArray(detail.geminiDaily)) detail.geminiDaily = []
   if (!Array.isArray(detail.daily)) detail.daily = []
 
   return {
@@ -110,39 +114,6 @@ function formatTokensStat(n) {
   return formatTokens(v)
 }
 
-function modelLabel(name) {
-  return String(name || "")
-    .replace(/^cursor-/, "")
-    .replace(/-/g, " ")
-}
-
-function includedModel(name) {
-  var key = String(name || "").toLowerCase()
-  return key.indexOf("grok") === 0 || key.indexOf("composer") === 0
-}
-
-function includedSplit(detail) {
-  var rows = detail && Array.isArray(detail.modelSplit) ? detail.modelSplit : []
-  var kept = []
-  var total = 0
-  var i
-  for (i = 0; i < rows.length; i++) {
-    var row = rows[i]
-    if (!row || !includedModel(row.model)) continue
-    var tokens = Number(row.tokens) || 0
-    kept.push({
-      model: row.model,
-      tokens: tokens,
-      percent: 0,
-      color: row.color
-    })
-    total += tokens
-  }
-  for (i = 0; i < kept.length; i++)
-    kept[i].percent = total > 0 ? kept[i].tokens / total * 100 : 0
-  return kept
-}
-
 function heatmapColors(accent) {
   var accentColor = String(accent || DEFAULT_HEATMAP_COLORS[1])
   return [
@@ -152,17 +123,6 @@ function heatmapColors(accent) {
     DEFAULT_HEATMAP_COLORS[3],
     DEFAULT_HEATMAP_COLORS[4]
   ]
-}
-
-function breakdownBarColor(palette, index) {
-  // cyan → sky → mauve (theme-adjacent, no grey or accent)
-  var colors = [
-    DEFAULT_HEATMAP_COLORS[2],
-    DEFAULT_HEATMAP_COLORS[3],
-    DEFAULT_HEATMAP_COLORS[4]
-  ]
-  var row = parseInt(index, 10) || 0
-  return colors[((row % colors.length) + colors.length) % colors.length]
 }
 
 function usageStageColor(percent, green, blue, orange, red) {
@@ -221,8 +181,44 @@ function requestValue(day) {
   return (Number(day.tokens) || 0) / requests
 }
 
+var chartDayCount = 14
+
+function isoDay(date) {
+  return date.getFullYear() + "-" + twoDigits(date.getMonth() + 1) + "-" + twoDigits(date.getDate())
+}
+
+// Last 14 local days, ending today. Missing days stay in the series at zero
+// so both charts keep the same bar width.
+function chartWindow(days) {
+  var byDate = {}
+  var i
+  var list = Array.isArray(days) ? days : []
+  for (i = 0; i < list.length; i++) {
+    var day = list[i]
+    var key = day && day.date ? String(day.date) : ""
+    if (key)
+      byDate[key] = day
+  }
+  var out = []
+  var cursor = new Date()
+  cursor.setHours(12, 0, 0, 0)
+  cursor.setDate(cursor.getDate() - (chartDayCount - 1))
+  for (i = 0; i < chartDayCount; i++) {
+    var dateKey = isoDay(cursor)
+    var found = byDate[dateKey]
+    out.push({
+      date: dateKey,
+      tokens: found ? (Number(found.tokens) || 0) : 0,
+      requests: found ? (Number(found.requests) || 0) : 0,
+      today: i === chartDayCount - 1
+    })
+    cursor.setDate(cursor.getDate() + 1)
+  }
+  return out
+}
+
 function barsFor(detail, todayColor, dayColor, valueOf) {
-  var days = detail && Array.isArray(detail.daily) ? detail.daily : []
+  var days = chartWindow(detail && detail.daily)
   var max = 0
   var i
   var values = []
@@ -325,9 +321,78 @@ function showTokens(detail) {
   return !!(detail.tokensTotal || detail.tokensToday)
 }
 
-function hasModelDetails(detail) {
-  if (!detail || typeof detail !== "object") return false
-  return (Array.isArray(detail.modelSplit) && detail.modelSplit.length > 0) || detail.onDemand === true
+function twoDigits(n) {
+  var v = parseInt(n, 10) || 0
+  return (v < 10 ? "0" : "") + v
+}
+
+function resetLabel(iso) {
+  var text = String(iso || "")
+  if (!text) return ""
+  var date = new Date(text)
+  if (isNaN(date.getTime())) return ""
+  var diff = date.getTime() - Date.now()
+  if (diff < 36 * 3600 * 1000 && diff > -60000)
+    return "Resets " + twoDigits(date.getHours()) + ":" + twoDigits(date.getMinutes())
+  var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+  return "Resets " + date.getDate() + " " + months[date.getMonth()]
+}
+
+function remainingStageColor(percent, green, blue, orange, red) {
+  var left = Number(percent) || 0
+  if (left <= 25) return red
+  if (left <= 50) return orange
+  if (left <= 75) return blue
+  return green
+}
+
+function daysUntil(iso) {
+  var date = new Date(String(iso || ""))
+  if (isNaN(date.getTime())) return -1
+  var diff = date.getTime() - Date.now()
+  if (diff <= 0) return 0
+  return Math.ceil(diff / 86400000)
+}
+
+function geminiDaysLeft(detail) {
+  var rows = detail && Array.isArray(detail.gemini) ? detail.gemini : []
+  var i
+  for (i = 0; i < rows.length; i++) {
+    var row = rows[i]
+    if (!row || row.group !== "Gemini" || row.label !== "week") continue
+    return daysUntil(row.resetAt)
+  }
+  return -1
+}
+
+function geminiDailyBars(detail, todayColor, dayColor) {
+  return dailyBars({ daily: detail && detail.geminiDaily }, todayColor, dayColor)
+}
+
+function geminiRequestBars(detail, todayColor, dayColor) {
+  return requestBars({ daily: detail && detail.geminiDaily }, todayColor, dayColor)
+}
+
+function geminiWeeks(detail) {
+  var rows = detail && Array.isArray(detail.gemini) ? detail.gemini : []
+  var out = []
+  var i
+  for (i = 0; i < rows.length; i++) {
+    var row = rows[i]
+    if (!row || String(row.label || "") !== "week") continue
+    var name = plain(row.group || "Gemini", 16)
+    if (!name) continue
+    var remaining = Number(row.remaining)
+    if (isNaN(remaining)) continue
+    if (remaining < 0) remaining = 0
+    if (remaining > 100) remaining = 100
+    out.push({
+      label: name,
+      remaining: remaining,
+      resetLabel: resetLabel(row.resetAt)
+    })
+  }
+  return out
 }
 
 function cycleDaysLeft(data) {

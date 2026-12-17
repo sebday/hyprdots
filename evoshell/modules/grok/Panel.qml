@@ -45,8 +45,10 @@ Panel {
   readonly property bool hasData: data.ok === true
   readonly property bool isError: !loading && !hasData && data.error !== ""
   readonly property bool showTokens: hasData && Model.showTokens(detail)
-  readonly property bool hasModelDetails: hasData && Model.hasModelDetails(detail)
-  readonly property var modelSplit: Model.includedSplit(detail)
+  readonly property var geminiWeeks: Model.geminiWeeks(detail)
+  readonly property int geminiDaysLeft: Model.geminiDaysLeft(detail)
+  readonly property var geminiDailyBars: Model.geminiDailyBars(detail, themeOrange, cursorColor)
+  readonly property var geminiRequestBars: Model.geminiRequestBars(detail, themeOrange, cursorColor)
   readonly property var dailyBars: Model.dailyBars(detail, themeOrange, cursorColor)
   readonly property var requestBars: Model.requestBars(detail, themeOrange, cursorColor)
   readonly property color cycleColor: Model.cycleColor(detail, palette)
@@ -55,7 +57,7 @@ Panel {
   readonly property color themeBlue: hostWidget ? hostWidget.themeBlue : Theme.ansiFallback("blue")
   readonly property color themeOrange: hostWidget ? hostWidget.themeOrange : Theme.ansiFallback("orange")
   readonly property color themeRed: hostWidget ? hostWidget.themeRed : Theme.ansiFallback("red")
-  readonly property color cursorGaugeColor: Model.usageStageColor(shownCursorPercent, themeGreen, themeBlue, themeOrange, themeRed)
+  readonly property real includedLeft: Math.max(0, Math.min(100, 100 - (Number(shownCursorPercent) || 0)))
   readonly property int cycleDaysUsed: parseInt(data.cycleDaysUsed, 10) || 0
   readonly property int cycleDaysTotal: parseInt(data.cycleDaysTotal, 10) || 0
   readonly property bool iconActive: Model.iconActive(data)
@@ -199,7 +201,7 @@ Panel {
     centerOnBar: true
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Theme.space(380))
-    contentHeight: panel.fittedContentHeight(column.implicitHeight, Theme.space(520))
+    contentHeight: panel.fittedContentHeight(column.implicitHeight, Theme.space(640))
 
     PanelKeyCatcher {
       id: keyCatcher
@@ -238,7 +240,7 @@ Panel {
             PanelHero {
               id: hero
               width: parent.width
-              title: "Grok"
+              title: "Grok · Gemini"
               meta: root.heroMeta
               foreground: root.foreground
               fontFamily: root.fontFamily
@@ -297,14 +299,14 @@ Panel {
               loading: root.loading
               value: root.loading ? "…" : String(Model.cycleDaysLeft(root.data))
               cycleSuffix: ""
-              label: "billing"
+              label: "days left"
               valueColor: root.cycleColor
               foreground: root.foreground
               dim: root.dim
               fontFamily: root.fontFamily
               showCycleChart: true
               cycleDaysTotal: root.cycleDaysTotal
-              cycleDaysUsed: root.cycleDaysUsed
+              cycleDaysUsed: Model.cycleDaysLeft(root.data)
             }
 
             PanelStatTile {
@@ -325,184 +327,182 @@ Panel {
                 ? (parent.width - parent.spacing * (root.usageStatTileCount - 1)) / root.usageStatTileCount
                 : parent.width
               loading: root.loading
-              value: Math.round(root.shownCursorPercent) + "%"
-              label: "Included"
+              value: Math.round(root.includedLeft) + "%"
+              label: "grok"
               valueColor: root.foreground
-              progressColor: root.cursorGaugeColor
+              progressColor: Model.remainingStageColor(root.includedLeft, root.themeGreen, root.themeBlue, root.themeOrange, root.themeRed)
               foreground: root.foreground
               dim: root.dim
               fontFamily: root.fontFamily
               showCycleChart: true
               cycleDaysTotal: 100
-              cycleDaysUsed: root.shownCursorPercent
+              cycleDaysUsed: root.includedLeft
             }
 
           }
 
-          Item {
-            id: usageChart
-            width: parent.width
-            height: usageSpark.chartHeight
-            visible: !root.isError && root.dailyBars.length > 1
-
-            property int hoveredIndex: -1
-
-            SparklineChart {
-              id: usageSpark
-              anchors.fill: parent
-              chartHeight: Theme.space(48)
-              barSpacing: Math.max(1, Theme.space(2))
-              fillWidth: true
-              showEmptyLabel: false
-              bars: root.dailyBars
-              overlayBars: root.requestBars
-              overlayColor: root.foreground
-            }
-
-            MouseArea {
-              anchors.fill: parent
-              hoverEnabled: true
-              acceptedButtons: Qt.NoButton
-              z: 2
-              onContainsMouseChanged: syncHover()
-              onPositionChanged: syncHover()
-
-              function syncHover() {
-                var n = root.dailyBars.length
-                var stride = usageSpark.effectiveBarWidth + usageSpark.scaledBarSpacing
-                if (!containsMouse || n <= 0 || stride <= 0) {
-                  usageChart.hoveredIndex = -1
-                  return
-                }
-                var index = Math.floor(mouseX / stride)
-                if (index < 0)
-                  index = 0
-                if (index >= n)
-                  index = n - 1
-                usageChart.hoveredIndex = index
-              }
-            }
-
-            PanelToolTip {
-              readonly property var bar: usageChart.hoveredIndex >= 0
-                ? (root.dailyBars[usageChart.hoveredIndex] || null)
-                : null
-              visible: bar !== null
-              delay: 0
-              margins: 0
-              text: Model.chartDayTip(bar)
-              fontFamily: root.fontFamily
-
-              x: {
-                if (!bar)
-                  return 0
-                var slot = usageSpark.effectiveBarWidth
-                var cellX = usageChart.hoveredIndex * (slot + usageSpark.scaledBarSpacing)
-                var raw = cellX + (slot - implicitWidth) / 2
-                var limit = Math.max(0, usageChart.width - implicitWidth)
-                return Math.round(Math.max(0, Math.min(raw, limit)))
-              }
-              y: Math.round(-implicitHeight - Theme.space(4))
-            }
+          DayUsageChart {
+            bars: root.dailyBars
+            overlay: root.requestBars
           }
 
           Item {
-            id: breakdownBlock
+            id: weekHost
             width: parent.width
-            height: breakdownColumn.implicitHeight
-            visible: !root.isError && root.hasModelDetails && root.modelSplit.length > 0
+            implicitHeight: weekRow.implicitHeight
+            height: weekRow.implicitHeight
+            visible: !root.isError && weekHost.tileCount > 0
+            readonly property int tileCount: (root.geminiDaysLeft >= 0 ? 1 : 0) + root.geminiWeeks.length
+            readonly property real tileWidth: tileCount > 0
+              ? (width - weekRow.spacing * Math.max(0, tileCount - 1)) / tileCount
+              : width
 
-            Column {
-              id: breakdownColumn
+            Row {
+              id: weekRow
               width: parent.width
-              spacing: Theme.space(12)
+              spacing: Theme.space(16)
 
-              Repeater {
-                model: root.modelSplit
-
-                Column {
-                  required property var modelData
-                  required property int index
-                  width: breakdownColumn.width
-                  spacing: Theme.spacing.xs
-
-                  readonly property color barColor: Model.breakdownBarColor(root.palette, index)
-
-                  Item {
-                    width: parent.width
-                    height: 4
-
-                    Rectangle {
-                      anchors.fill: parent
-                      radius: Theme.cornerRadius
-                      color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
-                    }
-
-                    Rectangle {
-                      height: parent.height
-                      width: parent.width * Math.max(0, Math.min(1, modelData.percent / 100))
-                      radius: Theme.cornerRadius
-                      color: barColor
-                      opacity: 0.85
-                    }
-                  }
-
-                  Row {
-                    width: parent.width
-                    spacing: Theme.space(12)
-
-                    Text {
-                      textFormat: Text.PlainText
-                      width: parent.width - detailText.implicitWidth - parent.spacing
-                      text: Model.modelLabel(modelData.model)
-                      color: root.palette[0]
-                      font.family: root.fontFamily
-                      font.pixelSize: Theme.font.caption
-                      font.bold: true
-                      elide: Text.ElideRight
-                    }
-
-                    Text {
-                      textFormat: Text.PlainText
-                      id: detailText
-                      text: root.loading
-                        ? "…"
-                        : Math.round(modelData.percent) + "% · "
-                          + Model.formatTokens(modelData.tokens)
-                      color: root.palette[0]
-                      font.family: root.fontFamily
-                      font.pixelSize: Theme.font.caption
-                      font.bold: true
-                    }
-                  }
-                }
-              }
-
-              Row {
-                width: parent.width
-                visible: root.detail.onDemand === true
-                spacing: Theme.spacing.sm
-
-                Text {
-                  textFormat: Text.PlainText
-                  text: "On-demand usage enabled"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Theme.font.bodySmall
-                }
-
-                StatusPill {
-                  visible: root.detail.onDemandUsed > 0
-                  text: Number(root.detail.onDemandUsed).toLocaleString() + " used"
-                  textColor: root.accent
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                }
+              PanelStatTile {
+                visible: root.geminiDaysLeft >= 0
+                width: weekHost.tileWidth
+                loading: root.loading
+                value: String(root.geminiDaysLeft)
+                label: "days left"
+                valueColor: root.cycleColor
+                progressColor: Model.remainingStageColor(
+                  root.geminiDaysLeft / 7 * 100,
+                  root.themeGreen, root.themeBlue, root.themeOrange, root.themeRed)
+                foreground: root.foreground
+                dim: root.dim
+                fontFamily: root.fontFamily
+                showCycleChart: true
+                cycleDaysTotal: 7
+                cycleDaysUsed: root.geminiDaysLeft
               }
             }
+
+            Repeater {
+              model: root.geminiWeeks
+
+              QuotaTile {
+                required property var modelData
+                parent: weekRow
+                quota: modelData
+                width: weekHost.tileWidth
+              }
+            }
+          }
+
+          DayUsageChart {
+            bars: root.geminiDailyBars
+            overlay: root.geminiRequestBars
           }
         }
       }
+    }
+  }
+
+  component DayUsageChart: Item {
+    id: dayChart
+
+    property var bars: []
+    property var overlay: []
+
+    width: parent ? parent.width : implicitWidth
+    height: spark.chartHeight
+    visible: !root.isError && dayChart.bars.length > 1
+
+    property int hoveredIndex: -1
+
+    SparklineChart {
+      id: spark
+      anchors.fill: parent
+      chartHeight: Theme.space(48)
+      barSpacing: Math.max(1, Theme.space(2))
+      fillWidth: true
+      showEmptyLabel: false
+      bars: dayChart.bars
+      overlayBars: dayChart.overlay
+      overlayColor: root.foreground
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      acceptedButtons: Qt.NoButton
+      z: 2
+      onContainsMouseChanged: syncHover()
+      onPositionChanged: syncHover()
+
+      function syncHover() {
+        var n = dayChart.bars.length
+        var stride = spark.effectiveBarWidth + spark.scaledBarSpacing
+        if (!containsMouse || n <= 0 || stride <= 0) {
+          dayChart.hoveredIndex = -1
+          return
+        }
+        var index = Math.floor(mouseX / stride)
+        if (index < 0)
+          index = 0
+        if (index >= n)
+          index = n - 1
+        dayChart.hoveredIndex = index
+      }
+    }
+
+    PanelToolTip {
+      readonly property var bar: dayChart.hoveredIndex >= 0
+        ? (dayChart.bars[dayChart.hoveredIndex] || null)
+        : null
+      visible: bar !== null
+      delay: 0
+      margins: 0
+      text: Model.chartDayTip(bar)
+      fontFamily: root.fontFamily
+
+      x: {
+        if (!bar)
+          return 0
+        var slot = spark.effectiveBarWidth
+        var cellX = dayChart.hoveredIndex * (slot + spark.scaledBarSpacing)
+        var raw = cellX + (slot - implicitWidth) / 2
+        var limit = Math.max(0, dayChart.width - implicitWidth)
+        return Math.round(Math.max(0, Math.min(raw, limit)))
+      }
+      y: Math.round(-implicitHeight - Theme.space(4))
+    }
+  }
+
+  component QuotaTile: Item {
+    id: quotaTile
+
+    property var quota: null
+
+    implicitHeight: root.statTileHeight
+
+    PanelStatTile {
+      anchors.fill: parent
+      loading: root.loading
+      value: quotaTile.quota ? Math.round(quotaTile.quota.remaining) + "%" : ""
+      label: quotaTile.quota ? quotaTile.quota.label : ""
+      valueColor: root.foreground
+      progressColor: Model.remainingStageColor(
+        quotaTile.quota ? quotaTile.quota.remaining : 0,
+        root.themeGreen, root.themeBlue, root.themeOrange, root.themeRed)
+      foreground: root.foreground
+      dim: root.dim
+      fontFamily: root.fontFamily
+      showCycleChart: true
+      cycleDaysTotal: 100
+      cycleDaysUsed: quotaTile.quota ? quotaTile.quota.remaining : 0
+    }
+
+    HoverHandler { id: quotaHover }
+
+    PanelToolTip {
+      visible: quotaHover.hovered && quotaTile.quota && quotaTile.quota.resetLabel !== ""
+      text: quotaTile.quota ? quotaTile.quota.resetLabel : ""
+      fontFamily: root.fontFamily
     }
   }
 

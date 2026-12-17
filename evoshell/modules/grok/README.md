@@ -1,6 +1,6 @@
 # Grok
 
-EvoShell bar widget for included Grok usage and the billing cycle: the weekly included pool, Grok and Composer tokens, and the days left in the billing cycle. Under the gauge, one chart shows each day of the cycle. The bars are that day's total tokens and the line is tokens per request. Today is the orange bar. Completed days are cached, and today is measured again on refresh. The bar tooltip says when today is heavy or Fast is on. The header and middle-click open https://grok.com/dashboard/billing in a new Brave window. Usage still comes from the Cursor session on this machine.
+EvoShell bar widget for included Grok usage and the billing cycle: the weekly included pool, Grok and Composer tokens, and the days left in the billing cycle. Under the gauge, one chart shows the last 14 days. The bars are that day's total tokens and the line is tokens per request. Today is the orange bar. Completed days are cached, and today is measured again on refresh. The billing tile is days left in the Grok cycle, and the grok tile is the percent of the weekly pool still left. Below that chart, Gemini days left sits beside Gemini and Claude. Gemini days left counts to the weekly reset, not the Grok billing date. A second chart under those boxes is Gemini tokens per day for the same 14 days, from local Antigravity transcripts. Hover a box for when it resets, and a bar for that day's share. The bar tooltip says when today is heavy or Fast is on. The header and middle-click open https://grok.com/dashboard/billing in a new Brave window. Grok usage still comes from the Cursor session on this machine.
 
 ## Install
 
@@ -10,6 +10,7 @@ EvoShell discovers `modules/grok/manifest.json` at startup. Add `{ "id": "evo.gr
 
 - `curl`, `jq` and `/usr/bin/python3`
 - Cursor CLI or the Cursor IDE signed in on this machine
+- `agy` at `~/.local/bin/agy` or on `PATH`, signed in, for the Gemini quota boxes
 
 ## Auth
 
@@ -52,4 +53,4 @@ evo ipc evo.grok refresh
 - `$EVOSHELL_CACHE/cursor/record.json`
 - `$EVOSHELL_STATE/cursor/usage.json`
 
-Network: https://cursor.com/api/usage-summary, https://cursor.com/api/dashboard/get-current-period-usage for the weekly included percent, and https://cursor.com/api/dashboard/get-aggregated-usage-events.
+Network: https://cursor.com/api/usage-summary, https://cursor.com/api/dashboard/get-current-period-usage for the weekly included percent, and https://cursor.com/api/dashboard/get-aggregated-usage-events. Gemini quota is `agy usage --json`.
