@@ -24,9 +24,6 @@ Item {
   property var payloads: ({})
   property int storeIdx: 0
   property string metric: "revenue"
-  property string rangePreset: "today"
-  property string rangeFrom: Model.rangeForPreset("today").from
-  property string rangeTo: Model.rangeForPreset("today").to
   property bool loading: false
   property bool refreshing: false
   property string errorText: ""
@@ -36,6 +33,14 @@ Item {
   property bool pendingConfig: false
   property int snapToken: 0
   property int configToken: 0
+  property int monitorToken: 0
+  property var monitor: ({})
+  property bool monitorLoading: false
+  property bool pendingMonitor: false
+  property int usageToken: 0
+  property string usageRaw: ""
+  property bool usageLoading: false
+  property bool pendingUsage: false
   property var palette: ({})
   // Empty shows every open store. A name click shows only that store.
   property string focusKey: ""
@@ -78,6 +83,8 @@ Item {
   }
 
   readonly property string statusScript: fromUrl("bin/shopify-status")
+  readonly property string monitorScript: fromUrl("bin/monitor-status")
+  readonly property string usageScript: fromUrl("../grok/bin/cursor-usage")
   readonly property string panelRun: fromUrl("bin/panel-run")
   readonly property string panelConfig: fromUrl("bin/panel-config")
 
@@ -124,19 +131,8 @@ Item {
   }
 
   function activeRange() {
-    if (root.rangePreset) {
-      var presetRange = Model.rangeForPreset(root.rangePreset)
-      if (presetRange && presetRange.from && presetRange.to) return presetRange
-    }
-    return { from: root.rangeFrom, to: root.rangeTo }
-  }
-
-  function chooseRange(preset, from, to) {
-    if (!Model.parseIso(from) || !Model.parseIso(to) || from > to) return
-    root.rangePreset = String(preset || "")
-    root.rangeFrom = from
-    root.rangeTo = to
-    root.runSnapshot("refresh")
+    var day = Model.isoToday()
+    return { from: day, to: day }
   }
 
   function stepMetric(dir) {
@@ -157,7 +153,7 @@ Item {
     root.ensureMetric()
   }
 
-  // One focused store fills the panel. No focus keeps the side-by-side pair.
+  // One focused store fills the left column. No focus stacks the open pair.
   readonly property var displayColumns: {
     var cols = root.columns
     var key = root.focusKey
@@ -198,6 +194,8 @@ Item {
       root.pollStarted = true
       root.loading = root.stores.length === 0
       root.runSnapshot("cache")
+      root.runMonitor("cache")
+      root.runUsage()
     }
   }
 
@@ -207,8 +205,12 @@ Item {
     root.pollStarted = false
     root.pendingRefresh = false
     root.pendingConfig = false
+    root.pendingMonitor = false
+    root.pendingUsage = false
     root.snapToken += 1
     root.configToken += 1
+    root.monitorToken += 1
+    root.usageToken += 1
     if (snapshotProc.running) {
       snapshotProc.signal(15)
       snapKillTimer.start()
@@ -216,6 +218,14 @@ Item {
     if (configProc.running) {
       configProc.signal(15)
       configKillTimer.start()
+    }
+    if (monitorProc.running) {
+      monitorProc.signal(15)
+      monitorKillTimer.start()
+    }
+    if (usageProc.running) {
+      usageProc.signal(15)
+      usageKillTimer.start()
     }
     root.closingFromHost = false
   }
@@ -231,6 +241,78 @@ Item {
 
   function refresh() {
     root.runSnapshot("refresh")
+    root.runMonitor("refresh")
+    root.runUsage()
+  }
+
+  function usageEnv() {
+    var env = root.childEnv()
+    var home = env.HOME || ""
+    var prefix = home !== "" ? home + "/.local/bin:" + home + "/.local/share/mise/shims:" : ""
+    env.PATH = prefix + "/usr/bin:/bin"
+    return env
+  }
+
+  function runUsage() {
+    if (!root.usageScript || !root.panelRun) return
+    if (usageProc.running) {
+      root.pendingUsage = true
+      return
+    }
+    root.usageToken += 1
+    usageProc.token = root.usageToken
+    usageProc.overflow = false
+    usageProc.stdoutBuf = ""
+    usageProc.stderrBuf = ""
+    usageProc.environment = root.usageEnv()
+    usageProc.command = [
+      "/usr/bin/python3", "-I", "-S", root.panelRun,
+      "/usr/bin/bash", root.usageScript
+    ]
+    if (!root.usageRaw) root.usageLoading = true
+    usageProc.running = true
+  }
+
+  function applyUsage(raw) {
+    var json
+    try { json = JSON.parse(String(raw || "")) } catch (e) { return null }
+    var bad = !json || json.class === "error" || !json.detail
+    if (!bad) root.usageRaw = String(raw)
+    else if (!root.usageRaw) root.usageRaw = String(raw || "")
+    root.usageLoading = false
+    return json
+  }
+
+  function runMonitor(mode) {
+    if (mode !== "cache" && mode !== "refresh") return
+    if (!root.monitorScript || !root.panelRun) return
+    if (monitorProc.running) {
+      if (mode === "refresh") root.pendingMonitor = true
+      return
+    }
+    root.monitorToken += 1
+    monitorProc.token = root.monitorToken
+    monitorProc.mode = mode
+    monitorProc.overflow = false
+    monitorProc.stdoutBuf = ""
+    monitorProc.stderrBuf = ""
+    monitorProc.environment = root.childEnv()
+    monitorProc.command = [
+      "/usr/bin/python3", "-I", "-S", root.panelRun,
+      "/usr/bin/bash", root.monitorScript, mode
+    ]
+    if (!root.monitor || root.monitor.ok !== true) root.monitorLoading = true
+    monitorProc.running = true
+  }
+
+  function applyMonitor(raw) {
+    var json
+    try { json = JSON.parse(String(raw || "")) } catch (e) { return null }
+    if (json && json.ok === true) root.monitor = json
+    else if (!root.monitor || root.monitor.ok !== true)
+      root.monitor = json || { ok: false, error: "Could not read the monitor" }
+    root.monitorLoading = false
+    return json
   }
 
   function runSnapshot(mode) {
@@ -381,6 +463,98 @@ Item {
   }
 
   Process {
+    id: monitorProc
+    clearEnvironment: true
+    property string stdoutBuf: ""
+    property string stderrBuf: ""
+    property string mode: ""
+    property int token: 0
+    property bool overflow: false
+
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) {
+        if (monitorProc.token !== root.monitorToken || monitorProc.overflow) return
+        var next = monitorProc.stdoutBuf + chunk
+        if (next.length > 65536) {
+          monitorProc.overflow = true
+          monitorProc.stdoutBuf = ""
+          monitorProc.signal(15)
+          monitorKillTimer.start()
+          return
+        }
+        monitorProc.stdoutBuf = next
+      }
+    }
+    stderr: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) {
+        if (monitorProc.stderrBuf.length > 1024) return
+        monitorProc.stderrBuf += chunk
+      }
+    }
+    onExited: function(exitCode) {
+      monitorKillTimer.stop()
+      if (monitorProc.token !== root.monitorToken || !root.opened) return
+      var json = null
+      if (!monitorProc.overflow && exitCode === 0)
+        json = root.applyMonitor(monitorProc.stdoutBuf)
+      else
+        root.monitorLoading = false
+      if ((!json || json.ok !== true) && (!root.monitor || root.monitor.ok !== true))
+        root.monitor = { ok: false, error: "Could not read the monitor" }
+      var follow = ""
+      if (monitorProc.mode === "cache" && json && json.cached === true) follow = "refresh"
+      else if (root.pendingMonitor) follow = "refresh"
+      root.pendingMonitor = false
+      if (follow) root.runMonitor(follow)
+    }
+  }
+
+  Process {
+    id: usageProc
+    clearEnvironment: true
+    property string stdoutBuf: ""
+    property string stderrBuf: ""
+    property int token: 0
+    property bool overflow: false
+
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) {
+        if (usageProc.token !== root.usageToken || usageProc.overflow) return
+        var next = usageProc.stdoutBuf + chunk
+        if (next.length > 262144) {
+          usageProc.overflow = true
+          usageProc.stdoutBuf = ""
+          usageProc.signal(15)
+          usageKillTimer.start()
+          return
+        }
+        usageProc.stdoutBuf = next
+      }
+    }
+    stderr: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) {
+        if (usageProc.stderrBuf.length > 1024) return
+        usageProc.stderrBuf += chunk
+      }
+    }
+    onExited: function(exitCode) {
+      usageKillTimer.stop()
+      if (usageProc.token !== root.usageToken || !root.opened) return
+      if (!usageProc.overflow && exitCode === 0)
+        root.applyUsage(usageProc.stdoutBuf)
+      else
+        root.usageLoading = false
+      var again = root.pendingUsage
+      root.pendingUsage = false
+      if (again) root.runUsage()
+    }
+  }
+
+  Process {
     id: configProc
     clearEnvironment: true
     property string stdoutBuf: ""
@@ -437,11 +611,27 @@ Item {
   }
 
   Timer {
+    id: monitorKillTimer
+    interval: 2000
+    onTriggered: if (monitorProc.running) monitorProc.signal(9)
+  }
+
+  Timer {
+    id: usageKillTimer
+    interval: 2000
+    onTriggered: if (usageProc.running) usageProc.signal(9)
+  }
+
+  Timer {
     id: pollTimer
     interval: Math.max(60000, root.pollIntervalMinutes * 60 * 1000)
     repeat: true
     running: root.opened && root.pollStarted
-    onTriggered: root.runSnapshot("refresh")
+    onTriggered: {
+      root.runSnapshot("refresh")
+      root.runMonitor("refresh")
+      root.runUsage()
+    }
   }
 
   // Store border colours are not on the Color singleton. Re-read them when
@@ -457,11 +647,11 @@ Item {
   FloatingWindow {
     id: dashWindow
     visible: root.opened
-    title: "evo.shopify"
+    title: "Dashboard"
     color: root.colBg
-    implicitWidth: 1280
-    implicitHeight: 760
-    minimumSize: Qt.size(900, 540)
+    implicitWidth: 1440
+    implicitHeight: 900
+    minimumSize: Qt.size(1180, 720)
 
     onVisibleChanged: {
       if (visible)
@@ -498,11 +688,6 @@ Item {
       }
 
       Keys.onEscapePressed: function(event) {
-        if (rangePicker.open) {
-          rangePicker.open = false
-          event.accepted = true
-          return
-        }
         root.dismiss()
         event.accepted = true
       }
@@ -535,75 +720,146 @@ Item {
         }
       }
 
-      Text {
-          anchors.centerIn: parent
-          visible: root.columns.length === 0
-          textFormat: Text.PlainText
-          text: root.loading ? "Loading…" : (root.errorText || "No stores")
-          color: root.loading ? root.colMuted : root.colWarn
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.subtitle
-          horizontalAlignment: Text.AlignHCenter
-        }
-
-        Text {
-          anchors.horizontalCenter: parent.horizontalCenter
-          anchors.top: parent.verticalCenter
-          anchors.topMargin: Theme.space(28)
-          visible: root.columns.length === 0 && !root.loading
-          width: Math.min(parent.width - Theme.space(48), Theme.space(520))
-          wrapMode: Text.WordWrap
-          textFormat: Text.PlainText
-          text: "Set shopify.apiUrl in evoshell config and pass insert apps/daymarketing-data/api-token."
-          color: root.colMuted
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.body
-          horizontalAlignment: Text.AlignHCenter
-        }
-
-        MouseArea {
+        Flickable {
+          id: page
           anchors.fill: parent
-          visible: rangePicker.open
-          z: 4
-          onPressed: function(mouse) {
-            rangePicker.open = false
-            mouse.accepted = true
+          clip: true
+          contentWidth: width
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: split.stacked && contentHeight > height
+          contentHeight: split.stacked ? Math.max(height, split.stackedBody) : height
+
+          ScrollBar.vertical: ScrollBar {
+            policy: page.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
           }
-        }
 
         Item {
-          id: toolbar
+          id: split
+          width: page.width
+          height: page.contentHeight
+          readonly property int gap: Theme.space(16)
+          // Side by side at the usual tiled width. Stack only when the window is about half of that.
+          readonly property bool stacked: width < Theme.space(960)
+          readonly property int paneWidth: stacked ? width : Math.max(1, Math.floor((width - gap) / 2))
+          readonly property int storeCount: root.displayColumns ? root.displayColumns.length : 0
+          readonly property int storeGap: Theme.space(12)
+          readonly property int stackedStoreSlot: Theme.space(340)
+          readonly property int stackedStoresHeight: storeCount > 0
+            ? storeCount * stackedStoreSlot + storeGap * Math.max(0, storeCount - 1)
+            : 0
+          readonly property int stackedBody: stackedStoresHeight
+            + (stackedStoresHeight > 0 ? gap : 0)
+            + monitorCol.contentHeight
+          onStackedChanged: page.contentY = 0
+
+          Item {
+            id: storesPane
+            anchors.left: parent.left
+            anchors.top: parent.top
+            width: split.paneWidth
+            height: split.stacked
+              ? (root.columns.length === 0 ? parent.height : 0)
+              : parent.height
+
+            Text {
+              anchors.centerIn: parent
+              visible: root.columns.length === 0
+              textFormat: Text.PlainText
+              text: root.loading ? "Loading…" : (root.errorText || "No stores")
+              color: root.loading ? root.colMuted : root.colWarn
+              font.family: root.fontFamily
+              font.pixelSize: Theme.font.subtitle
+              horizontalAlignment: Text.AlignHCenter
+            }
+
+            Text {
+              anchors.horizontalCenter: parent.horizontalCenter
+              anchors.top: parent.verticalCenter
+              anchors.topMargin: Theme.space(28)
+              visible: root.columns.length === 0 && !root.loading
+              width: Math.min(parent.width - Theme.space(24), Theme.space(420))
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              text: "Set shopify.apiUrl in evoshell config and pass insert apps/daymarketing-data/api-token."
+              color: root.colMuted
+              font.family: root.fontFamily
+              font.pixelSize: Theme.font.body
+              horizontalAlignment: Text.AlignHCenter
+            }
+          }
+
+          MonitorColumn {
+            id: monitorCol
+            anchors.left: split.stacked ? parent.left : storesPane.right
+            anchors.leftMargin: split.stacked ? 0 : split.gap
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.topMargin: split.stacked && root.columns.length > 0 ? split.stackedStoresHeight + split.gap : 0
+            height: split.stacked ? Math.max(1, contentHeight) : Math.max(1, parent.height - anchors.topMargin)
+            snapshot: root.monitor
+            loading: root.monitorLoading
+            usageRaw: root.usageRaw
+            usageLoading: root.usageLoading
+            surfaceColor: Theme.mantle
+            lineColor: Theme.foregroundDivider
+            mutedColor: root.colMuted
+            textColor: root.colText
+            upColor: root.colGood
+            downColor: root.colWarn
+            fontFamily: root.fontFamily
+          }
+
+        Item {
+          id: parkedHost
           z: 5
           anchors.left: parent.left
-          anchors.right: parent.right
           anchors.top: parent.top
-          height: rangePicker.implicitHeight
-          visible: root.columns.length > 0
+          width: split.paneWidth
+          height: cols.sectionHeaderHeight
+          visible: root.parkedStore !== null
+          readonly property int reserve: visible ? parkedChip.width + Theme.space(12) : 0
 
           Item {
             id: parkedChip
-            visible: root.parkedStore !== null
-            anchors.right: rangePicker.left
-            anchors.rightMargin: Theme.space(12)
+            anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            width: parkedTitle.width + Theme.space(8) + Theme.space(10)
+            width: parkedMark.width + Theme.space(8) + parkedTitle.implicitWidth
             height: parent.height
 
-            Rectangle {
-              id: parkedDot
+            Item {
+              id: parkedMark
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
-              width: Theme.space(10)
-              height: width
-              radius: width / 2
-              color: root.parkedStore
-                ? Model.storeColor(root.parkedStore.store.key, root.parkedStore.index, root.palette, root.fallbackAccent)
-                : root.fallbackAccent
+              width: parkedIcon.visible ? parkedIcon.implicitWidth : parkedDot.width
+              height: parkedIcon.visible ? parkedIcon.implicitHeight : parkedDot.height
+
+              Text {
+                id: parkedIcon
+                visible: text !== ""
+                textFormat: Text.PlainText
+                text: root.parkedStore ? Model.storeIcon(root.parkedStore.store.key) : ""
+                color: root.parkedStore
+                  ? Model.storeColor(root.parkedStore.store.key, root.parkedStore.index, root.palette, root.fallbackAccent)
+                  : root.fallbackAccent
+                font.family: root.fontFamily
+                font.pixelSize: Theme.font.display
+              }
+
+              Rectangle {
+                id: parkedDot
+                visible: !parkedIcon.visible
+                anchors.verticalCenter: parent.verticalCenter
+                width: Theme.space(10)
+                height: width
+                radius: width / 2
+                color: parkedIcon.color
+              }
             }
 
             Text {
               id: parkedTitle
-              anchors.left: parkedDot.right
+              anchors.left: parkedMark.right
               anchors.leftMargin: Theme.space(8)
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
@@ -622,104 +878,57 @@ Item {
               }
             }
           }
-
-          RangePicker {
-            id: rangePicker
-            overlay: keyCatcher
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            preset: root.rangePreset
-            from: root.rangeFrom
-            to: root.rangeTo
-            fillColor: Theme.mixColors(root.colBg, "#000000", 0.35)
-            surfaceColor: Theme.mantle
-            lineColor: Theme.foregroundDivider
-            textColor: root.colText
-            mutedColor: root.colMuted
-            accentColor: root.colInfo
-            fontFamily: root.fontFamily
-            onChosen: function(preset, from, to) { root.chooseRange(preset, from, to) }
-          }
         }
 
         Item {
           id: cols
           anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.bottom: parent.bottom
           anchors.top: parent.top
+          width: split.paneWidth
+          height: split.stacked ? split.stackedStoresHeight : parent.height
           visible: root.columns.length > 0
 
+          property int sectionHeaderHeight: Theme.space(32)
           readonly property int count: root.displayColumns ? root.displayColumns.length : 0
-          readonly property int gap: Theme.space(16)
-          // One store needs about this much width for the four channel labels.
-          // Narrower than two of those, stack the sites instead of squeezing them.
-          readonly property int columnMin: Theme.space(480)
-          readonly property bool stacked: count > 1 && width < columnMin * count + gap
-          // Each stacked store keeps the full side-by-side column height.
-          readonly property int slot: height
+          readonly property int gap: Theme.space(12)
+          readonly property int slot: count > 0
+            ? Math.max(1, Math.floor((height - gap * Math.max(0, count - 1)) / count))
+            : height
 
-          onStackedChanged: if (!stacked) colScroll.contentY = 0
+          Repeater {
+            model: root.displayColumns
 
-          Flickable {
-            id: colScroll
-            anchors.fill: parent
-            clip: true
-            contentWidth: width
-            contentHeight: cols.stacked
-              ? cols.count * cols.slot + cols.gap * (cols.count - 1)
-              : height
-            interactive: cols.stacked
-            boundsBehavior: Flickable.StopAtBounds
-            flickableDirection: Flickable.VerticalFlick
-            onContentHeightChanged: if (!cols.stacked) contentY = 0
+            StoreColumn {
+              required property var modelData
+              required property int index
 
-            ScrollBar.vertical: ScrollBar {
-              policy: cols.stacked ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
-            }
-
-            Repeater {
-              model: root.displayColumns
-
-              StoreColumn {
-                required property var modelData
-                required property int index
-
-                readonly property int span: Math.max(1, cols.count)
-
-                x: cols.stacked ? 0 : index * (width + cols.gap)
-                y: cols.stacked ? index * (cols.slot + cols.gap) : 0
-                width: cols.stacked
-                  ? colScroll.width
-                  : Math.max(1, Math.floor((colScroll.width - cols.gap * (span - 1)) / span))
-                height: cols.slot
-                title: modelData.store.title
-                titleAtEnd: !cols.stacked && span > 1 && index === span - 1
-                headerRight: {
-                  var picker = rangePicker.implicitWidth + Theme.space(16)
-                  var parked = root.parkedStore ? parkedChip.width + Theme.space(12) : 0
-                  if (span === 1)
-                    return picker + parked
-                  return (cols.stacked ? index === 0 : index === span - 1) ? picker : 0
-                }
-                payload: root.payloads[modelData.store.key] || null
-                metric: root.metric
-                storeColor: Model.storeColor(modelData.store.key, modelData.index, root.palette, root.fallbackAccent)
-                surfaceColor: Theme.mantle
-                lineColor: Theme.foregroundDivider
-                mutedColor: root.colMuted
-                textColor: root.colText
-                upColor: root.colGood
-                downColor: root.colWarn
-                infoColor: root.colInfo
-                currentColor: root.colCurrent
-                fontFamily: root.fontFamily
-                onMetricChosen: function(id) { root.chooseMetric(id) }
-                onStoreChosen: root.focusStore(modelData.store.key)
-              }
+              x: 0
+              y: index * (cols.slot + cols.gap)
+              width: cols.width
+              height: cols.slot
+              title: modelData.store.title
+              icon: Model.storeIcon(modelData.store.key)
+              headerRight: index === 0 ? parkedHost.reserve : 0
+              onHeaderHeightChanged: if (index === 0) cols.sectionHeaderHeight = headerHeight
+              payload: root.payloads[modelData.store.key] || null
+              metric: root.metric
+              storeColor: Model.storeColor(modelData.store.key, modelData.index, root.palette, root.fallbackAccent)
+              surfaceColor: Theme.mantle
+              lineColor: Theme.foregroundDivider
+              mutedColor: root.colMuted
+              textColor: root.colText
+              upColor: root.colGood
+              downColor: root.colWarn
+              infoColor: root.colInfo
+              currentColor: root.colCurrent
+              fontFamily: root.fontFamily
+              onMetricChosen: function(id) { root.chooseMetric(id) }
+              onStoreChosen: root.focusStore(modelData.store.key)
             }
           }
         }
+        }
+      }
     }
   }
 }

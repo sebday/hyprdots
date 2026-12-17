@@ -30,7 +30,7 @@ bindd("SUPER + I", "Colour Picker", hl.dsp.exec_cmd("hyprpicker -al"))
 bindd("SUPER + C", "Calculator", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.calculator"))
 bindd("SUPER + V", "Clipboard", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.sys.clipboard"))
 bindd("SUPER + R", "Runner", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.sys.runner"))
-bindd("SUPER + ALT + S", "Shopify", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.shopify"))
+bindd("SUPER + ALT + S", "Dashboard", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.shopify"))
 bindd("SUPER + ALT + E", "Evoplayer", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.panels.player"))
 
 bindd(
@@ -66,6 +66,12 @@ bindd(
 	"SUPER + ALT + Return",
 	"Grok",
 	hl.dsp.exec_cmd(terminal .. " --gtk-single-instance=false -e " .. home .. "/.local/bin/grok")
+)
+-- Tiled Ghostty running the Antigravity CLI. Same single-instance bypass as Grok.
+bindd(
+	"SUPER + CTRL + Return",
+	"Antigravity",
+	hl.dsp.exec_cmd(terminal .. " --gtk-single-instance=false -e " .. home .. "/.local/bin/agy")
 )
 bindd("SUPER + grave", "Toggle quake console", function()
 	require("qconsole").toggle()

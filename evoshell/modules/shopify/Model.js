@@ -4,8 +4,7 @@
 .import "DateRange.js" as DateRange
 
 var KPI_ORDER = [
-  "revenue", "orders", "cos", "refunds", "cvr", "aov",
-  "sessions", "spend"
+  "revenue", "cos", "sessions", "spend"
 ]
 
 var CHARTS = {
@@ -26,10 +25,10 @@ function finite(v) { return Normalize.finite(v) }
 function pickColor(hex, fallback) { return Normalize.pickColor(hex, fallback) }
 function sanitizeColors(raw) { return Normalize.sanitizeColors(raw) }
 function storeColor(key, index, colors, fallback) { return Normalize.storeColor(key, index, colors, fallback) }
+function storeIcon(key) { return Normalize.storeIcon(key) }
 function parseSnapshot(raw) { return Normalize.parseSnapshot(raw) }
 function asPayload(p) { return Normalize.asPayload(p) }
-function parseIso(v) { return DateRange.parseIso(v) }
-function rangeForPreset(kind, today) { return DateRange.rangeForPreset(kind, today) }
+function isoToday() { return DateRange.isoToday() }
 
 function currency(p) {
   var payload = asPayload(p)
@@ -324,40 +323,6 @@ function nextMetric(payload, current, dir) {
   return current
 }
 
-function periodDays(p) {
-  if (p.period.days > 0) return p.period.days
-  if (p.bars.length > 0) return p.bars.length
-  return 30
-}
-
-function seriesPrevious(series) {
-  if (!series || series.length < 2) return null
-  var last = series[series.length - 1]
-  var previous = null
-  var target = utcDay(last && last.date)
-  if (isFinite(target)) {
-    var weekAgo = target - 7 * 86400000
-    for (var i = 0; i < series.length; i++) {
-      if (utcDay(series[i] && series[i].date) === weekAgo) {
-        previous = series[i].value
-        break
-      }
-    }
-  } else if (series.length > 7) {
-    previous = series[series.length - 8].value
-  }
-  if (typeof previous !== "number" || !isFinite(previous)) return null
-  return previous
-}
-
-function seriesDelta(series) {
-  if (!series || series.length < 2) return null
-  var last = series[series.length - 1]
-  var current = last && last.value
-  if (typeof current !== "number" || !isFinite(current)) return null
-  return pctDelta(current, seriesPrevious(series))
-}
-
 function formatSeriesValue(id, value, cur) {
   if (typeof value !== "number" || !isFinite(value)) return ""
   if (id === "revenue" || id === "spend" || id === "refunds" || id === "aov")
@@ -448,11 +413,7 @@ function periodKpiCells(payload, metricId) {
   var cur = currency(p)
   var specs = [
     ["revenue", "Revenue"],
-    ["orders", "Orders"],
-    ["cos", "Cost of sale"],
-    ["refunds", "Refunds"],
-    ["cvr", "CvR"],
-    ["aov", "AoV"],
+    ["cos", "Cost of sales"],
     ["sessions", "Sessions"],
     ["spend", "Ad spend"]
   ]
@@ -485,11 +446,7 @@ function todayKpiCells(payload, metricId) {
   var d = p.today
   var specs = [
     ["revenue", "Revenue", formatRevenue(d.revenue, cur)],
-    ["orders", "Orders", formatInt(d.orders)],
-    ["cos", "Cost of sale", dashIfEmpty(d.cos)],
-    ["refunds", "Refunds", formatRefund(d.refunds, cur)],
-    ["cvr", "CvR", formatPct(d.cvr)],
-    ["aov", "AoV", formatAov(d, cur)],
+    ["cos", "Cost of sales", dashIfEmpty(d.cos)],
     ["sessions", "Sessions", formatInt(d.sessions)],
     ["spend", "Ad spend", formatMoney(d.spend, cur)]
   ]
@@ -542,45 +499,104 @@ function sparkValues(series, keepGaps) {
   return out
 }
 
-function channelCards(payload) {
-  var p = asPayload(payload)
-  var cur = currency(p)
-  var ch = p.channels || Normalize.emptyChannels()
-  var bars = p.channelBars || Normalize.emptyChannelBars()
-  var specs = [
-    ["Paid revenue", ch.paid, ch.prevPaid, bars.paid],
-    ["Organic revenue", ch.organic, ch.prevOrganic, bars.organic],
-    ["Direct revenue", ch.direct, ch.prevDirect, bars.direct],
-    ["Email revenue", ch.email, ch.prevEmail, bars.email]
-  ]
-  var total = 0
-  var cards = []
-  for (var i = 0; i < specs.length; i++) {
-    var value = finite(specs[i][1]) || 0
-    total += value
-    var delta = pctDelta(value, specs[i][2])
-    var previous = specs[i][2]
-    cards.push({
-      id: "",
-      label: specs[i][0],
-      value: formatRevenue(value, cur),
-      compare: versusText(formatSeriesValue("revenue", typeof previous === "number" ? previous : NaN, cur)),
-      delta: formatDelta(delta),
-      tone: toneOf(delta, false),
-      spark: sparkValues(specs[i][3]),
-      priorSpark: [],
-      selected: false,
-      clickable: false
-    })
-  }
-  return { total: total, cards: cards }
-}
-
 function chartTitle(payload, metricId) {
   return "Daily " + metricById(metricId).label
 }
 
-function periodLabel(payload) {
-  return periodDays(asPayload(payload)) + " days"
+function countLabel(n, singular, plural) {
+  var rounded = Math.round(finite(n) || 0)
+  return commaInt(rounded) + " " + (rounded === 1 ? singular : plural)
+}
+
+function monitorDelta(value, previous, better, rangeLabel, compared) {
+  var diff = Math.round(finite(value) || 0) - Math.round(finite(previous) || 0)
+  var against = compared === "ago" ? rangeLabel + " ago" : "previous " + rangeLabel
+  if (diff === 0) return { tone: "flat", text: "No change vs " + against }
+  return {
+    tone: (diff > 0) === (better === "up") ? "up" : "down",
+    text: (diff > 0 ? "+" : "\u2212") + commaInt(Math.abs(diff)) + " vs " + against
+  }
+}
+
+function monitorCard(id, label, value, delta, tone, section) {
+  return {
+    id: id,
+    section: section,
+    label: label,
+    value: value,
+    delta: delta || "",
+    compare: "",
+    spark: [],
+    priorSpark: [],
+    tone: tone || "flat",
+    selected: false,
+    clickable: true
+  }
+}
+
+function usageCard(id, label, used, limit, windowKind, section) {
+  var has = typeof used === "number" && isFinite(used)
+  var note = ""
+  if (has && typeof limit === "number" && isFinite(limit))
+    note = "of " + commaInt(Math.round(limit)) + (windowKind === "today" ? " today" : "")
+  return {
+    id: id,
+    section: section,
+    label: label,
+    value: has ? commaInt(Math.round(used)) : "\u2014",
+    delta: "",
+    compare: note,
+    spark: [],
+    priorSpark: [],
+    tone: "flat",
+    selected: false,
+    clickable: true
+  }
+}
+
+// Apps and Scraping figures for the right-hand column. Raw counts come from monitor-status.
+function monitorSections(raw) {
+  var data = raw && typeof raw === "object" ? raw : {}
+  var apps = data.apps || {}
+  var scraping = data.scraping || {}
+  var range = "7 days"
+  var shops = finite(apps.shops) || 0
+  var installs = finite(apps.installs) || 0
+  var shopDelta = monitorDelta(shops, apps.shopsThen, "up", range, "ago")
+  var uninstallDelta = monitorDelta(apps.uninstalls, apps.uninstallsPrev, "down", range, "previous")
+  var errorDelta = monitorDelta(apps.errors, apps.errorsPrev, "down", range, "previous")
+  var failures = Math.round(finite(scraping.failures) || 0)
+  var scraped = finite(scraping.scraped)
+  return {
+    ok: data.ok === true,
+    error: plain(data.error, 180),
+    appsPill: countLabel(installs, "install", "installs"),
+    appsRange: "Last " + range,
+    scrapingPill: isFinite(scraped) ? countLabel(scraped, "URL", "URLs") : "",
+    scrapingRange: "Last 24 hours",
+    apps: [
+      monitorCard("liveShops", "Active shops",
+        countLabel(shops, "shop", "shops") + " (" + countLabel(installs, "install", "installs") + ")",
+        shopDelta.text, shopDelta.tone, "apps"),
+      monitorCard("apps", "Apps", commaInt(Math.round(finite(apps.monitored) || 0)), "Monitored", "flat", "apps"),
+      monitorCard("uninstalls", "Uninstalls", commaInt(Math.round(finite(apps.uninstalls) || 0)),
+        uninstallDelta.text, uninstallDelta.tone, "apps"),
+      monitorCard("errors", "Errors", commaInt(Math.round(finite(apps.errors) || 0)),
+        errorDelta.text, errorDelta.tone, "apps")
+    ],
+    scraping: [
+      monitorCard("failures", "Failures", String(failures), "", failures > 0 ? "down" : "flat", "scraping"),
+      monitorCard("sites", "Sites", String(Math.round(finite(scraping.sites) || 0)), "", "flat", "scraping"),
+      monitorCard("urls", "URLs", String(Math.round(finite(scraping.urls) || 0)), "", "flat", "scraping"),
+      usageCard("ebay", "eBay API", scraping.ebayUsed, scraping.ebayLimit, scraping.ebayWindow || "today", "scraping"),
+      usageCard("bee", "ScrapingBee", scraping.beeUsed, scraping.beeLimit, scraping.beeWindow || "cycle", "scraping")
+    ]
+  }
+}
+
+function monitorUrl(id) {
+  if (id === "liveShops" || id === "apps" || id === "uninstalls" || id === "errors")
+    return "https://monitor.day.technology/apps"
+  return "https://monitor.day.technology/scraping"
 }
 

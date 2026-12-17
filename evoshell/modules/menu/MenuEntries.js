@@ -27,7 +27,7 @@ function commandEntries(home, extensionPanels) {
             var panel = extensionPanels[i]
             if (!panel)
                 continue
-            if (String(panel.name || "") === "Shopify") {
+            if (String(panel.name || "") === "Dashboard") {
                 raw.splice(insertAt, 0, panel)
                 insertAt++
             } else {

@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "evo.shopify",
-  "name": "Shopify",
+  "name": "Dashboard",
   "version": "2.0.0",
   "author": "seb",
-  "description": "Multi-store Shopify revenue panel",
+  "description": "Store revenue, apps, and scraping",
   "kinds": [
     "dashboard"
   ],
@@ -12,8 +12,8 @@
     "dashboard": "Panel.qml"
   },
   "menu": {
-    "name": "Shopify",
+    "name": "Dashboard",
     "icon": "󰝗",
-    "keywords": ["shopify", "store", "ecommerce", "revenue"]
+    "keywords": ["dashboard", "shopify", "store", "ecommerce", "revenue", "apps", "scraping"]
   }
 }

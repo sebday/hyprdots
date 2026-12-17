@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Apps and Scraping counts for the dashboard's right column.
+# Reads the monitor D1 databases with the project wrangler. ScrapingBee account
+# usage stays empty: that figure is the scraper's secret, not a database row.
+set -euo pipefail
+
+_bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "${_bin_dir}/common.sh"
+
+mode="${1:-refresh}"
+case "$mode" in
+  cache|refresh) ;;
+  *) exit 2 ;;
+esac
+
+export MONITOR_CACHE_DIR="${EVO_BAR_CACHE_DIR}"
+export MONITOR_REPO="${MONITOR_REPO:-$HOME/Work/daytechnology-monitor}"
+exec /usr/bin/python3 -I -S - "$mode" <<'PY'
+import json
+import os
+import re
+import subprocess
+from datetime import datetime, timedelta, timezone
+
+mode = __import__("sys").argv[1]
+cache_dir = os.environ.get("MONITOR_CACHE_DIR") or ""
+repo = os.environ.get("MONITOR_REPO") or ""
+cache_path = os.path.join(cache_dir, "monitor-status.json") if cache_dir else ""
+ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+def emit(payload):
+    print(json.dumps(payload, separators=(",", ":")))
+
+def read_cache():
+    if not cache_path or not os.path.isfile(cache_path):
+        return None
+    try:
+        with open(cache_path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        return None
+    data["cached"] = True
+    return data
+
+def write_cache(payload):
+    if not cache_dir:
+        return
+    os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+    os.chmod(cache_dir, 0o700)
+    tmp = cache_path + ".tmp"
+    body = dict(payload)
+    body.pop("cached", None)
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(body, handle, separators=(",", ":"))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, cache_path)
+
+def fail(message):
+    cached = read_cache()
+    if cached:
+        emit(cached)
+        return
+    emit({"ok": False, "error": message, "cached": False})
+
+def iso(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+
+def num(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if value != value or value in (float("inf"), float("-inf")):
+        return 0
+    return int(value)
+
+def first(sets, index, key):
+    if index >= len(sets):
+        return None
+    rows = sets[index].get("results") or []
+    if not rows:
+        return None
+    return rows[0].get(key)
+
+def d1(database, sql):
+    wrangler = os.path.join(repo, "node_modules", ".bin", "wrangler")
+    if not os.path.isfile(wrangler):
+        raise RuntimeError("missing wrangler")
+    node_bin = os.path.expanduser("~/.local/share/mise/installs/node/latest/bin")
+    env = os.environ.copy()
+    env["PATH"] = node_bin + os.pathsep + "/usr/bin" + os.pathsep + "/bin"
+    env["WRANGLER_SEND_METRICS"] = "false"
+    # Wrangler prints the JSON through its logger. An error-only level drops it.
+    env.pop("WRANGLER_LOG", None)
+    env.pop("WRANGLER_LOG_PATH", None)
+    proc = subprocess.run(
+        [wrangler, "d1", "execute", database, "--remote", "--json", "--command", sql],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("query failed")
+    text = proc.stdout or ""
+    start = text.find("[")
+    if start < 0:
+        raise RuntimeError("empty query")
+    parsed = json.loads(text[start:])
+    if not isinstance(parsed, list):
+        raise RuntimeError("unexpected query")
+    return parsed
+
+def load():
+    now = datetime.now(timezone.utc)
+    since = iso(now - timedelta(days=7))
+    prev = iso(now - timedelta(days=14))
+    day_ago = iso(now - timedelta(days=1))
+    day = now.strftime("%Y-%m-%d")
+    if not ISO.match(since) or not ISO.match(prev) or not ISO.match(day_ago) or not DAY.match(day):
+        raise RuntimeError("bad clock")
+    apps_sql = f"""
+WITH latest AS (
+  SELECT app, shop, name,
+         ROW_NUMBER() OVER (
+           PARTITION BY app, shop, COALESCE(json_extract(props, '$.appApiKey'), '')
+           ORDER BY created_at DESC, id DESC
+         ) AS rn
+  FROM events
+  WHERE shop != '-' AND name IN ('app_installed', 'app_uninstalled')
+)
+SELECT COUNT(DISTINCT shop) AS shops,
+       COUNT(DISTINCT app || '|' || shop) AS installs
+FROM latest
+WHERE rn = 1 AND name = 'app_installed';
+WITH latest AS (
+  SELECT app, shop, name,
+         ROW_NUMBER() OVER (
+           PARTITION BY app, shop, COALESCE(json_extract(props, '$.appApiKey'), '')
+           ORDER BY created_at DESC, id DESC
+         ) AS rn
+  FROM events
+  WHERE shop != '-' AND name IN ('app_installed', 'app_uninstalled')
+    AND created_at < '{since}'
+)
+SELECT COUNT(DISTINCT shop) AS shops
+FROM latest
+WHERE rn = 1 AND name = 'app_installed';
+SELECT COUNT(DISTINCT app) AS monitored FROM events WHERE app != 'secmon';
+SELECT
+  SUM(CASE WHEN created_at >= '{since}' AND name = 'app_uninstalled' THEN 1 ELSE 0 END) AS uninstalls,
+  SUM(CASE WHEN created_at >= '{since}' AND level = 'error' THEN 1 ELSE 0 END) AS errors,
+  SUM(CASE WHEN created_at >= '{prev}' AND created_at < '{since}' AND name = 'app_uninstalled' THEN 1 ELSE 0 END) AS uninstalls_prev,
+  SUM(CASE WHEN created_at >= '{prev}' AND created_at < '{since}' AND level = 'error' THEN 1 ELSE 0 END) AS errors_prev
+FROM events
+WHERE app != 'secmon' AND created_at >= '{prev}';
+"""
+    price_sql = f"""
+SELECT COUNT(*) AS urls FROM competitor_pages;
+SELECT COUNT(*) AS scraped FROM competitor_pages
+ WHERE replace(COALESCE(last_fetched, ''), ' ', 'T') >= '{day_ago}';
+SELECT COUNT(DISTINCT c.domain) AS sites
+  FROM shop_competitors link
+  JOIN shops s ON s.id = link.shop_id AND s.uninstalled_at IS NULL
+  JOIN competitors c ON c.id = link.competitor_id
+ WHERE link.active = 1;
+SELECT used FROM ebay_api_budget WHERE day = '{day}';
+SELECT COUNT(*) AS scan_failures FROM (
+  SELECT 1
+    FROM shop_competitors link
+    JOIN shops s ON s.id = link.shop_id AND s.uninstalled_at IS NULL
+    JOIN competitor_scans sc ON sc.id = (
+      SELECT id FROM competitor_scans
+       WHERE shop_id = link.shop_id AND competitor_id = link.competitor_id
+       ORDER BY id DESC LIMIT 1
+    )
+   WHERE link.active = 1 AND sc.status = 'error'
+);
+SELECT COUNT(*) AS fetch_failures FROM (
+  SELECT 1
+    FROM fetch_log f
+    LEFT JOIN competitors c ON c.id = f.competitor_id
+   WHERE f.outcome != 'ok' AND replace(f.created_at, ' ', 'T') >= '{day_ago}'
+   GROUP BY c.domain, f.reason
+   LIMIT 15
+);
+"""
+    apps = d1("daytech-analytics", apps_sql)
+    price = d1("shopify-price-monitor", price_sql)
+    ebay_used = first(price, 3, "used")
+    return {
+        "ok": True,
+        "error": "",
+        "cached": False,
+        "apps": {
+            "shops": num(first(apps, 0, "shops")),
+            "installs": num(first(apps, 0, "installs")),
+            "shopsThen": num(first(apps, 1, "shops")),
+            "monitored": num(first(apps, 2, "monitored")),
+            "uninstalls": num(first(apps, 3, "uninstalls")),
+            "uninstallsPrev": num(first(apps, 3, "uninstalls_prev")),
+            "errors": num(first(apps, 3, "errors")),
+            "errorsPrev": num(first(apps, 3, "errors_prev")),
+        },
+        "scraping": {
+            "urls": num(first(price, 0, "urls")),
+            "scraped": num(first(price, 1, "scraped")),
+            "sites": num(first(price, 2, "sites")),
+            "failures": num(first(price, 4, "scan_failures")) + num(first(price, 5, "fetch_failures")),
+            "ebayUsed": 0 if ebay_used is None else num(ebay_used),
+            "ebayLimit": 5000,
+            "ebayWindow": "today",
+            "beeUsed": None,
+            "beeLimit": None,
+            "beeWindow": "cycle",
+        },
+    }
+
+if mode == "cache":
+    cached = read_cache()
+    if cached:
+        emit(cached)
+        raise SystemExit(0)
+try:
+    payload = load()
+except Exception:
+    fail("Could not read the monitor")
+    raise SystemExit(0)
+write_cache(payload)
+emit(payload)
+PY

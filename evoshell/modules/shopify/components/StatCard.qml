@@ -1,8 +1,9 @@
 import QtQuick
 import qs.commons
+import qs.ui
 
-// Dashboard stat card: the border takes the trend colour.
-Rectangle {
+// Dashboard stat card. The label sits in the top border, as on the quota tiles.
+Item {
   id: root
 
   property var card: ({})
@@ -27,108 +28,105 @@ Rectangle {
   property bool alignSpark: false
 
   readonly property int padX: Theme.space(14)
-  readonly property int padY: Theme.space(10)
   readonly property int sparkGap: Theme.space(16)
   readonly property int sparkMin: Theme.space(72)
   readonly property int sparkHeightBeside: Theme.space(44)
   readonly property bool sparkBeside: alignSpark
     && sparkTrack >= sparkMin
     && width >= padX * 2 + sparkGap + sparkTrack + Theme.space(88)
+  readonly property bool hasSpark: (card.spark && card.spark.length > 0)
+    || (card.priorSpark && card.priorSpark.length > 0)
 
-  radius: Theme.space(8)
-  color: selected
-    ? Theme.mixColors(surfaceColor, toneColor, 0.1)
-    : (hover.hovered && clickable ? Theme.mixColors(surfaceColor, textColor, 0.04) : surfaceColor)
-  border.width: selected ? 2 : 1
-  border.color: toneColor
+  FieldsetBox {
+    id: box
+    anchors.fill: parent
+    legend: root.card.label || ""
+    legendColor: Qt.darker(root.textColor, 1.4)
+    borderColor: root.toneColor
+    borderWidth: root.selected ? 2 : 1
+    fillColor: root.selected
+      ? Theme.mixColors(root.surfaceColor, root.toneColor, 0.1)
+      : (hover.hovered && root.clickable
+        ? Theme.mixColors(root.surfaceColor, root.textColor, 0.04)
+        : root.surfaceColor)
+    chipBackground: Theme.background
+    fontFamily: root.fontFamily
+    paddingX: Theme.space(14) + Theme.space(4)
+    paddingTop: Theme.space(6)
+    paddingBottom: Theme.space(8)
+    contentHeight: Math.max(0, root.height - legendOffset - paddingTop - paddingBottom)
 
-  Behavior on color { ColorAnimation { duration: Theme.motionFast } }
-
-  // Text keeps the left of the card. The spark is a shared slot on the right,
-  // shorter than the card, or the full width underneath when the card is narrow.
-  Column {
-    id: textCol
-    x: root.padX
-    y: root.sparkBeside
-      ? Math.max(root.padY, Math.round((root.height - height) / 2))
-      : root.padY
-    width: root.sparkBeside
-      ? Math.max(0, root.width - root.padX * 2 - root.sparkGap - root.sparkTrack)
-      : Math.max(0, root.width - root.padX * 2)
-    spacing: Theme.space(2)
-
-    Text {
-      id: titleText
-      width: textCol.width
-      textFormat: Text.PlainText
-      text: root.card.label || ""
-      elide: Text.ElideRight
-      color: root.selected ? root.textColor : Theme.mixColors(root.mutedColor, root.textColor, 0.55)
-      font.family: root.fontFamily
-      font.pixelSize: Theme.font.bodySmall
-      font.bold: true
-    }
-
-    Text {
-      id: valueText
-      width: textCol.width
-      textFormat: Text.PlainText
-      text: root.card.value || "—"
-      fontSizeMode: Text.HorizontalFit
-      minimumPixelSize: Theme.font.body
-      color: root.textColor
-      font.family: root.fontFamily
-      font.pixelSize: Math.round(Theme.font.heading * 1.35)
-      font.bold: true
-      font.letterSpacing: -0.5
-    }
-
-    Row {
-      id: figures
-      width: textCol.width
-      spacing: Theme.space(6)
-      clip: true
+    Column {
+      id: textCol
+      width: root.sparkBeside
+        ? Math.max(0, parent.width - root.sparkGap - root.sparkTrack)
+        : parent.width
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Theme.space(2)
 
       Text {
-        id: deltaText
-        visible: text !== ""
+        id: valueText
+        width: textCol.width
         textFormat: Text.PlainText
-        text: root.card.delta || ""
-        color: root.tone === "flat" ? root.mutedColor : root.toneColor
+        text: root.card.value || "—"
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: Theme.font.caption
+        color: root.textColor
         font.family: root.fontFamily
-        font.pixelSize: Theme.font.caption
+        font.pixelSize: Math.round(Theme.font.heading * 1.35)
         font.bold: true
+        font.letterSpacing: -0.5
       }
 
-      Text {
-        id: compareText
-        width: Math.max(0, figures.width - (deltaText.visible ? deltaText.implicitWidth + figures.spacing : 0))
-        textFormat: Text.PlainText
-        text: root.card.compare || ""
-        elide: Text.ElideRight
-        color: root.mutedColor
-        font.family: root.fontFamily
-        font.pixelSize: Theme.font.caption
+      Row {
+        id: figures
+        width: textCol.width
+        spacing: Theme.space(6)
+        clip: true
+
+        Text {
+          id: deltaText
+          visible: text !== ""
+          textFormat: Text.PlainText
+          text: root.card.delta || ""
+          color: root.tone === "flat" ? root.mutedColor : root.toneColor
+          font.family: root.fontFamily
+          font.pixelSize: Theme.font.caption
+          font.bold: true
+        }
+
+        Text {
+          id: compareText
+          width: Math.max(0, figures.width - (deltaText.visible ? deltaText.implicitWidth + figures.spacing : 0))
+          textFormat: Text.PlainText
+          text: root.card.compare || ""
+          elide: Text.ElideRight
+          color: root.mutedColor
+          font.family: root.fontFamily
+          font.pixelSize: Theme.font.caption
+        }
       }
     }
-  }
 
-  readonly property real stackedSparkY: textCol.y + textCol.height + Theme.space(8)
+    Sparkline {
+      // Height comes from the card, not from this item's own y, so the
+      // fieldset body does not loop through its children.
+      readonly property real room: root.sparkBeside
+        ? Math.min(root.sparkHeightBeside, box.contentHeight)
+        : Math.max(0, box.contentHeight - textCol.height - Theme.space(4))
 
-  Sparkline {
-    x: root.sparkBeside ? root.width - root.padX - width : root.padX
-    y: root.sparkBeside
-      ? Math.max(root.padY, Math.round((root.height - height) / 2))
-      : root.stackedSparkY
-    width: root.sparkBeside ? root.sparkTrack : Math.max(0, root.width - root.padX * 2)
-    height: root.sparkBeside
-      ? Math.min(root.sparkHeightBeside, Math.max(0, root.height - root.padY * 2))
-      : Math.max(0, root.height - root.padY - root.stackedSparkY)
-    visible: width > 8 && height > 6
-    points: root.card.spark || []
-    priorPoints: root.card.priorSpark || []
-    strokeColor: root.toneColor
-    priorColor: root.priorColor
+      x: root.sparkBeside ? parent.width - width : 0
+      y: root.sparkBeside
+        ? Math.max(0, Math.round((box.contentHeight - room) / 2))
+        : textCol.y + textCol.height + Theme.space(4)
+      width: root.sparkBeside ? root.sparkTrack : parent.width
+      height: room > Theme.space(24) ? room : 0
+      visible: root.hasSpark && width > 8 && height > Theme.space(24)
+      points: root.card.spark || []
+      priorPoints: root.card.priorSpark || []
+      strokeColor: root.toneColor
+      priorColor: root.priorColor
+    }
   }
 
   HoverHandler {

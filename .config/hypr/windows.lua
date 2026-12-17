@@ -212,7 +212,7 @@ local function is_pinned_dashboard(win)
 		return false
 	end
 	local title = win.title or ""
-	return title == "evo.shopify" or title == "evo.player"
+	return title == "Dashboard" or title == "evo.shopify" or title == "evo.player"
 end
 
 -- These panels are summoned from whichever workspace is focused. Move them to
