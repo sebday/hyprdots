@@ -386,6 +386,9 @@ Item {
       usageRaw: root.usageRaw
       loading: root.usageLoading
       fontFamily: root.fontFamily
+      surfaceColor: root.surfaceColor
+      lineColor: root.lineColor
+      textColor: root.textColor
       chartBoxHeight: root.usageChartBoxHeight
     }
     }
