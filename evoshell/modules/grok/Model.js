@@ -344,6 +344,26 @@ function daysUntil(iso) {
   return Math.ceil(diff / 86400000)
 }
 
+// Short reset countdown for a spent 5-hour window. Empty once the reset has passed.
+function resetRemainLabel(iso, nowMs) {
+  var date = new Date(String(iso || ""))
+  if (isNaN(date.getTime())) return ""
+  var now = Number(nowMs)
+  if (!isFinite(now)) now = Date.now()
+  var diff = date.getTime() - now
+  if (diff <= 0) return ""
+  var totalSec = Math.ceil(diff / 1000)
+  if (totalSec >= 48 * 3600) return ""
+  var hours = Math.floor(totalSec / 3600)
+  var minutes = Math.floor((totalSec % 3600) / 60)
+  var seconds = totalSec % 60
+  if (hours >= 1)
+    return minutes > 0 ? hours + "h " + minutes + "m" : hours + "h"
+  if (minutes >= 1)
+    return seconds > 0 ? minutes + "m " + seconds + "s" : minutes + "m"
+  return Math.max(1, seconds) + "s"
+}
+
 function geminiDaysLeft(detail) {
   var rows = detail && Array.isArray(detail.gemini) ? detail.gemini : []
   var i

@@ -55,7 +55,9 @@ gemini_quotas() {
           | if $v < 0 then 0 elif $v > 1 then 1 else $v end;
         def slot($id):
           if $id == "gemini-weekly" then {group: "Gemini", label: "week"}
+          elif $id == "gemini-5h" then {group: "Gemini", label: "5h"}
           elif $id == "3p-weekly" then {group: "Claude", label: "week"}
+          elif $id == "3p-5h" then {group: "Claude", label: "5h"}
           else null end;
         [ .command.data.groups[]?.buckets[]?
           | select((.id | type) == "string" and (.remaining_fraction | type) == "number")

@@ -19,6 +19,13 @@ Column {
 
   spacing: Theme.space(8)
 
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.ready && root.limitClock
+    onTriggered: root.nowMs = Date.now()
+  }
+
   readonly property var payload: Grok.parsePayload(usageRaw)
   readonly property var detail: payload.detail || Grok.emptyDetail()
   readonly property bool ready: payload.ok === true
@@ -29,6 +36,18 @@ Column {
   readonly property color themeOrange: Theme.ansiFallback("orange")
   readonly property color themeRed: Theme.ansiFallback("red")
   readonly property int daysLeft: Grok.grokDaysLeft(detail, payload)
+  property double nowMs: Date.now()
+  readonly property bool limitClock: {
+    var rows = root.detail && root.detail.gemini ? root.detail.gemini : []
+    var i
+    for (i = 0; i < rows.length; i++) {
+      var row = rows[i]
+      if (!row || String(row.label || "") !== "5h") continue
+      if (Number(row.remaining) > 0) continue
+      if (String(row.resetAt || "") !== "") return true
+    }
+    return false
+  }
   readonly property real includedLeft: Math.max(0, Math.min(100, 100 - (Number(payload.cursorPercent) || 0)))
   readonly property real tokensCombined: {
     var combined = Number(detail.tokensCombined)
@@ -72,6 +91,18 @@ Column {
     return row ? Grok.daysUntil(row.resetAt) : -1
   }
 
+  // Spent 5-hour window. The weekly pill is replaced by this countdown.
+  function limitPill(name) {
+    var row = root.quotaRow(name, "5h")
+    if (!row || Number(row.remaining) > 0) return ""
+    return Grok.resetRemainLabel(row.resetAt, root.nowMs)
+  }
+
+  function inkOn(color) {
+    var y = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+    return y > 0.55 ? Theme.background : Theme.foreground
+  }
+
   readonly property var aiTiles: {
     var tiles = []
     var grokTone = Grok.remainingStageColor(root.includedLeft, root.themeGreen, root.themeBlue, root.themeOrange, root.themeRed)
@@ -79,6 +110,7 @@ Column {
       label: "Grok",
       value: Math.round(root.includedLeft) + "%",
       pill: root.daysLeftText(root.daysLeft),
+      pillUrgent: false,
       border: grokTone,
       valueColor: root.foreground
     })
@@ -86,10 +118,12 @@ Column {
     var i
     for (i = 0; i < weeks.length; i++) {
       var tone = Grok.remainingStageColor(weeks[i].remaining, root.themeGreen, root.themeBlue, root.themeOrange, root.themeRed)
+      var limit = root.limitPill(weeks[i].label)
       tiles.push({
         label: root.capLabel(weeks[i].label),
         value: Math.round(weeks[i].remaining) + "%",
-        pill: root.daysLeftText(root.weekDaysLeft(weeks[i].label)),
+        pill: limit !== "" ? limit : root.daysLeftText(root.weekDaysLeft(weeks[i].label)),
+        pillUrgent: limit !== "",
         border: tone,
         valueColor: root.foreground
       })
@@ -236,7 +270,9 @@ Column {
 
               Rectangle {
                 radius: height / 2
-                color: Theme.mixColors(Theme.background, root.foreground, 0.08)
+                color: modelData.pillUrgent
+                  ? root.themeRed
+                  : Theme.mixColors(Theme.background, root.foreground, 0.08)
                 width: daysPillText.implicitWidth + Theme.space(12)
                 height: daysPillText.implicitHeight + Theme.space(4)
                 anchors.verticalCenter: parent.verticalCenter
@@ -246,7 +282,7 @@ Column {
                   anchors.centerIn: parent
                   textFormat: Text.PlainText
                   text: modelData.pill || ""
-                  color: root.foreground
+                  color: modelData.pillUrgent ? root.inkOn(root.themeRed) : root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Theme.font.caption
                   font.bold: true
