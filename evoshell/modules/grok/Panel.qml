@@ -387,9 +387,7 @@ Panel {
                 value: String(root.geminiDaysLeft)
                 label: "days left"
                 valueColor: root.cycleColor
-                progressColor: Model.remainingStageColor(
-                  root.geminiDaysLeft / 7 * 100,
-                  root.themeGreen, root.themeBlue, root.themeOrange, root.themeRed)
+                progressColor: root.cycleColor
                 foreground: root.foreground
                 dim: root.dim
                 fontFamily: root.fontFamily
