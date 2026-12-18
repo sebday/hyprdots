@@ -20,7 +20,7 @@ Canvas {
 
   readonly property int ticks: 4
   readonly property int labelPx: Theme.font.caption
-  readonly property int padTop: Math.ceil(labelPx / 2) + 2
+  readonly property int padTop: Math.ceil(labelPx / 2) + Theme.space(2)
   readonly property int padBottom: labelPx + Theme.space(10)
 
   readonly property var axis: {
@@ -189,7 +189,7 @@ Canvas {
   Rectangle {
     id: tip
     visible: root.hoverBar !== null
-    radius: Theme.space(6)
+    radius: Theme.fieldsetCornerRadius
     color: root.surfaceColor
     border.width: 1
     border.color: root.gridColor
@@ -223,7 +223,7 @@ Canvas {
           anchors.verticalCenter: parent.verticalCenter
           width: Theme.space(8)
           height: width
-          radius: 2
+          radius: Theme.space(2)
           color: root.currentColor
         }
 
@@ -245,7 +245,7 @@ Canvas {
           anchors.verticalCenter: parent.verticalCenter
           width: Theme.space(8)
           height: width
-          radius: 2
+          radius: Theme.space(2)
           color: root.priorColor
         }
 

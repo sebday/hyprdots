@@ -72,9 +72,10 @@ Item {
         id: appsFrame
         x: 0
         y: 0
+        topPad: 0
         width: root.sideBySide ? (parent.width - root.sectionGap) / 2 : parent.width
         height: root.sideBySide ? root.topBand : implicitHeight
-        implicitHeight: appsCol.implicitHeight + root.framePad * 2
+        implicitHeight: appsCol.implicitHeight + root.framePad + topPad
 
         Column {
           id: appsCol
@@ -122,9 +123,10 @@ Item {
         id: scrapeFrame
         x: root.sideBySide ? appsFrame.width + root.sectionGap : 0
         y: root.sideBySide ? 0 : appsFrame.height + root.sectionGap
+        topPad: 0
         width: appsFrame.width
         height: root.sideBySide ? root.topBand : implicitHeight
-        implicitHeight: scrapeCol.implicitHeight + root.framePad * 2
+        implicitHeight: scrapeCol.implicitHeight + root.framePad + topPad
 
         Column {
           id: scrapeCol
@@ -181,7 +183,9 @@ Item {
         Column {
           id: aiCol
           width: parent.width
-          spacing: root.gap
+          // Same clear space as between the Apps row and the AI heading:
+          // the Apps frame's bottom pad, the section gap, and the AI frame's top pad.
+          spacing: root.framePad * 2 + root.sectionGap
 
           UsageColumn {
             id: usageCol
@@ -199,6 +203,7 @@ Item {
             fontFamily: root.fontFamily
             textColor: root.textColor
             mutedColor: root.mutedColor
+            surfaceColor: root.surfaceColor
           }
         }
       }
@@ -208,6 +213,7 @@ Item {
 
   component AreaBox: Rectangle {
     id: area
+    property int topPad: root.framePad
     color: "transparent"
     border.width: 0
     clip: true
@@ -217,7 +223,10 @@ Item {
     Item {
       id: holder
       anchors.fill: parent
-      anchors.margins: root.framePad
+      anchors.leftMargin: root.framePad
+      anchors.rightMargin: root.framePad
+      anchors.bottomMargin: root.framePad
+      anchors.topMargin: area.topPad
     }
   }
 

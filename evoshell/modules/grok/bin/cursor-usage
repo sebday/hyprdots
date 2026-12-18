@@ -9,17 +9,21 @@ _paths_lib="${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}/evo-paths-lib"
 # shellcheck source=/dev/null
 [[ -r $_paths_lib ]] && source "$_paths_lib"
 EVOSHELL_STATE="${EVOSHELL_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/evoshell}"
+EVOSHELL_CACHE="${EVOSHELL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/evoshell}"
 
 BILLING_URL="https://grok.com/dashboard/billing"
 COLLECTOR="${_bin_dir}/cursor-usage-collect"
 STATE_DIR="${EVOSHELL_STATE}/cursor"
 STATE_PATH="${STATE_DIR}/usage.json"
+PANEL_DIR="${EVOSHELL_CACHE}/cursor"
+PANEL_CACHE="${PANEL_DIR}/panel.json"
 HEATMAP_JSON='["#45475a","#89b4fa","#74c7ec","#89dceb","#cba6f7"]'
 
 usage() {
     cat >&2 <<'EOF'
 usage:
   cursor-usage [--force]
+  cursor-usage cache
   cursor-usage open
 EOF
 }
@@ -306,6 +310,29 @@ print(json.dumps({
 PY
 }
 
+write_panel_cache() {
+    [[ ! -L $PANEL_DIR ]] || return 1
+    mkdir -p -m 700 "$PANEL_DIR" || return 1
+    umask 077
+    local tmp
+    tmp="$(/usr/bin/mktemp -p "$PANEL_DIR" .panel.XXXXXXXXXX)" || return 1
+    printf '%s\n' "$1" >"$tmp" || { rm -f -- "$tmp"; return 1; }
+    mv -f -T -- "$tmp" "$PANEL_CACHE"
+}
+
+# Last good panel payload. Skips the collector so a reload can draw immediately.
+cmd_cache() {
+    local cached=""
+    if [[ -f $PANEL_CACHE && ! -L $PANEL_CACHE ]]; then
+        cached=$(/usr/bin/jq -ce 'select(.detail != null and .class != "error")' "$PANEL_CACHE" 2>/dev/null || true)
+    fi
+    if [[ -n $cached ]]; then
+        printf '%s\n' "$cached"
+        exit 0
+    fi
+    exit 1
+}
+
 publish_record() {
     [[ ! -L $STATE_DIR ]] || return 1
     mkdir -p -m 700 "$STATE_DIR" || return 1
@@ -378,7 +405,8 @@ cmd_status() {
     [[ $local_today == \{*\} ]] || local_today='{"tokens":0,"requests":0}'
     today_date=$(date +%F)
 
-    jq -c \
+    local payload
+    payload=$(jq -c \
         --arg todayDate "$today_date" \
         --argjson localToday "$local_today" \
         --argjson colors "$HEATMAP_JSON" \
@@ -477,11 +505,18 @@ cmd_status() {
               geminiDaily: $geminiDaily
             }
           }
-        ' <<<"$record" || json_error "…" "Could not parse Grok usage"
+        ' <<<"$record") || payload=""
+    if [[ -z $payload ]] || ! jq -e '.detail != null and .class != "error"' >/dev/null 2>&1 <<<"$payload"; then
+        json_error "…" "Could not parse Grok usage"
+        exit 0
+    fi
+    write_panel_cache "$payload" || true
+    printf '%s\n' "$payload"
 }
 
 case "${1:-}" in
 open) cmd_open ;;
+cache) cmd_cache ;;
 "") cmd_status ;;
 --force) cmd_status --force ;;
 -h|--help) usage; exit 0 ;;

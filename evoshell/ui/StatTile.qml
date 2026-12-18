@@ -10,6 +10,7 @@ Item {
   property color valueColor: Theme.accent
   property color labelColor: Qt.darker(Theme.foreground, 1.55)
   property color borderColor: Qt.rgba(labelColor.r, labelColor.g, labelColor.b, 0.9)
+  property color tileFill: "transparent"
   property color chipBackground: Theme.popups.background
   property string fontFamily: Theme.font.family
   property real legendX: Theme.space(14)
@@ -43,6 +44,7 @@ Item {
     legendColor: root.labelColor
     borderColor: root.selected ? root.valueColor : root.borderColor
     borderWidth: root.selected ? 2 : 1
+    fillColor: root.tileFill
     chipBackground: root.chipBackground
     fontFamily: root.fontFamily
     paddingX: 0

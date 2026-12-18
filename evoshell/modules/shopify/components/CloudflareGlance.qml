@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.commons
@@ -14,13 +13,17 @@ Column {
   property string fontFamily: Theme.font.family
   property color textColor: Theme.foreground
   property color mutedColor: Theme.muted
+  property color surfaceColor: Theme.mantle
 
   spacing: Theme.space(8)
 
   readonly property string cachePath: Util.cachePath(Quickshell.env("HOME") || "", "cloudflare/status.json")
   property var mapped: ({ ok: false })
   readonly property bool ready: mapped && mapped.ok === true && mapped.analytics && mapped.analytics.loaded
-  readonly property color dim: Qt.darker(textColor, 1.4)
+  readonly property string requestsPill: root.ready
+    ? Cf.formatExact(root.mapped.analytics.zoneRequests) + " requests"
+    : ""
+  readonly property color dim: mutedColor
   readonly property var limits: ({
     workerRequestsPerDay: 0,
     r2StorageGb: 0,
@@ -171,59 +174,57 @@ Column {
     onFileChanged: reload()
   }
 
-  PanelHero {
+  MouseArea {
     width: parent.width
-    title: "Cloudflare"
-    foreground: root.textColor
-    fontFamily: root.fontFamily
+    height: cfHeader.implicitHeight
+    cursorShape: Qt.PointingHandCursor
+    onClicked: Quickshell.execDetached(["xdg-open", "https://monitor.day.technology/cloudflare"])
 
-    iconComponent: Component {
-      MouseArea {
-        implicitWidth: logo.implicitWidth
-        implicitHeight: logo.implicitHeight
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onClicked: Quickshell.execDetached(["xdg-open", "https://monitor.day.technology/cloudflare"])
+    Row {
+      id: cfHeader
+      width: parent.width
+      height: cfTitle.implicitHeight
+      spacing: Theme.space(8)
 
-        Text {
-          id: logo
-          textFormat: Text.PlainText
-          text: "󰊠"
-          color: root.textColor
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.display
-          opacity: 0.92
-        }
+      Text {
+        id: cfTitle
+        textFormat: Text.PlainText
+        text: "Cloudflare"
+        color: root.textColor
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.heading
+        font.bold: true
+        anchors.verticalCenter: parent.verticalCenter
       }
-    }
 
-    trailingControl: Component {
-      MouseArea {
-        implicitWidth: 34
-        implicitHeight: 34
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onClicked: root.openKind("zone")
-
-        ToolTip.visible: containsMouse
-        ToolTip.text: "Zones"
-        ToolTip.delay: 400
-
-        Rectangle {
-          anchors.fill: parent
-          radius: Theme.cornerRadius
-          color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.14)
-        }
+      Rectangle {
+        visible: root.requestsPill !== ""
+        radius: height / 2
+        color: Theme.mixColors(root.surfaceColor, root.textColor, 0.08)
+        width: requestsPillText.implicitWidth + Theme.space(16)
+        height: requestsPillText.implicitHeight + Theme.space(4)
+        anchors.verticalCenter: parent.verticalCenter
 
         Text {
+          id: requestsPillText
           anchors.centerIn: parent
           textFormat: Text.PlainText
-          text: Cf.glyphFor("zone")
-          color: Theme.accent
+          text: root.requestsPill
+          color: root.textColor
           font.family: root.fontFamily
-          font.pixelSize: Theme.font.title
+          font.pixelSize: Theme.font.caption
           font.bold: true
         }
+      }
+
+      Text {
+        visible: root.requestsPill !== ""
+        textFormat: Text.PlainText
+        text: "last 7 days"
+        color: root.mutedColor
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.caption
+        anchors.verticalCenter: parent.verticalCenter
       }
     }
   }
@@ -254,6 +255,10 @@ Column {
         value: Cf.statValue(modelData, root.mapped.analytics)
         label: Cf.statLabel(modelData, root.mapped.analytics)
         valueColor: root.valueColor(modelData)
+        labelColor: root.mutedColor
+        borderColor: Theme.foregroundDivider
+        tileFill: root.surfaceColor
+        chipBackground: Theme.background
         fontFamily: root.fontFamily
         clickable: root.rowKind(modelData) !== ""
         onClicked: root.openKind(root.rowKind(modelData))
@@ -276,6 +281,10 @@ Column {
         value: Cf.statValue(modelData, root.mapped.analytics)
         label: Cf.statLabel(modelData, root.mapped.analytics)
         valueColor: root.valueColor(modelData)
+        labelColor: root.mutedColor
+        borderColor: Theme.foregroundDivider
+        tileFill: root.surfaceColor
+        chipBackground: Theme.background
         fontFamily: root.fontFamily
         clickable: true
         onClicked: root.openKind(root.rowKind(modelData))

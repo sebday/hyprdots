@@ -125,14 +125,11 @@ Item {
   }
 
   function chooseMetric(id) {
-    if (Model.metricById(id).id !== id) return
-    root.metric = id
+    root.metric = "revenue"
   }
 
   function stepMetric(dir) {
-    var payload = root.leftPayload()
-    if (!payload) return
-    root.metric = Model.nextMetric(payload, root.metric, dir)
+    root.metric = "revenue"
   }
 
   function stepStore(dir) {
@@ -189,7 +186,7 @@ Item {
       root.loading = root.stores.length === 0
       root.runSnapshot("cache")
       root.runMonitor("cache")
-      root.runUsage()
+      root.runUsage("cache")
     }
   }
 
@@ -224,7 +221,7 @@ Item {
   function refresh() {
     root.runSnapshot("refresh")
     root.runMonitor("refresh")
-    root.runUsage()
+    root.runUsage("refresh")
   }
 
   function usageEnv() {
@@ -235,20 +232,24 @@ Item {
     return env
   }
 
-  function runUsage() {
+  function runUsage(mode) {
+    if (mode !== "cache" && mode !== "refresh") return
     if (!root.usageScript || !root.panelRun) return
     if (usageRunner.running) {
-      root.pendingUsage = true
+      if (mode === "refresh") root.pendingUsage = true
       return
     }
     root.usageToken += 1
     usageRunner.token = root.usageToken
+    usageRunner.mode = mode
     usageRunner.processEnvironment = root.usageEnv()
-    if (!root.usageRaw) root.usageLoading = true
-    usageRunner.run([
+    if (mode === "refresh" && !root.usageRaw) root.usageLoading = true
+    var args = [
       "/usr/bin/python3", "-I", "-S", root.panelRun,
       "/usr/bin/bash", root.usageScript
-    ])
+    ]
+    if (mode === "cache") args.push("cache")
+    usageRunner.run(args)
   }
 
   function applyUsage(raw) {
@@ -421,17 +422,20 @@ Item {
     timeoutSec: 60
     maxStdoutBytes: 262144
     clearEnvironment: true
+    property string mode: ""
     property int token: 0
 
     onExited: function(exitCode, stdoutText) {
       if (usageRunner.token !== root.usageToken || !root.opened) return
       if (!usageRunner.timedOut && exitCode === 0)
         root.applyUsage(stdoutText)
-      else
+      else if (!root.usageRaw)
         root.usageLoading = false
-      var again = root.pendingUsage
+      var follow = ""
+      if (usageRunner.mode === "cache") follow = "refresh"
+      else if (root.pendingUsage) follow = "refresh"
       root.pendingUsage = false
-      if (again) root.runUsage()
+      if (follow) root.runUsage(follow)
     }
   }
 
@@ -465,7 +469,7 @@ Item {
     onTriggered: {
       root.runSnapshot("refresh")
       root.runMonitor("refresh")
-      root.runUsage()
+      root.runUsage("refresh")
     }
   }
 

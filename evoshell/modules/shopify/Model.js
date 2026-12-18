@@ -424,8 +424,8 @@ function periodKpiCells(payload, metricId) {
       priorSpark: sparkValues(compareBarsFor(p, id), true),
       delta: formatDelta(delta),
       tone: toneOf(delta, HIGHER_IS_WORSE[id] === true),
-      selected: id === metricId,
-      clickable: metricClickable(p, id)
+      selected: false,
+      clickable: false
     })
   }
   return out
@@ -463,8 +463,8 @@ function todayKpiCells(payload, metricId) {
       priorSpark: sparkValues(compareBarsFor(p, spec[0]), true),
       delta: formatDelta(delta),
       tone: toneOf(delta, HIGHER_IS_WORSE[spec[0]] === true),
-      selected: spec[0] === metricId,
-      clickable: metricClickable(p, spec[0])
+      selected: false,
+      clickable: false
     })
   }
   return out
@@ -580,7 +580,6 @@ function monitorSections(raw) {
   var data = raw && typeof raw === "object" ? raw : {}
   var apps = data.apps || {}
   var scraping = data.scraping || {}
-  var range = "7 days"
   var shops = finite(apps.shops) || 0
   var installs = finite(apps.installs) || 0
   var shopDelta = monitorDelta(shops, apps.shopsThen, false)
@@ -595,10 +594,10 @@ function monitorSections(raw) {
     ok: data.ok === true,
     error: plain(data.error, 180),
     appsPill: countLabel(installs, "install", "installs"),
-    appsRange: "Last " + range,
+    appsRange: "last 7 days",
     days: sanitizeDays(apps.days),
     scrapingPill: isFinite(scraped) ? countLabel(scraped, "URL", "URLs") : "",
-    scrapingRange: "Last 24 hours",
+    scrapingRange: "last 7 days",
     apps: [
       monitorCard("liveShops", "Active shops",
         commaInt(Math.round(shops)),

@@ -7,10 +7,10 @@ Item {
 
   property string legend: ""
   property real legendX: Theme.space(14)
-  property color legendColor: Qt.darker(Theme.foreground, 1.5)
+  property color legendColor: Theme.muted
   property color borderColor: Qt.rgba(legendColor.r, legendColor.g, legendColor.b, 0.9)
   property real borderWidth: 1
-  property real radius: Theme.space(8)
+  property real radius: Theme.fieldsetCornerRadius
   property color fillColor: "transparent"
   property color chipBackground: Theme.popups.background
   property string fontFamily: Theme.font.family

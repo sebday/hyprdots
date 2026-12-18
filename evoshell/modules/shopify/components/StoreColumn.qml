@@ -25,12 +25,14 @@ Item {
 
   readonly property var safePayload: Model.asPayload(payload)
   readonly property bool payloadOk: safePayload.ok === true
-  readonly property var cells: Model.kpiCells(safePayload, metric)
+  // The chart stays on revenue. The other boxes are figures only.
+  readonly property string chartMetric: "revenue"
+  readonly property var cells: Model.kpiCells(safePayload, chartMetric)
   readonly property var rows: cells.length ? [cells] : []
-  readonly property var chartBars: Model.barsFor(safePayload, metric)
-  readonly property var compareBars: Model.compareBarsFor(safePayload, metric)
-  readonly property var chartChange: Model.chartChange(safePayload, metric)
-  readonly property var ranges: Model.chartRanges(safePayload, metric)
+  readonly property var chartBars: Model.barsFor(safePayload, chartMetric)
+  readonly property var compareBars: Model.compareBarsFor(safePayload, chartMetric)
+  readonly property var chartChange: Model.chartChange(safePayload, chartMetric)
+  readonly property var ranges: Model.chartRanges(safePayload, chartMetric)
 
   readonly property int gap: Theme.space(8)
   readonly property string ordersPill: {
@@ -202,7 +204,9 @@ Item {
             flatColor: root.infoColor
             priorColor: root.infoColor
             fontFamily: root.fontFamily
-            onChosen: function(id) { root.metricChosen(id) }
+            onChosen: function(id) {
+              if (id === root.chartMetric) root.metricChosen(id)
+            }
           }
         }
       }
@@ -217,7 +221,7 @@ Item {
     anchors.topMargin: root.gap
     anchors.bottom: parent.bottom
     visible: root.payloadOk
-    radius: Theme.space(8)
+    radius: Theme.fieldsetCornerRadius
     color: root.surfaceColor
     border.width: 1
     border.color: root.lineColor
@@ -230,7 +234,7 @@ Item {
       anchors.top: parent.top
       anchors.margins: chartPanel.pad
       textFormat: Text.PlainText
-      text: Model.chartTitle(root.safePayload, root.metric)
+      text: Model.chartTitle(root.safePayload, root.chartMetric)
       color: root.textColor
       font.family: root.fontFamily
       font.pixelSize: Theme.font.body
@@ -259,7 +263,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: Theme.space(8)
             height: width
-            radius: 2
+            radius: Theme.space(2)
             color: modelData.color
           }
 
@@ -287,18 +291,17 @@ Item {
       Text {
         id: chartValue
         textFormat: Text.PlainText
-        text: Model.chartFigure(root.safePayload, root.metric)
+        text: Model.chartFigure(root.safePayload, root.chartMetric)
         color: root.textColor
         font.family: root.fontFamily
-        font.pixelSize: Math.round(Theme.font.heading * 1.5)
+        font.pixelSize: Theme.font.display
         font.bold: true
-        font.letterSpacing: -0.5
       }
 
       Text {
         anchors.baseline: chartValue.baseline
         textFormat: Text.PlainText
-        text: Model.chartCompare(root.safePayload, root.metric)
+        text: Model.chartCompare(root.safePayload, root.chartMetric)
         color: root.mutedColor
         font.family: root.fontFamily
         font.pixelSize: Theme.font.caption
@@ -339,7 +342,7 @@ Item {
       visible: root.chartBars && root.chartBars.length > 0
       bars: root.chartBars
       compareBars: root.compareBars
-      metric: root.metric
+      metric: root.chartMetric
       symbol: Model.currency(root.safePayload)
       fontFamily: root.fontFamily
       currentColor: root.currentColor

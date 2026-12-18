@@ -28,7 +28,7 @@ Column {
   readonly property var detail: payload.detail || Grok.emptyDetail()
   readonly property bool ready: payload.ok === true
   readonly property color foreground: Theme.foreground
-  readonly property color dim: Qt.darker(foreground, 1.4)
+  readonly property color dim: Theme.muted
   readonly property color themeGreen: Theme.ansiFallback("green")
   readonly property color themeBlue: Theme.ansiFallback("blue")
   readonly property color themeOrange: Theme.ansiFallback("orange")
@@ -103,26 +103,22 @@ Column {
 
   readonly property var aiTiles: {
     var tiles = []
-    var grokTone = Grok.remainingStageColor(root.includedLeft, root.themeGreen, root.themeBlue, root.themeOrange, root.themeRed)
     tiles.push({
       label: "Grok",
       value: Math.round(root.includedLeft) + "%",
       pill: root.daysLeftText(root.daysLeft),
       pillUrgent: false,
-      border: grokTone,
       valueColor: root.foreground
     })
     var weeks = Grok.geminiWeeks(root.detail)
     var i
     for (i = 0; i < weeks.length; i++) {
-      var tone = Grok.remainingStageColor(weeks[i].remaining, root.themeGreen, root.themeBlue, root.themeOrange, root.themeRed)
       var limit = root.limitPill(weeks[i].label)
       tiles.push({
         label: root.capLabel(weeks[i].label),
         value: Math.round(weeks[i].remaining) + "%",
         pill: limit !== "" ? limit : root.daysLeftText(root.weekDaysLeft(weeks[i].label)),
         pillUrgent: limit !== "",
-        border: tone,
         valueColor: root.foreground
       })
     }
@@ -189,7 +185,7 @@ Column {
       Rectangle {
         visible: root.showTokens
         radius: height / 2
-        color: Theme.mixColors(Theme.background, root.foreground, 0.08)
+        color: Theme.mixColors(root.surfaceColor, root.foreground, 0.08)
         width: tokensPillText.implicitWidth + Theme.space(16)
         height: tokensPillText.implicitHeight + Theme.space(4)
         anchors.verticalCenter: parent.verticalCenter
@@ -204,6 +200,16 @@ Column {
           font.pixelSize: Theme.font.caption
           font.bold: true
         }
+      }
+
+      Text {
+        visible: root.showTokens
+        textFormat: Text.PlainText
+        text: "last 30 days"
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.caption
+        anchors.verticalCenter: parent.verticalCenter
       }
     }
   }
@@ -222,8 +228,9 @@ Column {
         height: Theme.space(78)
         legend: modelData.label
         legendColor: root.dim
-        borderColor: modelData.border
-        borderWidth: 2
+        borderColor: root.lineColor
+        borderWidth: 1
+        fillColor: root.surfaceColor
         chipBackground: Theme.background
         fontFamily: root.fontFamily
         paddingTop: Theme.space(8)
@@ -244,7 +251,7 @@ Column {
             minimumPixelSize: Theme.font.caption
             color: modelData.valueColor
             font.family: root.fontFamily
-            font.pixelSize: Math.round(Theme.font.heading * 1.6)
+            font.pixelSize: Theme.font.display
             font.bold: true
           }
 
@@ -262,7 +269,7 @@ Column {
                 radius: height / 2
                 color: modelData.pillUrgent
                   ? root.themeRed
-                  : Theme.mixColors(Theme.background, root.foreground, 0.08)
+                  : Theme.mixColors(root.surfaceColor, root.foreground, 0.08)
                 width: daysPillText.implicitWidth + Theme.space(12)
                 height: daysPillText.implicitHeight + Theme.space(4)
                 anchors.verticalCenter: parent.verticalCenter
@@ -298,7 +305,7 @@ Column {
     id: usageChart
     width: parent.width
     visible: root.ready && root.usageBars.length > 1
-    radius: Theme.space(8)
+    radius: Theme.fieldsetCornerRadius
     color: root.surfaceColor
     border.width: 1
     border.color: root.lineColor

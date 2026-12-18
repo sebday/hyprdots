@@ -20,6 +20,7 @@ Item {
 
   readonly property string tone: card.tone || "flat"
   readonly property color toneColor: tone === "up" ? upColor : (tone === "down" ? downColor : flatColor)
+  readonly property color lineColor: Theme.foregroundDivider
   readonly property bool selected: card.selected === true
   readonly property bool clickable: card.clickable === true
   // The column sets one track for every card, so the lines share a width
@@ -41,11 +42,11 @@ Item {
     id: box
     anchors.fill: parent
     legend: root.card.label || ""
-    legendColor: Qt.darker(root.textColor, 1.4)
-    borderColor: root.toneColor
+    legendColor: root.mutedColor
+    borderColor: root.selected ? root.textColor : root.lineColor
     borderWidth: root.selected ? 2 : 1
     fillColor: root.selected
-      ? Theme.mixColors(root.surfaceColor, root.toneColor, 0.1)
+      ? Theme.mixColors(root.surfaceColor, root.textColor, 0.08)
       : (hover.hovered && root.clickable
         ? Theme.mixColors(root.surfaceColor, root.textColor, 0.04)
         : root.surfaceColor)
@@ -79,9 +80,8 @@ Item {
           minimumPixelSize: Theme.font.caption
           color: root.textColor
           font.family: root.fontFamily
-          font.pixelSize: Math.round(Theme.font.heading * 1.35)
+          font.pixelSize: Theme.font.display
           font.bold: true
-          font.letterSpacing: -0.5
         }
 
         Text {
@@ -91,9 +91,8 @@ Item {
           text: root.card.value || "—"
           color: root.textColor
           font.family: root.fontFamily
-          font.pixelSize: Math.round(Theme.font.heading * 1.35)
+          font.pixelSize: Theme.font.display
           font.bold: true
-          font.letterSpacing: -0.5
         }
 
         Text {
@@ -131,7 +130,7 @@ Item {
           textFormat: Text.PlainText
           text: root.card.compare || ""
           elide: Text.ElideRight
-          color: root.mutedColor
+          color: root.tone === "flat" ? root.mutedColor : root.toneColor
           font.family: root.fontFamily
           font.pixelSize: Theme.font.caption
         }
