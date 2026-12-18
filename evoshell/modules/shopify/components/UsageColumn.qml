@@ -14,8 +14,6 @@ Column {
   property color surfaceColor: Theme.mantle
   property color lineColor: Theme.foregroundDivider
   property color textColor: Theme.foreground
-  // Outer height of the 30-day chart. 0 keeps the short fixed chart.
-  property int chartBoxHeight: 0
 
   spacing: Theme.space(8)
 
@@ -136,7 +134,9 @@ Column {
   }
 
   readonly property bool chartVisible: ready && usageBars.length > 1
-  // Header, tiles, and the gaps above the chart. The chart box sits under this.
+  // Same outer height as the Grok stat box.
+  readonly property int compactChartHeight: Theme.space(78)
+  readonly property int compactHeight: (ready ? blockAboveChart : Theme.space(24)) + (chartVisible ? compactChartHeight : 0)
   readonly property int blockAboveChart: {
     if (!chartVisible)
       return 0
@@ -302,10 +302,8 @@ Column {
     color: root.surfaceColor
     border.width: 1
     border.color: root.lineColor
-    readonly property int pad: Theme.space(16)
-    height: root.chartBoxHeight > 0
-      ? root.chartBoxHeight
-      : Theme.space(8) + chartTitle.implicitHeight + Theme.space(6) + Theme.space(48) + Theme.space(8)
+    readonly property int pad: Theme.space(12)
+    height: root.compactChartHeight
 
     property int hoveredIndex: -1
 
@@ -337,8 +335,10 @@ Column {
       SparklineChart {
         id: spark
         anchors.fill: parent
+        style: "line"
+        lineColor: root.themeBlue
+        lineWidth: 2
         chartHeight: Math.max(1, Math.round(plot.height))
-        barSpacing: Math.max(1, Theme.space(2))
         fillWidth: true
         showEmptyLabel: false
         bars: root.usageBars
@@ -354,12 +354,14 @@ Column {
 
         function syncHover() {
           var n = root.usageBars.length
-          var stride = spark.effectiveBarWidth + spark.scaledBarSpacing
-          if (!containsMouse || n <= 0 || stride <= 0) {
+          var padX = 2
+          var usable = Math.max(1, width - padX * 2)
+          var step = n > 1 ? usable / (n - 1) : 0
+          if (!containsMouse || n <= 0 || step <= 0) {
             usageChart.hoveredIndex = -1
             return
           }
-          var index = Math.floor(mouseX / stride)
+          var index = Math.round((mouseX - padX) / step)
           if (index < 0)
             index = 0
           if (index >= n)
@@ -381,10 +383,12 @@ Column {
         x: {
           if (!bar)
             return 0
-          var slot = spark.effectiveBarWidth
-          var cellX = usageChart.hoveredIndex * (slot + spark.scaledBarSpacing)
-          var raw = cellX + (slot - implicitWidth) / 2
-          var limit = Math.max(0, spark.width - implicitWidth)
+          var n = root.usageBars.length
+          var padX = 2
+          var usable = Math.max(1, plot.width - padX * 2)
+          var step = n > 1 ? usable / (n - 1) : 0
+          var raw = padX + usageChart.hoveredIndex * step - implicitWidth / 2
+          var limit = Math.max(0, plot.width - implicitWidth)
           return Math.round(Math.max(0, Math.min(raw, limit)))
         }
         y: Math.round(-implicitHeight - Theme.space(4))

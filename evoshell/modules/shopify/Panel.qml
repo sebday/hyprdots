@@ -562,8 +562,10 @@ Item {
           contentWidth: width
           boundsBehavior: Flickable.StopAtBounds
           flickableDirection: Flickable.VerticalFlick
-          interactive: split.stacked && contentHeight > height
-          contentHeight: split.stacked ? Math.max(height, split.stackedBody) : height
+          interactive: contentHeight > height
+          contentHeight: split.stacked
+            ? Math.max(height, split.stackedBody)
+            : Math.max(height, monitorCol.wideContentHeight)
 
           ScrollBar.vertical: ScrollBar {
             policy: page.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
@@ -631,7 +633,9 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.topMargin: split.stacked && root.columns.length > 0 ? split.stackedStoresHeight + split.gap : 0
-            height: split.stacked ? Math.max(1, contentHeight) : Math.max(1, parent.height - anchors.topMargin)
+            height: split.stacked
+              ? Math.max(1, contentHeight)
+              : Math.max(1, parent.height - anchors.topMargin, wideContentHeight)
             snapshot: root.monitor
             loading: root.monitorLoading
             usageRaw: root.usageRaw
@@ -644,7 +648,6 @@ Item {
             downColor: root.colWarn
             infoColor: root.colInfo
             fontFamily: root.fontFamily
-            chartHeight: cols.storeChartHeight
             fitUsageChart: !split.stacked
           }
 

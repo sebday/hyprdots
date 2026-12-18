@@ -1,10 +1,10 @@
 import QtQuick
-import QtQuick.Controls
 import Quickshell
 import qs.commons
 import "../Model.js" as Model
 
-// Apps and Scraping stat boxes, matching the monitor homepage.
+// Right-hand column. Wide layout: Apps and Scraping side by side, AI underneath.
+// Narrow layout stacks the three areas. The store column is unchanged.
 Item {
   id: root
 
@@ -24,354 +24,251 @@ Item {
   readonly property var view: Model.monitorSections(snapshot)
   readonly property int gap: Theme.space(8)
   readonly property int sectionGap: Theme.space(12)
-  readonly property int contentHeight: stack.implicitHeight
-  // Matches the store Daily revenue panel, measured from the first store.
-  property int chartHeight: 0
-  // Wide layout: the AI chart takes the leftover column height. Narrow layout keeps a fixed chart.
+  readonly property int framePad: Theme.space(12)
+  readonly property int cardH: Theme.space(78)
+  // Wide layout puts Apps and Scraping beside each other. The AI chart stays
+  // stat-box height, and Cloudflare sits in the space under it.
   property bool fitUsageChart: false
+  readonly property bool sideBySide: fitUsageChart && view.ok
+  readonly property int appsCols: sideBySide ? 2 : 4
+  readonly property int scrapeCols: sideBySide ? 2 : Math.max(1, view.scraping.length)
+  // Natural stacked height. The wide layout fills the pane instead of reading this back.
+  readonly property int contentHeight: !view.ok
+    ? monitorStatus.implicitHeight
+    : appsFrame.implicitHeight + sectionGap + scrapeFrame.implicitHeight + sectionGap + aiFrame.implicitHeight
+  // Side-by-side height. Apps and Scraping share the top band.
+  readonly property int wideContentHeight: !view.ok
+    ? monitorStatus.implicitHeight
+    : topBand + sectionGap + aiFrame.implicitHeight
 
   function openSection(id) {
     Quickshell.execDetached(["xdg-open", Model.monitorUrl(id)])
   }
 
-  function cardWidth(columns) {
-    return Math.max(1, Math.floor((width - gap * (columns - 1)) / columns))
+  function span(areaWidth, columns) {
+    var n = Math.max(1, columns)
+    return Math.max(1, Math.floor((areaWidth - gap * (n - 1)) / n))
   }
 
-  readonly property int appsBlockHeight: {
-    if (!appsBlock.visible)
-      return 0
-    var h = appsHeader.height + gap + Theme.space(78)
-    if (appsChartPanel.visible)
-      h += gap + appsChartPanel.height
-    return h
+  Text {
+    id: monitorStatus
+    visible: !root.view.ok
+    width: parent.width
+    wrapMode: Text.WordWrap
+    textFormat: Text.PlainText
+    text: root.loading ? "Loading…" : (root.view.error || "Monitor unavailable")
+    color: root.loading ? root.mutedColor : root.downColor
+    font.family: root.fontFamily
+    font.pixelSize: Theme.font.body
   }
 
-  readonly property int scrapingBlockHeight: {
-    if (!scrapingBlock.visible)
-      return 0
-    return scrapingHeader.height + gap + Theme.space(78)
-  }
-
-  // Chart box height that leaves a few pixels under the column, so it does not scroll.
-  readonly property int usageChartBoxHeight: {
-    if (!fitUsageChart || !usageCol.chartVisible)
-      return 0
-    var parts = usageCol.blockAboveChart
-    var blocks = 1
-    if (monitorStatus.visible) {
-      parts += monitorStatus.height
-      blocks++
-    }
-    if (appsBlock.visible) {
-      parts += appsBlockHeight
-      blocks++
-    }
-    if (scrapingBlock.visible) {
-      parts += scrapingBlockHeight
-      blocks++
-    }
-    var gaps = sectionGap * Math.max(0, blocks - 1)
-    var room = scroll.height - parts - gaps - Theme.space(4)
-    return Math.max(Theme.space(44), Math.floor(room))
-  }
-
-  Flickable {
-    id: scroll
+  Item {
+    id: board
+    visible: root.view.ok
     anchors.fill: parent
     clip: true
-    contentWidth: width
-    contentHeight: stack.implicitHeight
-    boundsBehavior: Flickable.StopAtBounds
-    flickableDirection: Flickable.VerticalFlick
-    interactive: contentHeight > height
 
-    ScrollBar.vertical: ScrollBar {
-      policy: scroll.contentHeight > scroll.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
-    }
+      AreaBox {
+        id: appsFrame
+        x: 0
+        y: 0
+        width: root.sideBySide ? (parent.width - root.sectionGap) / 2 : parent.width
+        height: root.sideBySide ? root.topBand : implicitHeight
+        implicitHeight: appsCol.implicitHeight + root.framePad * 2
 
-    Column {
-    id: stack
-    width: scroll.width
-    spacing: root.sectionGap
+        Column {
+          id: appsCol
+          width: parent.width
+          spacing: root.gap
 
-    Text {
-      id: monitorStatus
-      visible: !root.view.ok
-      width: parent.width
-      wrapMode: Text.WordWrap
-      textFormat: Text.PlainText
-      text: root.loading ? "Loading…" : (root.view.error || "Monitor unavailable")
-      color: root.loading ? root.mutedColor : root.downColor
-      font.family: root.fontFamily
-      font.pixelSize: Theme.font.body
-    }
-
-    Column {
-      id: appsBlock
-      visible: root.view.ok
-      width: parent.width
-      spacing: root.gap
-
-      Row {
-        id: appsHeader
-        width: parent.width
-        height: appsTitle.implicitHeight
-        spacing: Theme.space(8)
-
-        Text {
-          id: appsTitle
-          textFormat: Text.PlainText
-          text: "Apps"
-          color: root.textColor
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.heading
-          font.bold: true
-          anchors.verticalCenter: parent.verticalCenter
-        }
-
-        Rectangle {
-          visible: root.view.appsPill !== ""
-          radius: height / 2
-          color: Theme.mixColors(root.surfaceColor, root.textColor, 0.08)
-          width: appsPillText.implicitWidth + Theme.space(16)
-          height: appsPillText.implicitHeight + Theme.space(4)
-          anchors.verticalCenter: parent.verticalCenter
-
-          Text {
-            id: appsPillText
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: root.view.appsPill
-            color: root.textColor
-            font.family: root.fontFamily
-            font.pixelSize: Theme.font.caption
-            font.bold: true
+          SectionHead {
+            title: "Apps"
+            pill: root.view.appsPill
+            range: root.view.appsRange
           }
-        }
 
-        Text {
-          textFormat: Text.PlainText
-          text: root.view.appsRange
-          color: root.mutedColor
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.caption
-          anchors.verticalCenter: parent.verticalCenter
-        }
-      }
+          Grid {
+            width: parent.width
+            columns: root.appsCols
+            rowSpacing: root.gap
+            columnSpacing: root.gap
 
-      Row {
-        width: parent.width
-        spacing: root.gap
+            Repeater {
+              model: root.view.apps
 
-        Repeater {
-          model: root.view.apps
-
-          StatCard {
-            required property var modelData
-            width: root.cardWidth(4)
-            height: Theme.space(78)
-            card: modelData
-            alignSpark: false
-            sparkTrack: 0
-            surfaceColor: root.surfaceColor
-            textColor: root.textColor
-            mutedColor: root.mutedColor
-            upColor: root.upColor
-            downColor: root.downColor
-            flatColor: root.lineColor
-            priorColor: root.lineColor
-            fontFamily: root.fontFamily
-            onChosen: function(id) { root.openSection(id) }
-          }
-        }
-      }
-
-      Rectangle {
-        id: appsChartPanel
-        width: parent.width
-        height: root.chartHeight
-        visible: root.chartHeight > 0
-        radius: Theme.space(8)
-        color: root.surfaceColor
-        border.width: 1
-        border.color: root.lineColor
-
-        readonly property int pad: Theme.space(16)
-
-        Text {
-          id: appsChartTitle
-          anchors.left: parent.left
-          anchors.top: parent.top
-          anchors.margins: appsChartPanel.pad
-          textFormat: Text.PlainText
-          text: "Daily"
-          color: root.textColor
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.body
-          font.bold: true
-        }
-
-        Row {
-          anchors.right: parent.right
-          anchors.rightMargin: appsChartPanel.pad
-          anchors.verticalCenter: appsChartTitle.verticalCenter
-          spacing: Theme.space(14)
-
-          Repeater {
-            model: [
-              { color: root.upColor, text: "Installs", mark: "bar" },
-              { color: root.downColor, text: "Uninstalls", mark: "bar" },
-              { color: root.infoColor, text: "Errors", mark: "line" }
-            ]
-
-            Row {
-              required property var modelData
-              spacing: Theme.space(6)
-
-              Rectangle {
-                anchors.verticalCenter: parent.verticalCenter
-                width: Theme.space(8)
-                height: modelData.mark === "line" ? Theme.space(3) : width
-                radius: modelData.mark === "line" ? 1 : 2
-                color: modelData.color
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                text: modelData.text
-                color: root.mutedColor
-                font.family: root.fontFamily
-                font.pixelSize: Theme.font.caption
+              StatCard {
+                required property var modelData
+                width: root.span(appsCol.width, root.appsCols)
+                height: root.cardH
+                card: modelData
+                alignSpark: false
+                sparkTrack: 0
+                surfaceColor: root.surfaceColor
+                textColor: root.textColor
+                mutedColor: root.mutedColor
+                upColor: root.upColor
+                downColor: root.downColor
+                flatColor: root.lineColor
+                priorColor: root.lineColor
+                fontFamily: root.fontFamily
+                onChosen: function(id) { root.openSection(id) }
               }
             }
           }
         }
-
-        Text {
-          anchors.centerIn: appsPlot
-          visible: !root.view.days || root.view.days.length === 0
-          textFormat: Text.PlainText
-          text: root.loading ? "Loading…" : "no data"
-          color: root.mutedColor
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.body
-        }
-
-        AppsChart {
-          id: appsPlot
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: appsChartTitle.bottom
-          anchors.bottom: parent.bottom
-          anchors.leftMargin: appsChartPanel.pad
-          anchors.rightMargin: appsChartPanel.pad
-          anchors.topMargin: Theme.space(10)
-          anchors.bottomMargin: Theme.space(10)
-          visible: root.view.days && root.view.days.length > 0
-          days: root.view.days
-          fontFamily: root.fontFamily
-          installColor: root.upColor
-          uninstallColor: root.downColor
-          errorColor: root.infoColor
-          textColor: root.textColor
-          mutedColor: root.mutedColor
-          gridColor: root.lineColor
-          surfaceColor: Theme.background
-        }
       }
-    }
 
-    Column {
-      id: scrapingBlock
-      visible: root.view.ok
-      width: parent.width
-      spacing: root.gap
+      AreaBox {
+        id: scrapeFrame
+        x: root.sideBySide ? appsFrame.width + root.sectionGap : 0
+        y: root.sideBySide ? 0 : appsFrame.height + root.sectionGap
+        width: appsFrame.width
+        height: root.sideBySide ? root.topBand : implicitHeight
+        implicitHeight: scrapeCol.implicitHeight + root.framePad * 2
 
-      Row {
-        id: scrapingHeader
-        width: parent.width
-        spacing: Theme.space(8)
+        Column {
+          id: scrapeCol
+          width: parent.width
+          spacing: root.gap
 
-        Text {
-          textFormat: Text.PlainText
-          text: "Scraping"
-          color: root.textColor
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.heading
-          font.bold: true
-          anchors.verticalCenter: parent.verticalCenter
-        }
+          SectionHead {
+            title: "Scraping"
+            pill: root.view.scrapingPill
+            range: root.view.scrapingRange
+          }
 
-        Rectangle {
-          visible: root.view.scrapingPill !== ""
-          radius: height / 2
-          color: Theme.mixColors(root.surfaceColor, root.textColor, 0.08)
-          width: scrapingPillText.implicitWidth + Theme.space(16)
-          height: scrapingPillText.implicitHeight + Theme.space(4)
-          anchors.verticalCenter: parent.verticalCenter
+          Grid {
+            width: parent.width
+            columns: root.scrapeCols
+            rowSpacing: root.gap
+            columnSpacing: root.gap
 
-          Text {
-            id: scrapingPillText
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: root.view.scrapingPill
-            color: root.textColor
-            font.family: root.fontFamily
-            font.pixelSize: Theme.font.caption
-            font.bold: true
+            Repeater {
+              model: root.view.scraping
+
+              StatCard {
+                required property var modelData
+                width: root.span(scrapeCol.width, root.scrapeCols)
+                height: root.cardH
+                card: modelData
+                alignSpark: false
+                sparkTrack: 0
+                surfaceColor: root.surfaceColor
+                textColor: root.textColor
+                mutedColor: root.mutedColor
+                upColor: root.upColor
+                downColor: root.downColor
+                flatColor: root.lineColor
+                priorColor: root.lineColor
+                fontFamily: root.fontFamily
+                onChosen: function(id) { root.openSection(id) }
+              }
+            }
           }
         }
-
-        Text {
-          textFormat: Text.PlainText
-          text: root.view.scrapingRange
-          color: root.mutedColor
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.caption
-          anchors.verticalCenter: parent.verticalCenter
-        }
       }
 
-      Row {
+      AreaBox {
+        id: aiFrame
+        x: 0
+        y: root.sideBySide ? root.topBand + root.sectionGap : scrapeFrame.y + scrapeFrame.height + root.sectionGap
         width: parent.width
-        spacing: root.gap
+        height: root.sideBySide
+          ? Math.max(1, parent.height - y)
+          : implicitHeight
+        implicitHeight: aiCol.implicitHeight + root.framePad * 2
 
-        Repeater {
-          model: root.view.scraping
+        Column {
+          id: aiCol
+          width: parent.width
+          spacing: root.gap
 
-          StatCard {
-            required property var modelData
-            width: root.cardWidth(Math.max(1, root.view.scraping.length))
-            height: Theme.space(78)
-            card: modelData
-            alignSpark: false
-            sparkTrack: 0
+          UsageColumn {
+            id: usageCol
+            width: parent.width
+            usageRaw: root.usageRaw
+            loading: root.usageLoading
+            fontFamily: root.fontFamily
             surfaceColor: root.surfaceColor
+            lineColor: root.lineColor
+            textColor: root.textColor
+          }
+
+          CloudflareGlance {
+            width: parent.width
+            fontFamily: root.fontFamily
             textColor: root.textColor
             mutedColor: root.mutedColor
-            upColor: root.upColor
-            downColor: root.downColor
-            flatColor: root.lineColor
-            priorColor: root.lineColor
-            fontFamily: root.fontFamily
-            onChosen: function(id) { root.openSection(id) }
           }
         }
       }
     }
 
-    UsageColumn {
-      id: usageCol
-      width: parent.width
-      usageRaw: root.usageRaw
-      loading: root.usageLoading
-      fontFamily: root.fontFamily
-      surfaceColor: root.surfaceColor
-      lineColor: root.lineColor
-      textColor: root.textColor
-      chartBoxHeight: root.usageChartBoxHeight
+  readonly property int topBand: Math.max(appsFrame.implicitHeight, scrapeFrame.implicitHeight)
+
+  component AreaBox: Rectangle {
+    id: area
+    color: "transparent"
+    border.width: 0
+    clip: true
+
+    default property alias content: holder.children
+
+    Item {
+      id: holder
+      anchors.fill: parent
+      anchors.margins: root.framePad
     }
+  }
+
+  component SectionHead: Row {
+    id: head
+    property string title: ""
+    property string pill: ""
+    property string range: ""
+
+    width: parent.width
+    height: titleText.implicitHeight
+    spacing: Theme.space(8)
+
+    Text {
+      id: titleText
+      textFormat: Text.PlainText
+      text: head.title
+      color: root.textColor
+      font.family: root.fontFamily
+      font.pixelSize: Theme.font.heading
+      font.bold: true
+      anchors.verticalCenter: parent.verticalCenter
+    }
+
+    Rectangle {
+      visible: head.pill !== ""
+      radius: height / 2
+      color: Theme.mixColors(root.surfaceColor, root.textColor, 0.08)
+      width: pillText.implicitWidth + Theme.space(16)
+      height: pillText.implicitHeight + Theme.space(4)
+      anchors.verticalCenter: parent.verticalCenter
+
+      Text {
+        id: pillText
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: head.pill
+        color: root.textColor
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.caption
+        font.bold: true
+      }
+    }
+
+    Text {
+      textFormat: Text.PlainText
+      text: head.range
+      color: root.mutedColor
+      font.family: root.fontFamily
+      font.pixelSize: Theme.font.caption
+      anchors.verticalCenter: parent.verticalCenter
     }
   }
 }
