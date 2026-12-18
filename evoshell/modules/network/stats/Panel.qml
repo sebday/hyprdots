@@ -29,7 +29,7 @@ Panel {
         owner: root.barIdentity
         open: root.opened
         focusTarget: keyCatcher
-        contentWidth: panel.fittedContentWidth(Theme.hoverPanelWidthStandard)
+        contentWidth: panel.fittedContentWidth(Theme.space(380))
         contentHeight: panel.fittedContentHeight(content.implicitHeight, Theme.space(620))
 
         PanelKeyCatcher {
