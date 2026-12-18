@@ -5,8 +5,8 @@ import qs.commons
 import qs.ui
 import "../../cloudflare/Model.js" as Cf
 
-// Cloudflare overview under the AI chart: the same tiles as the bar panel,
-// without the 24h request chart. Reads the cache the bar widget already writes.
+// Cloudflare overview under the AI chart. The bar icon and its panel are not
+// mounted. This reads the cache the Cloudflare service writes.
 Column {
   id: root
 

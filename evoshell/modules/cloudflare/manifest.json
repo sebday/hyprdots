@@ -6,9 +6,11 @@
   "author": "seb",
   "description": "Cloudflare account resources, usage, and recent deploys",
   "kinds": [
+    "service",
     "bar-widget"
   ],
   "entryPoints": {
+    "service": "Service.qml",
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {

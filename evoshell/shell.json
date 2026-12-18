@@ -1,6 +1,5 @@
 {
   "version": 1,
-  "disabledPlugins": ["evo.grok"],
   "idle": {
     "lock": 1200
   },
@@ -35,8 +34,7 @@
           "id": "evo.steam"
         },
         {
-          "id": "evo.cloudflare",
-          "analyticsIntervalSec": 900
+          "id": "evo.secmon"
         },
         {
           "id": "evo.github",
@@ -50,9 +48,6 @@
               "label": "work"
             }
           ]
-        },
-        {
-          "id": "evo.secmon"
         },
         {
           "id": "evo.panels.network.stats",
@@ -128,6 +123,9 @@
       "evo.panels.player"
     ]
   },
+  "disabledPlugins": [
+    "evo.grok"
+  ],
   "shopify": {
     "timezone": "Europe/London",
     "apiUrl": "https://data.day.marketing",
