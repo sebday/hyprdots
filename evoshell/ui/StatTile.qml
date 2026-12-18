@@ -44,7 +44,9 @@ Item {
     legendColor: root.labelColor
     borderColor: root.selected ? root.valueColor : root.borderColor
     borderWidth: root.selected ? 2 : 1
-    fillColor: root.tileFill
+    fillColor: hover.containsMouse && root.clickable && root.tileFill.a > 0
+      ? Theme.mixColors(root.tileFill, Theme.foreground, 0.04)
+      : root.tileFill
     chipBackground: root.chipBackground
     fontFamily: root.fontFamily
     paddingX: 0
@@ -71,6 +73,7 @@ Item {
   }
 
   MouseArea {
+    id: hover
     anchors.fill: parent
     enabled: root.clickable
     hoverEnabled: enabled

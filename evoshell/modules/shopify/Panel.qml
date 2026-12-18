@@ -722,6 +722,7 @@ Item {
               width: cols.width
               height: cols.slot
               title: modelData.store.title
+              storeKey: modelData.store.key
               headerRight: index === 0 ? parkedHost.reserve : 0
               onHeaderHeightChanged: if (index === 0) cols.sectionHeaderHeight = headerHeight
               onChartHeightChanged: if (index === 0) cols.storeChartHeight = chartHeight

@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import qs.commons
 import "../Model.js" as Model
 
@@ -6,6 +7,7 @@ Item {
   id: root
 
   property string title: ""
+  property string storeKey: ""
   property int headerRight: 0
   property var payload: null
   property string metric: "revenue"
@@ -27,7 +29,23 @@ Item {
   readonly property bool payloadOk: safePayload.ok === true
   // The chart stays on revenue. The other boxes are figures only.
   readonly property string chartMetric: "revenue"
-  readonly property var cells: Model.kpiCells(safePayload, chartMetric)
+  // TGS figures and the revenue chart open the monitor dashboard.
+  readonly property string monitorUrl: storeKey === "TGS"
+    ? "https://monitor.day.technology/tgs/dashboard/"
+    : ""
+  readonly property var cells: {
+    var rows = Model.kpiCells(safePayload, chartMetric)
+    if (!root.monitorUrl) return rows
+    var out = []
+    for (var i = 0; i < rows.length; i++) {
+      var cell = rows[i] || {}
+      var copy = {}
+      for (var k in cell) copy[k] = cell[k]
+      copy.clickable = true
+      out.push(copy)
+    }
+    return out
+  }
   readonly property var rows: cells.length ? [cells] : []
   readonly property var chartBars: Model.barsFor(safePayload, chartMetric)
   readonly property var compareBars: Model.compareBarsFor(safePayload, chartMetric)
@@ -52,6 +70,11 @@ Item {
   readonly property bool sparksBeside: cardWidth >= Theme.space(14) * 2 + Theme.space(16) + Theme.space(108) + sparkTrack
   // One short row. The chart underneath carries the series, so the line stays off these cards.
   readonly property int cardHeight: Theme.space(78)
+
+  function openMonitor() {
+    if (!root.monitorUrl) return
+    Quickshell.execDetached(["xdg-open", root.monitorUrl])
+  }
 
   function toneColor(tone) {
     if (tone === "up") return root.upColor
@@ -205,6 +228,10 @@ Item {
             priorColor: root.infoColor
             fontFamily: root.fontFamily
             onChosen: function(id) {
+              if (root.monitorUrl) {
+                root.openMonitor()
+                return
+              }
               if (id === root.chartMetric) root.metricChosen(id)
             }
           }
@@ -225,6 +252,16 @@ Item {
     color: root.surfaceColor
     border.width: 1
     border.color: root.lineColor
+
+    HoverHandler {
+      enabled: root.monitorUrl !== ""
+      cursorShape: Qt.PointingHandCursor
+    }
+
+    TapHandler {
+      enabled: root.monitorUrl !== ""
+      onTapped: root.openMonitor()
+    }
 
     readonly property int pad: Theme.space(16)
 
@@ -345,6 +382,7 @@ Item {
       metric: root.chartMetric
       symbol: Model.currency(root.safePayload)
       fontFamily: root.fontFamily
+      linkCursor: root.monitorUrl !== ""
       currentColor: root.currentColor
       priorColor: root.infoColor
       textColor: root.textColor

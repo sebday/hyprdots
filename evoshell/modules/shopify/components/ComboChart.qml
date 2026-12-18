@@ -17,6 +17,7 @@ Canvas {
   property color mutedColor: Theme.muted
   property color gridColor: Theme.foregroundDivider
   property color surfaceColor: Theme.mantle
+  property bool linkCursor: false
 
   readonly property int ticks: 4
   readonly property int labelPx: Theme.font.caption
@@ -265,6 +266,7 @@ Canvas {
   }
 
   HoverHandler {
+    cursorShape: root.linkCursor ? Qt.PointingHandCursor : Qt.ArrowCursor
     onPointChanged: {
       if (!hovered || root.count < 1) {
         root.hoverIndex = -1
