@@ -662,43 +662,12 @@ Item {
             id: parkedChip
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            width: parkedMark.width + Theme.space(8) + parkedTitle.implicitWidth
+            width: parkedTitle.implicitWidth
             height: parent.height
-
-            Item {
-              id: parkedMark
-              anchors.left: parent.left
-              anchors.verticalCenter: parent.verticalCenter
-              width: parkedIcon.visible ? parkedIcon.implicitWidth : parkedDot.width
-              height: parkedIcon.visible ? parkedIcon.implicitHeight : parkedDot.height
-
-              Text {
-                id: parkedIcon
-                visible: text !== ""
-                textFormat: Text.PlainText
-                text: root.parkedStore ? Model.storeIcon(root.parkedStore.store.key) : ""
-                color: root.parkedStore
-                  ? Model.storeColor(root.parkedStore.store.key, root.parkedStore.index, root.palette, root.fallbackAccent)
-                  : root.fallbackAccent
-                font.family: root.fontFamily
-                font.pixelSize: Theme.font.display
-              }
-
-              Rectangle {
-                id: parkedDot
-                visible: !parkedIcon.visible
-                anchors.verticalCenter: parent.verticalCenter
-                width: Theme.space(10)
-                height: width
-                radius: width / 2
-                color: parkedIcon.color
-              }
-            }
 
             Text {
               id: parkedTitle
-              anchors.left: parkedMark.right
-              anchors.leftMargin: Theme.space(8)
+              anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
               text: root.parkedStore ? root.parkedStore.store.title : ""
@@ -746,7 +715,6 @@ Item {
               width: cols.width
               height: cols.slot
               title: modelData.store.title
-              icon: Model.storeIcon(modelData.store.key)
               headerRight: index === 0 ? parkedHost.reserve : 0
               onHeaderHeightChanged: if (index === 0) cols.sectionHeaderHeight = headerHeight
               onChartHeightChanged: if (index === 0) cols.storeChartHeight = chartHeight

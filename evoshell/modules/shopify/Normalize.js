@@ -6,8 +6,6 @@ var MAX_BARS = 400
 var MAX_TEXT = 80
 
 var STORE_COLOR_NAMES = { TGS: "blue", IN: "bright_green" }
-// Bed for The Good Sheet, home-and-thermometer for Insulation Nation.
-var STORE_ICONS = { TGS: "󰋣", IN: "󰽔" }
 var STORE_COLOR_FALLBACK = ["cyan", "bright_green", "blue", "yellow", "magenta"]
 var COLOR_KEYS = [
   "cyan", "bright_green", "blue", "yellow", "magenta",
@@ -55,11 +53,6 @@ function sanitizeColors(raw) {
     if (hex) out[key] = hex
   }
   return out
-}
-
-function storeIcon(key) {
-  var k = String(key || "").toUpperCase().replace(/^\s+|\s+$/g, "")
-  return STORE_ICONS[k] || ""
 }
 
 function storeColor(key, index, colors, fallback) {

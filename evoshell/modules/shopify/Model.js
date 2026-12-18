@@ -26,7 +26,6 @@ function finite(v) { return Normalize.finite(v) }
 function pickColor(hex, fallback) { return Normalize.pickColor(hex, fallback) }
 function sanitizeColors(raw) { return Normalize.sanitizeColors(raw) }
 function storeColor(key, index, colors, fallback) { return Normalize.storeColor(key, index, colors, fallback) }
-function storeIcon(key) { return Normalize.storeIcon(key) }
 function parseSnapshot(raw) { return Normalize.parseSnapshot(raw) }
 function asPayload(p) { return Normalize.asPayload(p) }
 function isoToday() { return DateRange.isoToday() }

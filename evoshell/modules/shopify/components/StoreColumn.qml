@@ -6,7 +6,6 @@ Item {
   id: root
 
   property string title: ""
-  property string icon: ""
   property int headerRight: 0
   property var payload: null
   property string metric: "revenue"
@@ -63,8 +62,8 @@ Item {
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.top: parent.top
-    // Same measured height as the Apps header: the display icon, not a fixed 32px row.
-    height: Math.max(storeIcon.implicitHeight, storeTitle.implicitHeight)
+    // Same measured height as the Apps header: the heading, not a fixed row.
+    height: storeTitle.implicitHeight
 
     Row {
       id: headerRow
@@ -74,33 +73,6 @@ Item {
       anchors.verticalCenter: parent.verticalCenter
       spacing: Theme.space(8)
 
-      Item {
-        id: storeMark
-        anchors.verticalCenter: parent.verticalCenter
-        width: storeIcon.visible ? storeIcon.implicitWidth : storeDot.width
-        height: storeIcon.visible ? storeIcon.implicitHeight : storeDot.height
-
-        Text {
-          id: storeIcon
-          visible: root.icon !== ""
-          textFormat: Text.PlainText
-          text: root.icon
-          color: root.storeColor
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.display
-        }
-
-        Rectangle {
-          id: storeDot
-          visible: !storeIcon.visible
-          anchors.verticalCenter: parent.verticalCenter
-          width: Theme.space(10)
-          height: width
-          radius: width / 2
-          color: root.storeColor
-        }
-      }
-
       Text {
         id: storeTitle
         anchors.verticalCenter: parent.verticalCenter
@@ -108,7 +80,7 @@ Item {
           var trailing = 0
           if (ordersPill.visible) trailing += ordersPill.width + headerRow.spacing
           if (ordersRange.visible) trailing += ordersRange.implicitWidth + headerRow.spacing
-          var room = headerRow.width - storeMark.width - headerRow.spacing - trailing
+          var room = headerRow.width - trailing
           return Math.min(implicitWidth, Math.max(0, room))
         }
         textFormat: Text.PlainText
@@ -163,10 +135,10 @@ Item {
     // Only the name focuses the store. The parked store sits in the same row.
     Item {
       id: titleHit
-      x: headerRow.x + storeMark.x - Theme.space(6)
-      y: headerRow.y + storeMark.y - Theme.space(4)
-      width: storeTitle.x + storeTitle.width - storeMark.x + Theme.space(12)
-      height: Math.max(storeMark.height, storeTitle.height) + Theme.space(8)
+      x: headerRow.x + storeTitle.x - Theme.space(6)
+      y: headerRow.y + storeTitle.y - Theme.space(4)
+      width: storeTitle.width + Theme.space(12)
+      height: storeTitle.height + Theme.space(8)
 
       HoverHandler {
         id: titleHover

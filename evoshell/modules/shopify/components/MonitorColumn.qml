@@ -116,18 +116,8 @@ Item {
       Row {
         id: appsHeader
         width: parent.width
-        height: Math.max(appsIcon.implicitHeight, appsTitle.implicitHeight)
+        height: appsTitle.implicitHeight
         spacing: Theme.space(8)
-
-        Text {
-          id: appsIcon
-          textFormat: Text.PlainText
-          text: "󰀻"
-          color: root.textColor
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.display
-          anchors.verticalCenter: parent.verticalCenter
-        }
 
         Text {
           id: appsTitle
@@ -302,15 +292,6 @@ Item {
         id: scrapingHeader
         width: parent.width
         spacing: Theme.space(8)
-
-        Text {
-          textFormat: Text.PlainText
-          text: "󱇪"
-          color: root.textColor
-          font.family: root.fontFamily
-          font.pixelSize: Theme.font.display
-          anchors.verticalCenter: parent.verticalCenter
-        }
 
         Text {
           textFormat: Text.PlainText

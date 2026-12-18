@@ -172,18 +172,8 @@ Column {
     Row {
       id: aiHeader
       width: parent.width
-      height: Math.max(aiIcon.implicitHeight, aiTitle.implicitHeight)
+      height: aiTitle.implicitHeight
       spacing: Theme.space(8)
-
-      Text {
-        id: aiIcon
-        textFormat: Text.PlainText
-        text: "󰧑"
-        color: root.foreground
-        font.family: root.fontFamily
-        font.pixelSize: Theme.font.display
-        anchors.verticalCenter: parent.verticalCenter
-      }
 
       Text {
         id: aiTitle
