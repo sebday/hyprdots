@@ -620,8 +620,10 @@ function monitorSections(raw) {
 }
 
 function monitorUrl(id) {
-  if (id === "liveShops" || id === "apps" || id === "uninstalls" || id === "errors")
-    return "https://monitor.day.technology/apps"
+  if (id === "liveShops") return "https://monitor.day.technology/apps#liveShops"
+  if (id === "apps") return "https://monitor.day.technology/apps#apps"
+  if (id === "uninstalls") return "https://monitor.day.technology/apps#uninstalls"
+  if (id === "errors") return "https://monitor.day.technology/apps#errors"
   return "https://monitor.day.technology/scraping"
 }
 
