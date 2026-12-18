@@ -42,7 +42,7 @@ Item {
     : topBand + sectionGap + aiFrame.implicitHeight
 
   function openSection(id) {
-    Quickshell.execDetached(["xdg-open", Model.monitorUrl(id)])
+    Quickshell.execDetached(["/usr/bin/brave", "--app=" + Model.monitorUrl(id)])
   }
 
   function span(areaWidth, columns) {

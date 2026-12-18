@@ -128,7 +128,7 @@ Column {
     }
     if (!section)
       return
-    Quickshell.execDetached(["xdg-open", "https://monitor.day.technology/cloudflare#" + section])
+    Quickshell.execDetached(["/usr/bin/brave", "--app=https://monitor.day.technology/cloudflare#" + section])
   }
 
   function tone(row) {
@@ -178,7 +178,7 @@ Column {
     width: parent.width
     height: cfHeader.implicitHeight
     cursorShape: Qt.PointingHandCursor
-    onClicked: Quickshell.execDetached(["xdg-open", "https://monitor.day.technology/cloudflare"])
+    onClicked: Quickshell.execDetached(["/usr/bin/brave", "--app=https://monitor.day.technology/cloudflare"])
 
     Row {
       id: cfHeader

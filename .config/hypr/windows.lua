@@ -6,6 +6,17 @@ hl.window_rule({
 	tag = "+floating-window",
 })
 
+-- Brave --app windows are named from the URL (brave-example.com__-Default).
+-- Tag them as they map so the floating-window rules float, center, and size them.
+-- A tag added after open does not re-run those rules.
+hl.window_rule({
+	name = "tag-floating-window-brave-app",
+	match = {
+		class = "^brave-.+__.+$",
+	},
+	tag = "+floating-window",
+})
+
 hl.window_rule({
 	name = "tag-floating-window-title-signin",
 	match = { title = "^(.*Sign in.*)" },
@@ -193,16 +204,7 @@ local function brave_app_to_floating(win)
 	end
 	if is_brave_notification_popup(win) then
 		close_brave_notification_popup(win)
-		return
 	end
-	if not is_brave_window(win) or not win.class:match("^brave%-.-__") then
-		return
-	end
-	hl.timer(function()
-		hl.dispatch(hl.dsp.window.tag({ tag = "+floating-window", window = win }))
-		hl.dispatch(hl.dsp.window.float({ action = "set", window = win }))
-		hl.dispatch(hl.dsp.window.resize({ window = win, x = 1600, y = 900 }))
-	end, { timeout = 1, type = "oneshot" })
 end
 
 local DASHBOARD_WORKSPACE = 10

@@ -73,7 +73,7 @@ Item {
 
   function openMonitor() {
     if (!root.monitorUrl) return
-    Quickshell.execDetached(["xdg-open", root.monitorUrl])
+    Quickshell.execDetached(["/usr/bin/brave", "--app=" + root.monitorUrl])
   }
 
   function toneColor(tone) {
