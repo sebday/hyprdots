@@ -240,29 +240,35 @@ function changedTargets(data) {
   return out
 }
 
-function appsBox(data) {
-  var apps = data && data.apps
-  if (!apps || !Array.isArray(apps.hosts) || !apps.hosts.length) return null
-  var last = ""
-  var targets = data.targets || []
-  for (var i = 0; i < targets.length; i++) {
-    if (targets[i] && targets[i].name === "cloudflare" && targets[i].lastSuccess) last = String(targets[i].lastSuccess)
+// Host tiles. The Shopify target and the apps rollup are not drawn here.
+// Cloudflare ignores low (and info): the box is the medium-and-above findings.
+function statTargets(data) {
+  var rows = data && Array.isArray(data.targets) ? data.targets : []
+  var out = []
+  for (var i = 0; i < rows.length; i++) {
+    var t = rows[i]
+    if (!t || t.name === "shopify" || t.name === "apps") continue
+    if (t.name === "cloudflare") out.push(cloudflareStat(data, t))
+    else out.push(t)
   }
-  var parts = []
-  for (var j = 0; j < apps.hosts.length; j++) {
-    var h = apps.hosts[j]
-    parts.push(h.name + " " + (Number(h.open) || 0))
+  return out
+}
+
+function cloudflareStat(data, target) {
+  var copy = copyFields(target)
+  var rows = data && Array.isArray(data.findings) ? data.findings : []
+  var n = 0
+  var worstSev = "info"
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i]
+    if (!row || row.target !== "cloudflare") continue
+    if (rank(row.severity) < rank("medium")) continue
+    n++
+    if (rank(row.severity) > rank(worstSev)) worstSev = String(row.severity || "info")
   }
-  return {
-    name: "apps",
-    open: Number(apps.open) || 0,
-    worst: apps.worst || "info",
-    failures: 0,
-    lastSuccess: last,
-    error: null,
-    report: "cloudflare",
-    hint: parts.join(" · ")
-  }
+  copy.open = n
+  copy.worst = n > 0 ? worstSev : "info"
+  return copy
 }
 
 function changeCount(data) {

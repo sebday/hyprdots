@@ -46,9 +46,8 @@ Panel {
   readonly property string findingsFooter: Model.findingsFooter(data, displayFindings.length)
   readonly property int openCount: Model.openCount(data)
   readonly property int issueCount: Model.issueCount(data)
-  readonly property var displayTargets: Array.isArray(data.targets) ? data.targets : []
-  readonly property var appsTarget: Model.appsBox(data)
-  readonly property int statCount: displayTargets.length + (appsTarget ? 1 : 0)
+  readonly property var displayTargets: Model.statTargets(data)
+  readonly property int statCount: displayTargets.length
   readonly property string glyphAgent: String.fromCodePoint(0xF06A9)
   readonly property string glyphHide: String.fromCodePoint(0xF0208)
   property string hideError: ""
@@ -304,12 +303,6 @@ Panel {
                 width: (column.width - Theme.space(12) * (root.statCount - 1)) / Math.max(1, root.statCount)
                 target: modelData
               }
-            }
-
-            TargetTile {
-              visible: !!root.appsTarget
-              width: visible ? (column.width - Theme.space(12) * (root.statCount - 1)) / Math.max(1, root.statCount) : 0
-              target: root.appsTarget
             }
           }
 
