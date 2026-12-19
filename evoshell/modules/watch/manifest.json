@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "evo.watch",
+  "name": "Watch",
+  "version": "0.1.0",
+  "author": "seb",
+  "description": "TV and Films from the home Google Drive",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Watch",
+    "description": "TV and Films from Google Drive",
+    "category": "Media",
+    "allowMultiple": false,
+    "defaultSection": "center"
+  }
+}

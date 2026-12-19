@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# Library and playback helper for the evo.watch bar widget.
+set -euo pipefail
+
+RCLONE_BIN="${WATCH_RCLONE:-$HOME/.local/bin/rclone}"
+RCLONE_CONFIG="${WATCH_RCLONE_CONFIG:-$HOME/.config/cloudsync/rclone.conf}"
+REMOTE="${WATCH_REMOTE:-gdrive-home}"
+STATE_DIR="${WATCH_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/evo-watch}"
+PORT="${WATCH_PORT:-18765}"
+ADDR="127.0.0.1:${PORT}"
+USER_NAME="watch"
+
+VIDEO_EXT_RE='\.(mkv|mp4|avi|m4v|mpg|mpeg|mov|webm|wmv)$'
+
+mkdir -p "$STATE_DIR"
+chmod 700 "$STATE_DIR"
+
+json_error() {
+  python3 -c 'import json,sys; print(json.dumps({"ok": False, "error": sys.argv[1], "tv": [], "films": [], "tvCount": 0, "filmCount": 0}))' "$1"
+}
+
+rclone_ready() {
+  [[ -x "$RCLONE_BIN" ]] || command -v "$RCLONE_BIN" >/dev/null 2>&1
+}
+
+list_remote() {
+  local remote_path="$1"
+  local out err
+  out="$(mktemp)"
+  err="$(mktemp)"
+  if "$RCLONE_BIN" --config "$RCLONE_CONFIG" lsjson "${REMOTE}:${remote_path}" --recursive --files-only >"$out" 2>"$err"; then
+    cat "$out"
+    rm -f "$out" "$err"
+    return 0
+  fi
+  if grep -qi 'directory not found' "$err"; then
+    printf '%s\n' '[]'
+    rm -f "$out" "$err"
+    return 0
+  fi
+  rm -f "$out" "$err"
+  return 1
+}
+
+cmd_list() {
+  if ! rclone_ready; then
+    json_error "rclone not found"
+    return 0
+  fi
+  if [[ ! -f "$RCLONE_CONFIG" ]]; then
+    json_error "Drive config missing"
+    return 0
+  fi
+
+  local tv_json films_json
+  if ! tv_json="$(list_remote "Videos/TV")"; then
+    json_error "Could not list Videos/TV"
+    return 0
+  fi
+  if ! films_json="$(list_remote "Videos/Films")"; then
+    json_error "Could not list Videos/Films"
+    return 0
+  fi
+
+  TV_JSON="$tv_json" FILMS_JSON="$films_json" python3 - <<'PY'
+import json, os, re
+
+video_re = re.compile(r"\.(mkv|mp4|avi|m4v|mpg|mpeg|mov|webm|wmv)$", re.I)
+
+def load(raw):
+    try:
+        data = json.loads(raw or "[]")
+    except json.JSONDecodeError:
+        data = []
+    return data if isinstance(data, list) else []
+
+def title_of(name):
+    base = name.rsplit("/", 1)[-1]
+    return video_re.sub("", base)
+
+def collect(rows, prefix):
+    items = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("IsDir"):
+            continue
+        rel = str(row.get("Path") or "").strip().lstrip("/")
+        if not rel or ".." in rel.split("/"):
+            continue
+        if not video_re.search(rel):
+            continue
+        items.append({
+            "name": title_of(rel),
+            "path": prefix + "/" + rel,
+            "size": int(row.get("Size") or 0),
+            "rel": rel,
+        })
+    items.sort(key=lambda item: item["rel"].lower())
+    return items
+
+tv_items = collect(load(os.environ.get("TV_JSON")), "Videos/TV")
+film_items = collect(load(os.environ.get("FILMS_JSON")), "Videos/Films")
+
+shows = []
+index = {}
+for item in tv_items:
+    parts = item["rel"].split("/")
+    show = parts[0] if len(parts) > 1 else "TV"
+    if show not in index:
+        index[show] = {"name": show, "episodes": []}
+        shows.append(index[show])
+    index[show]["episodes"].append({
+        "name": item["name"] if len(parts) == 1 else "/".join(parts[1:]),
+        "path": item["path"],
+        "size": item["size"],
+    })
+
+films = []
+for item in film_items:
+    films.append({
+        "name": item["rel"],
+        "path": item["path"],
+        "size": item["size"],
+    })
+
+print(json.dumps({
+    "ok": True,
+    "error": "",
+    "tv": shows,
+    "films": films,
+    "tvCount": len(tv_items),
+    "filmCount": len(film_items),
+}))
+PY
+}
+
+secret_file() {
+  printf '%s\n' "$STATE_DIR/serve.secret"
+}
+
+ensure_secret() {
+  local file
+  file="$(secret_file)"
+  if [[ ! -s "$file" ]]; then
+    umask 077
+    openssl rand -hex 16 >"$file"
+    chmod 600 "$file"
+  fi
+}
+
+server_pid() {
+  local pid_file="$STATE_DIR/serve.pid"
+  [[ -f "$pid_file" ]] || return 1
+  local pid
+  pid="$(tr -d '[:space:]' <"$pid_file")"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  printf '%s\n' "$pid"
+}
+
+port_open() {
+  python3 - "$PORT" <<'PY'
+import socket, sys
+port = int(sys.argv[1])
+s = socket.socket()
+s.settimeout(0.3)
+try:
+    s.connect(("127.0.0.1", port))
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+}
+
+ensure_server() {
+  ensure_secret
+  if server_pid >/dev/null && port_open; then
+    return 0
+  fi
+  if port_open; then
+    echo "watch port ${PORT} is already in use" >&2
+    return 1
+  fi
+  local secret
+  secret="$(cat "$(secret_file)")"
+  # Localhost only, read-only, and authenticated so a browser cannot read Drive through DNS rebinding.
+  setsid "$RCLONE_BIN" --config "$RCLONE_CONFIG" serve http "${REMOTE}:" \
+    --addr "$ADDR" \
+    --read-only \
+    --user "$USER_NAME" \
+    --pass "$secret" \
+    >>"$STATE_DIR/serve.log" 2>&1 < /dev/null &
+  echo $! >"$STATE_DIR/serve.pid"
+  local i
+  for i in $(seq 1 40); do
+    if port_open; then
+      return 0
+    fi
+    sleep 0.15
+  done
+  echo "watch server did not start" >&2
+  return 1
+}
+
+allowed_path() {
+  local path="$1"
+  [[ "$path" != *$'\n'* ]] || return 1
+  [[ "$path" != *..* ]] || return 1
+  [[ "$path" =~ ^Videos/(TV|Films)/.+ ]] || return 1
+  [[ "$path" =~ $VIDEO_EXT_RE ]] || return 1
+}
+
+cmd_play() {
+  local path="${1:-}"
+  if [[ -z "$path" ]] || ! allowed_path "$path"; then
+    echo "invalid watch path" >&2
+    return 1
+  fi
+  if ! rclone_ready; then
+    echo "rclone not found" >&2
+    return 1
+  fi
+  ensure_server
+  local secret url header_file
+  secret="$(cat "$(secret_file)")"
+  url="$(PATH_VALUE="$path" PORT_VALUE="$PORT" python3 - <<'PY'
+import os, urllib.parse
+path = os.environ["PATH_VALUE"]
+port = os.environ["PORT_VALUE"]
+encoded = "/".join(urllib.parse.quote(part, safe="") for part in path.split("/"))
+print(f"http://127.0.0.1:{port}/{encoded}")
+PY
+)"
+  # Keep the serve password out of the mpv command line.
+  header_file="$STATE_DIR/mpv-http.conf"
+  umask 077
+  AUTH_USER="$USER_NAME" AUTH_SECRET="$secret" HEADER_FILE="$header_file" python3 - <<'PY'
+import base64, os
+user = os.environ["AUTH_USER"]
+secret = os.environ["AUTH_SECRET"]
+token = base64.b64encode(f"{user}:{secret}".encode()).decode()
+path = os.environ["HEADER_FILE"]
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(f"http-header-fields=Authorization: Basic {token}\n")
+os.chmod(path, 0o600)
+PY
+  local title
+  title="$(basename "$path")"
+  setsid mpv --force-window=yes --title="$title" --include="$header_file" "$url" >/dev/null 2>&1 < /dev/null &
+}
+
+case "${1:-list}" in
+  list|popup)
+    cmd_list
+    ;;
+  play)
+    cmd_play "${2:-}"
+    ;;
+  *)
+    echo "usage: $0 list|play <path>" >&2
+    exit 1
+    ;;
+esac
