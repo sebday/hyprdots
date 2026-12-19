@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Status helper for the evo.cloudsync bar widget.
+set -euo pipefail
+
+CLOUDSYNC_BIN="${CLOUDSYNC_BIN:-$HOME/Projects/cloudsync/bin/cloudsync}"
+
+if [[ ! -x "$CLOUDSYNC_BIN" ]]; then
+  printf '%s\n' '{"ok":false,"error":"cloudsync not found","status":"","paused":false,"accounts":[],"files":[],"errors":[],"recent":[],"syncedFiles":0,"syncedBytes":0}'
+  exit 0
+fi
+
+case "${1:-popup}" in
+popup|status|account-cache)
+  exec "$CLOUDSYNC_BIN" status
+  ;;
+pause)
+  if [[ -n "${2:-}" ]]; then
+    exec "$CLOUDSYNC_BIN" pause "$2"
+  fi
+  exec "$CLOUDSYNC_BIN" pause
+  ;;
+resume)
+  if [[ -n "${2:-}" ]]; then
+    exec "$CLOUDSYNC_BIN" resume "$2"
+  fi
+  exec "$CLOUDSYNC_BIN" resume
+  ;;
+sync)
+  exec "$CLOUDSYNC_BIN" start
+  ;;
+connect)
+  pair="${2:-}"
+  [[ -n "$pair" ]] || { echo "usage: $0 connect <pair>" >&2; exit 1; }
+  exec "$CLOUDSYNC_BIN" connect "$pair"
+  ;;
+open)
+  exec "$CLOUDSYNC_BIN" open "${2:-}"
+  ;;
+folders)
+  pair="${2:-}"
+  [[ -n "$pair" ]] || { echo "usage: $0 folders <pair>" >&2; exit 1; }
+  exec "$CLOUDSYNC_BIN" folders "$pair"
+  ;;
+set-folder)
+  pair="${2:-}"
+  folder="${3:-}"
+  mode="${4:-}"
+  [[ -n "$pair" && -n "$folder" && -n "$mode" ]] || { echo "usage: $0 set-folder <pair> <folder> include|exclude" >&2; exit 1; }
+  exec "$CLOUDSYNC_BIN" set-folder "$pair" "$folder" "$mode"
+  ;;
+*)
+  echo "usage: $0 popup|account-cache|pause|resume|sync|connect|open|folders|set-folder" >&2
+  exit 1
+  ;;
+esac

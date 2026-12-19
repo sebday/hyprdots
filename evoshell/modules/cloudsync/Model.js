@@ -1,7 +1,20 @@
 .pragma library
-.import "../../commons/TextUtil.js" as TextUtil
 
-function plain(value, maxLen) { return TextUtil.plain(value, maxLen) }
+function plain(value, maxLen) {
+  var s = String(value == null ? "" : value)
+  var max = maxLen || 240
+  var out = ""
+  for (var i = 0; i < s.length && out.length < max; i++) {
+    var code = s.charCodeAt(i)
+    if (code < 32 || (code >= 127 && code < 160)) continue
+    if (code >= 0x202A && code <= 0x202E) continue
+    if (code >= 0x2066 && code <= 0x2069) continue
+    var c = s.charAt(i)
+    if (c === "<" || c === ">" || c === "&") continue
+    out += c
+  }
+  return out
+}
 
 function emptyData(error) {
   return {
@@ -14,7 +27,10 @@ function emptyData(error) {
     errors: [],
     recent: [],
     syncedFiles: 0,
-    syncedBytes: 0
+    syncedBytes: 0,
+    needsSetup: false,
+    insyncRunning: false,
+    daemon: false
   }
 }
 
@@ -43,7 +59,10 @@ function parsePayload(raw) {
     errors: Array.isArray(json.errors) ? json.errors : [],
     recent: recentFiles(json),
     syncedFiles: nonNegative(json.syncedFiles),
-    syncedBytes: nonNegative(json.syncedBytes)
+    syncedBytes: nonNegative(json.syncedBytes),
+    needsSetup: json.needsSetup === true,
+    insyncRunning: json.insyncRunning === true,
+    daemon: json.daemon === true
   }
 }
 
@@ -126,7 +145,7 @@ function fileIcon(name) {
   if (hasExt(ext, "pdf")) return "󰈦"
   if (hasExt(ext, "xls xlsx xlsm csv ods gdsheet gsheet numbers")) return "󰈛"
   if (hasExt(ext, "ppt pptx odp key")) return "󰈧"
-  if (hasExt(ext, "doc docx odt rtf txt md markdown")) return "󰈙"
+  if (hasExt(ext, "doc docx odt rtf txt md markdown gdoc")) return "󰈙"
   if (hasExt(ext, "mp3 flac wav m4a ogg aac opus wma aiff")) return "󰈣"
   if (hasExt(ext, "mp4 mkv mov webm avi m4v")) return "󰈫"
   if (hasExt(ext, "zip gz tgz tar bz2 xz 7z rar")) return "󰗄"
@@ -144,7 +163,9 @@ function providerIcon(provider) {
 
 function isSyncing(data, loading) {
   if (loading || !data) return false
-  return list(data, "files").length > 0 && !data.paused
+  if (data.paused) return false
+  if (list(data, "files").length > 0) return true
+  return String(data.status || "").toLowerCase() === "syncing"
 }
 
 function hasWarning(data) {
@@ -187,7 +208,7 @@ function barTooltip(data, loading) {
   if (line && line !== "Idle") return plain(line)
   var n = list(data, "accounts").length
   if (n > 0) return n + " account" + (n === 1 ? "" : "s")
-  return "Insync"
+  return "CloudSync"
 }
 
 function accountSummary(data) {
@@ -202,4 +223,21 @@ function heroMeta(data, loading) {
   if (summary && status && status !== summary)
     return status + " · " + summary
   return status || summary || "Idle"
+}
+
+function accountMeta(account) {
+  if (!account) return "Account"
+  var space = accountSpace(account)
+  if (space) return space
+  var provider = String(account.provider || "Account")
+  var state = String(account.state || "")
+  if (state && state !== "ready") return provider + " · " + state
+  return provider
+}
+
+function accountSpace(account) {
+  if (!account) return ""
+  var free = Number(account.freeBytes)
+  if (!(free >= 0) || account.freeBytes == null || account.freeBytes === "") return ""
+  return formatBytes(free) + " free"
 }

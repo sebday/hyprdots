@@ -587,8 +587,12 @@ function monitorSections(raw) {
   var errorDelta = monitorDelta(apps.errors, apps.errorsPrev, true)
   var failures = Math.round(finite(scraping.failures) || 0)
   var failureDelta = monitorDelta(failures, scraping.failuresPrev, true)
-  var siteDelta = monitorDelta(scraping.sites, scraping.sitesPrev, false)
   var ebayDelta = monitorDelta(scraping.ebayUsed, scraping.ebayPrev, true)
+  var checkerFailures = scraping.checkerFailures
+  var checkerKnown = typeof checkerFailures === "number" && isFinite(checkerFailures)
+  var checkerCount = checkerKnown ? Math.round(checkerFailures) : null
+  var checkerLast = plain(scraping.checkerLastRun, 32)
+  var checkerNote = checkerLast.length >= 16 ? "last " + checkerLast.slice(11, 16) : ""
   var scraped = finite(scraping.scraped)
   return {
     ok: data.ok === true,
@@ -611,8 +615,8 @@ function monitorSections(raw) {
     scraping: [
       monitorCard("failures", "Failures", String(failures),
         failureDelta.delta, failureDelta.tone, "scraping", "", failureDelta.compare),
-      monitorCard("sites", "Sites", String(Math.round(finite(scraping.sites) || 0)),
-        siteDelta.delta, siteDelta.tone, "scraping", "", siteDelta.compare),
+      monitorCard("checker", "Checker", checkerCount == null ? "\u2014" : String(checkerCount),
+        "", checkerCount ? "down" : "flat", "scraping", "", checkerNote),
       usageCard("ebay", "eBay API", scraping.ebayUsed, scraping.ebayLimit, scraping.ebayWindow || "today", "scraping", ebayDelta),
       usageCard("bee", "ScrapingBee", scraping.beeUsed, scraping.beeLimit, scraping.beeWindow || "cycle", "scraping")
     ]
@@ -625,7 +629,7 @@ function monitorUrl(id) {
   if (id === "uninstalls") return "https://monitor.day.technology/apps#uninstalls"
   if (id === "errors") return "https://monitor.day.technology/apps#errors"
   if (id === "failures") return "https://monitor.day.technology/scraping#open-failures"
-  if (id === "sites") return "https://monitor.day.technology/scraping#open-competitors"
+  if (id === "checker") return "https://monitor.day.technology/scraping#open-checker"
   if (id === "ebay") return "https://monitor.day.technology/scraping#open-ebay"
   if (id === "bee") return "https://monitor.day.technology/scraping#open-bee"
   return "https://monitor.day.technology/scraping"

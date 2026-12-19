@@ -19,11 +19,34 @@ PanelHost {
     property real lastRxBytes: -1
     property real lastSampleMs: 0
     readonly property bool downloadingFast: downloadBps > fastDownloadBps
+    readonly property bool iconPulsing: root.downloadingFast
 
     implicitWidth: button.implicitWidth
     implicitHeight: button.implicitHeight
     width: implicitWidth
     height: implicitHeight
+    opacity: Theme.barIconOpacity
+
+    SequentialAnimation on opacity {
+        running: root.iconPulsing
+        loops: Animation.Infinite
+
+        NumberAnimation {
+            from: Theme.barIconPulseMin
+            to: Theme.barIconPulseMax
+            duration: Theme.barIconPulseDuration
+            easing.type: Easing.InOutSine
+        }
+
+        NumberAnimation {
+            from: Theme.barIconPulseMax
+            to: Theme.barIconPulseMin
+            duration: Theme.barIconPulseDuration
+            easing.type: Easing.InOutSine
+        }
+    }
+
+    onIconPulsingChanged: if (!iconPulsing) opacity = Theme.barIconOpacity
 
     function sampleRx() {
         if (!rxProc.running)
@@ -82,14 +105,6 @@ PanelHost {
         bar: root.bar
         text: "󰈀"
         tooltipText: "Network"
-        active: root.downloadingFast
-        activeColor: Theme.green
-        opacity: root.downloadingFast ? iconPulse.pulseOpacity : Theme.barIconOpacity
-
-        BarIconPulse {
-            id: iconPulse
-            running: root.downloadingFast
-        }
 
         onPressed: function(b) {
             if (!root.bar) return

@@ -5,9 +5,9 @@
 # homedir-relative path, or XDG_xxx_DIR="/yyy", where /yyy is an
 # absolute path. No other format is supported.
 # 
-XDG_DOCUMENTS_DIR="/mnt/onedrive/Documents"
-XDG_MUSIC_DIR="/mnt/onedrive/Music"
-XDG_PICTURES_DIR="/mnt/onedrive/Pictures"
+XDG_DOCUMENTS_DIR="/mnt/googlehome/Documents"
+XDG_MUSIC_DIR="/mnt/googlehome/Music"
+XDG_PICTURES_DIR="/mnt/googlehome/Pictures"
 XDG_VIDEOS_DIR="/mnt/external"
 XDG_DESKTOP_DIR="$HOME/desktop"
 XDG_DOWNLOAD_DIR="$HOME/Downloads"

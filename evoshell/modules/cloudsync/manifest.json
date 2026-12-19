@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "id": "evo.insync",
-  "name": "Insync",
-  "version": "1.0.0",
+  "id": "evo.cloudsync",
+  "name": "CloudSync",
+  "version": "0.1.0",
   "author": "seb",
-  "description": "Insync cloud sync status and totals",
+  "description": "rclone Google Drive sync status, totals, and accounts",
   "kinds": [
     "bar-widget"
   ],
@@ -12,10 +12,10 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "Insync",
+    "displayName": "CloudSync",
     "description": "Sync status, totals, and accounts",
     "category": "Files",
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "center"
   }
 }

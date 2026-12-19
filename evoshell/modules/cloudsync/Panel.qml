@@ -8,8 +8,8 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "evo.insync"
-  ipcTarget: "evo.insync"
+  moduleName: "evo.cloudsync"
+  ipcTarget: "evo.cloudsync"
   manageIpc: !!root.hostWidget && root.hostWidget.ownsIpc
 
   property var anchorItem: null
@@ -22,14 +22,19 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Theme.font.family
 
-  readonly property string statusScript: Util.localPath(Qt.resolvedUrl("bin/insync-status"))
+  readonly property string statusScript: Util.localPath(Qt.resolvedUrl("bin/cloudsync-status"))
   readonly property string toggleHint: root.data && root.data.paused ? "Resume syncing" : "Pause syncing"
   readonly property int pollMs: 2000
+  readonly property int closedPollMs: 4000
 
   property bool loading: true
   property var data: Model.emptyData()
   property real shownSynced: 0
   property real shownSyncing: 0
+  property string settingsPair: ""
+  property var folderRows: []
+  property string folderError: ""
+  property bool foldersLoading: false
 
   Behavior on shownSynced {
     NumberAnimation { duration: 450; easing.type: Easing.OutCubic }
@@ -43,7 +48,7 @@ Panel {
   readonly property bool warningState: Model.hasWarning(data)
   readonly property bool iconError: warningState || !!(data && data.error)
   readonly property bool iconBusy: iconActive
-  readonly property bool iconMuted: !loading && ((data && data.paused) || Model.isUnavailable(data))
+  readonly property bool iconMuted: !loading && !iconActive && ((data && data.paused) || Model.isUnavailable(data) || !!(data && data.needsSetup))
   readonly property string barTooltip: Model.barTooltip(data, loading)
   readonly property string statusLine: Model.heroMeta(data, loading)
   readonly property color statusLineColor: Model.statusLineColor(data, loading, accent, urgent, foreground)
@@ -51,41 +56,12 @@ Panel {
   readonly property var displayAccounts: Array.isArray(data && data.accounts) ? data.accounts : []
   readonly property var displayErrors: Array.isArray(data && data.errors) ? data.errors : []
   readonly property var displayRecent: Model.recentFiles(data)
+  readonly property var displayFiles: Array.isArray(data && data.files) ? data.files : []
 
-  function applyAccountFields(parsed) {
-    if (!parsed || typeof parsed !== "object") return
-    var current = data && typeof data === "object" ? data : Model.emptyData()
-    data = {
-      ok: parsed.ok === true,
-      error: String(parsed.error || ""),
-      status: String(parsed.status || ""),
-      paused: parsed.paused === true,
-      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
-      files: parsed.paused === true ? [] : (Array.isArray(current.files) ? current.files : []),
-      errors: Array.isArray(parsed.errors) ? parsed.errors : [],
-      recent: Array.isArray(parsed.recent) ? parsed.recent : (Array.isArray(current.recent) ? current.recent : []),
-      syncedFiles: Number(parsed.syncedFiles) || 0,
-      syncedBytes: Number(parsed.syncedBytes) || 0
-    }
+  function applyPayload(raw) {
+    var parsed = Model.parsePayload(raw)
+    data = parsed
     loading = false
-    syncAnimatedStats()
-  }
-
-  function applyFiles(parsed) {
-    if (!parsed || typeof parsed !== "object") return
-    var current = data && typeof data === "object" ? data : Model.emptyData()
-    data = {
-      ok: parsed.ok === true,
-      error: String(parsed.error || ""),
-      status: String(parsed.status || ""),
-      paused: parsed.paused === true,
-      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : (Array.isArray(current.accounts) ? current.accounts : []),
-      files: Array.isArray(parsed.files) ? parsed.files : [],
-      errors: Array.isArray(parsed.errors) ? parsed.errors : [],
-      recent: Array.isArray(parsed.recent) ? parsed.recent : [],
-      syncedFiles: Number(parsed.syncedFiles) || 0,
-      syncedBytes: Number(parsed.syncedBytes) || 0
-    }
     syncAnimatedStats()
   }
 
@@ -95,31 +71,17 @@ Panel {
     shownSyncing = current.paused === true || !Array.isArray(current.files) ? 0 : current.files.length
   }
 
-  function applyPayload(raw, fromCache) {
-    var parsed = Model.parsePayload(raw)
-    if (fromCache) {
-      applyAccountFields(parsed)
-      return
-    }
-    applyAccountFields(parsed)
-    applyFiles(parsed)
-    loading = false
-  }
-
-  function bootstrapFromCache() {
-    if (!statusScript || cacheProc.running) return
-    cacheProc.run(["bash", statusScript, "account-cache"])
-  }
-
   function refresh() {
     if (!statusScript || statusProc.running) return
     if (!data.ok && displayAccounts.length === 0) loading = true
     statusProc.run(["bash", statusScript, "popup"])
   }
 
-  function runAction(subcmd) {
+  function runAction(subcmd, extra) {
     if (actionProc.running) return
-    actionProc.command = ["bash", statusScript, subcmd]
+    var cmd = ["bash", statusScript, subcmd]
+    if (extra) cmd.push(extra)
+    actionProc.command = cmd
     actionProc.running = true
   }
 
@@ -137,15 +99,79 @@ Panel {
       errors: Array.isArray(current.errors) ? current.errors : [],
       recent: Array.isArray(current.recent) ? current.recent : [],
       syncedFiles: Number(current.syncedFiles) || 0,
-      syncedBytes: Number(current.syncedBytes) || 0
+      syncedBytes: Number(current.syncedBytes) || 0,
+      needsSetup: current.needsSetup === true,
+      insyncRunning: current.insyncRunning === true,
+      daemon: current.daemon === true
     }
     syncAnimatedStats()
     root.runAction(wasPaused ? "resume" : "pause")
   }
 
-  function showFloating() {
+  function showFolder() {
+    openAccount("")
+  }
+
+  function openAccount(pairId) {
     if (!statusScript) return
-    Quickshell.execDetached(["bash", statusScript, "show"])
+    if (pairId)
+      Quickshell.execDetached(["bash", statusScript, "open", String(pairId)])
+    else
+      Quickshell.execDetached(["bash", statusScript, "open"])
+  }
+
+  function toggleAccountPaused(pairId, paused) {
+    if (!pairId) return
+    root.runAction(paused ? "resume" : "pause", String(pairId))
+  }
+
+  function connectAccount(pairId) {
+    if (!pairId) return
+    Quickshell.execDetached(["bash", statusScript, "connect", String(pairId)])
+  }
+
+  function toggleSettings(pairId) {
+    pairId = String(pairId || "")
+    if (!pairId) return
+    if (settingsPair === pairId) {
+      settingsPair = ""
+      folderRows = []
+      folderError = ""
+      return
+    }
+    settingsPair = pairId
+    folderRows = []
+    folderError = ""
+    loadFolders()
+  }
+
+  function loadFolders() {
+    if (!settingsPair || foldersProc.running) return
+    foldersLoading = true
+    foldersProc.command = ["bash", statusScript, "folders", settingsPair]
+    foldersProc.running = true
+  }
+
+  function setFolderIncluded(folder, included) {
+    if (!settingsPair || !folder || folderProc.running) return
+    folderProc.command = ["bash", statusScript, "set-folder", settingsPair, String(folder), included ? "include" : "exclude"]
+    folderProc.running = true
+  }
+
+  function applyFolders(raw) {
+    foldersLoading = false
+    var text = String(raw || "").trim()
+    if (!text) {
+      folderError = "Could not load folders"
+      return
+    }
+    try {
+      var json = JSON.parse(text)
+      folderRows = Array.isArray(json.folders) ? json.folders : []
+      folderError = json.ok === true ? "" : String(json.error || "Could not load folders")
+    } catch (e) {
+      folderError = "Could not load folders"
+    }
   }
 
   function openFromHotkey() {
@@ -164,10 +190,7 @@ Panel {
     return false
   }
 
-  Component.onCompleted: {
-    bootstrapFromCache()
-    refresh()
-  }
+  Component.onCompleted: refresh()
 
   onOpenedChanged: {
     if (opened)
@@ -175,28 +198,17 @@ Panel {
   }
 
   JsonPollRunner {
-    id: cacheProc
-    active: false
-    autoStart: false
-    onExited: function(exitCode, stdoutText) {
-      var raw = String(stdoutText || "").trim()
-      if (!raw) return
-      root.applyPayload(raw, true)
-    }
-  }
-
-  JsonPollRunner {
     id: statusProc
     active: false
     autoStart: false
+    timeoutSec: 20
     onExited: function(exitCode, stdoutText) {
       var raw = String(stdoutText || "").trim()
       if (!raw) {
         root.loading = false
         return
       }
-      root.applyPayload(raw, false)
-      root.loading = false
+      root.applyPayload(raw)
     }
   }
 
@@ -205,9 +217,34 @@ Panel {
     onExited: root.refresh()
   }
 
+  Process {
+    id: foldersProc
+    stdout: StdioCollector { id: foldersOut }
+    stderr: StdioCollector { id: foldersErr }
+    onExited: function(exitCode) {
+      var raw = String(foldersOut.text || "").trim()
+      if (!raw && exitCode !== 0)
+        root.folderError = String(foldersErr.text || "Could not load folders").trim()
+      root.applyFolders(raw)
+    }
+  }
+
+  Process {
+    id: folderProc
+    stdout: StdioCollector { id: folderOut }
+    stderr: StdioCollector { id: folderErr }
+    onExited: function(exitCode) {
+      var raw = String(folderOut.text || "").trim()
+      if (!raw && exitCode !== 0)
+        root.folderError = String(folderErr.text || "Could not save folder").trim()
+      root.applyFolders(raw)
+      root.refresh()
+    }
+  }
+
   PollTimer {
     open: root.opened
-    closedMs: 0
+    closedMs: root.closedPollMs
     openMs: root.pollMs
     onPoll: root.refresh()
   }
@@ -220,7 +257,7 @@ Panel {
     open: root.opened
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Theme.space(380))
-    contentHeight: panel.fittedContentHeight(column.implicitHeight, Theme.space(520))
+    contentHeight: panel.fittedContentHeight(column.implicitHeight, Theme.space(640))
 
     PanelKeyCatcher {
       id: keyCatcher
@@ -247,7 +284,7 @@ Panel {
           PanelHero {
             id: hero
             width: parent.width
-            title: "Insync"
+            title: "CloudSync"
             meta: root.statusLine
             foreground: root.foreground
             fontFamily: root.fontFamily
@@ -305,6 +342,17 @@ Panel {
               value: Model.formatBytes(root.syncedBytes)
               label: "size"
             }
+          }
+
+          Text {
+            visible: root.data && root.data.insyncRunning === true
+            width: parent.width
+            textFormat: Text.PlainText
+            text: "Insync is still running. CloudSync will wait until it is stopped."
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Theme.font.bodySmall
+            wrapMode: Text.WordWrap
           }
 
           Item {
@@ -366,10 +414,55 @@ Panel {
               Repeater {
                 model: root.displayAccounts
 
-                AccountRow {
+                Column {
                   required property var modelData
                   width: accountsColumn.width
-                  account: modelData
+                  spacing: Theme.space(6)
+
+                  AccountRow {
+                    width: parent.width
+                    account: modelData
+                  }
+
+                  Text {
+                    visible: root.settingsPair === String(modelData.id || "") && root.foldersLoading
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    text: "Loading folders…"
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Theme.font.caption
+                  }
+
+                  Text {
+                    visible: root.settingsPair === String(modelData.id || "") && root.folderError !== ""
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    text: root.folderError
+                    color: root.urgent
+                    font.family: root.fontFamily
+                    font.pixelSize: Theme.font.caption
+                    wrapMode: Text.WordWrap
+                  }
+
+                  Column {
+                    visible: root.settingsPair === String(modelData.id || "")
+                    width: parent.width
+                    spacing: Theme.space(1)
+
+                    Repeater {
+                      model: root.settingsPair === String(modelData.id || "") ? root.folderRows : []
+
+                      FolderRow {
+                        required property var modelData
+                        width: parent.width
+                        name: String(modelData.name || "")
+                        included: modelData.included === true
+                        enabled: !folderProc.running
+                        onClicked: root.setFolderIncluded(modelData.name, modelData.included !== true)
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -412,6 +505,74 @@ Panel {
             font.family: root.fontFamily
             font.pixelSize: Theme.font.body
             wrapMode: Text.WordWrap
+          }
+
+          Item {
+            id: filesBox
+            visible: root.displayFiles.length > 0
+            width: parent.width
+            implicitHeight: filesFrame.height + (filesLegend.visible ? filesLegend.height / 2 : 0)
+
+            Rectangle {
+              id: filesFrame
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.topMargin: filesLegend.visible ? filesLegend.height / 2 : 0
+              height: filesColumn.implicitHeight + Theme.space(32)
+              color: "transparent"
+              radius: Theme.space(8)
+              border.width: 1
+              border.color: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
+              antialiasing: true
+            }
+
+            Item {
+              id: filesLegend
+              x: Theme.space(14)
+              y: 0
+              width: filesLegendText.implicitWidth + Theme.space(8)
+              height: Math.max(1, filesLegendText.implicitHeight)
+              visible: filesBox.visible
+
+              Rectangle {
+                anchors.fill: parent
+                color: Theme.popups.background
+              }
+
+              Text {
+                id: filesLegendText
+                x: Theme.space(4)
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "syncing"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Theme.font.caption
+                font.bold: true
+              }
+            }
+
+            Column {
+              id: filesColumn
+              anchors.left: filesFrame.left
+              anchors.right: filesFrame.right
+              anchors.top: filesFrame.top
+              anchors.topMargin: Theme.space(16)
+              anchors.leftMargin: Theme.space(12)
+              anchors.rightMargin: Theme.space(12)
+              spacing: Theme.space(8)
+
+              Repeater {
+                model: root.displayFiles.slice(0, 6)
+
+                RecentRow {
+                  required property var modelData
+                  width: filesColumn.width
+                  file: ({ name: modelData.name || modelData.path, provider: modelData.detail || modelData.action, at: 0 })
+                }
+              }
+            }
           }
 
           Item {
@@ -557,7 +718,7 @@ Panel {
 
     Column {
       id: details
-      width: parent.width - iconSlot.width - parent.spacing
+      width: parent.width - iconSlot.width - accountActions.width - parent.spacing * 2
       spacing: Theme.spacing.labelGap
 
       Text {
@@ -574,12 +735,124 @@ Panel {
       Text {
         textFormat: Text.PlainText
         width: parent.width
-        text: String(account && account.provider ? account.provider : "Account")
+        text: Model.accountMeta(account)
         color: root.dim
         font.family: root.fontFamily
         font.pixelSize: Theme.font.caption
         elide: Text.ElideRight
       }
+
+      Text {
+        visible: account && account.ready !== true
+        textFormat: Text.PlainText
+        text: "Connect Google Drive"
+        color: root.accent
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.caption
+        font.bold: true
+
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.connectAccount(account && account.id ? account.id : "")
+        }
+      }
+    }
+
+    Row {
+      id: accountActions
+      spacing: Theme.space(2)
+      anchors.verticalCenter: parent.verticalCenter
+
+      AccountIconButton {
+        icon: account && account.paused === true ? "󰐊" : "󰏤"
+        tooltip: account && account.paused === true ? "Resume" : "Pause"
+        onClicked: root.toggleAccountPaused(account && account.id ? account.id : "", account && account.paused === true)
+      }
+
+      AccountIconButton {
+        icon: "󰉋"
+        tooltip: "Open folder"
+        onClicked: root.openAccount(account && account.id ? account.id : "")
+      }
+
+      AccountIconButton {
+        icon: "󰒓"
+        tooltip: root.settingsPair === String(account && account.id ? account.id : "") ? "Hide settings" : "Settings"
+        iconColor: root.settingsPair === String(account && account.id ? account.id : "") ? root.accent : root.dim
+        onClicked: root.toggleSettings(account && account.id ? account.id : "")
+      }
+    }
+  }
+
+  component FolderRow: Item {
+    id: folderRow
+    property string name: ""
+    property bool included: true
+    property bool enabled: true
+    signal clicked()
+
+    height: Theme.space(22)
+    opacity: enabled ? 1 : Theme.opacityDisabled
+
+    Text {
+      anchors.left: parent.left
+      anchors.right: folderSwitch.left
+      anchors.rightMargin: Theme.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: folderRow.name
+      color: folderMouse.containsMouse ? root.accent : root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Theme.font.body
+      elide: Text.ElideRight
+    }
+
+    ToggleSwitch {
+      id: folderSwitch
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      checked: folderRow.included
+      interactive: false
+      cursorRing: false
+      foreground: root.foreground
+      accent: root.accent
+      trackHeight: Theme.space(16)
+    }
+
+    MouseArea {
+      id: folderMouse
+      anchors.fill: parent
+      enabled: folderRow.enabled
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: folderRow.clicked()
+    }
+  }
+
+  component AccountIconButton: MouseArea {
+    property string icon: ""
+    property string tooltip: ""
+    property color iconColor: root.dim
+
+    width: Theme.space(22)
+    height: Theme.space(22)
+    hoverEnabled: true
+    cursorShape: Qt.PointingHandCursor
+
+    Text {
+      anchors.centerIn: parent
+      textFormat: Text.PlainText
+      text: parent.icon
+      color: parent.containsMouse ? root.accent : parent.iconColor
+      font.family: root.fontFamily
+      font.pixelSize: Theme.font.body
+    }
+
+    PanelToolTip {
+      visible: parent.containsMouse
+      text: parent.tooltip
+      fontFamily: root.fontFamily
     }
   }
 }

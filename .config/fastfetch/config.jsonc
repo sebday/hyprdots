@@ -61,9 +61,9 @@
     },
     {
       "type": "command",
-      "key": "│ ├/onedrive",
+      "key": "│ ├/googlehome",
       "keyColor": "green",
-      "text": "fastfetch-hyprdots disk onedrive"
+      "text": "fastfetch-hyprdots disk googlehome"
     },
     {
       "type": "command",
