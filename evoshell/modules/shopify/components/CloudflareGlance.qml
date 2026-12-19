@@ -66,9 +66,11 @@ Column {
     var m = root.mapped
     if (!m || m.ok !== true || !m.analytics || !m.analytics.loaded)
       return []
-    var state = root.cfState()
     var usage = Cf.buildUsage(m.analytics, root.limits)
-    var out = []
+    var out = [
+      { kind: "usage", id: "ai-neurons", target: "ai" },
+      { kind: "usage", id: "period-spend", target: "spend" }
+    ]
     var i
     for (i = 0; i < usage.length; i++) {
       var row = usage[i]
@@ -76,9 +78,6 @@ Column {
         continue
       out.push(row)
     }
-    var workers = state ? Cf.groupRow("worker", state, m.analytics) : null
-    if (workers && workers.count > 0)
-      out.push(workers)
     return out
   }
 
@@ -89,7 +88,7 @@ Column {
     var state = root.cfState()
     if (!state)
       return []
-    var kinds = ["pages", "r2", "d1", "kv", "queue"]
+    var kinds = ["worker", "pages", "r2", "d1", "kv", "queue"]
     var out = []
     var i
     for (i = 0; i < kinds.length; i++) {
@@ -108,6 +107,10 @@ Column {
         return "r2"
       if (row.id === "d1-reads")
         return "d1"
+      if (row.id === "ai-neurons")
+        return "ai"
+      if (row.id === "period-spend")
+        return "spend"
       return ""
     }
     if (row.kind === "group")
@@ -125,6 +128,12 @@ Column {
     case "kv": section = "kv"; break
     case "queue": section = "queues"; break
     case "zone": section = "zones"; break
+    case "ai":
+      Quickshell.execDetached(["/usr/bin/brave", "--app=https://dash.cloudflare.com/eeea34ce343a5d530ab9915ba473835d/ai/workers-ai"])
+      return
+    case "spend":
+      Quickshell.execDetached(["/usr/bin/brave", "--app=https://dash.cloudflare.com/eeea34ce343a5d530ab9915ba473835d/billing"])
+      return
     }
     if (!section)
       return
@@ -140,6 +149,10 @@ Column {
       return Theme.yellow
     if (id === "d1-reads" || target === "d1")
       return Theme.green
+    if (id === "ai-neurons" || target === "ai")
+      return Theme.cyan
+    if (id === "period-spend" || target === "spend")
+      return Theme.yellow
     if (target === "worker")
       return Theme.magenta
     if (target === "pages")
@@ -156,7 +169,49 @@ Column {
       return Theme.accent
     if (row.alarming || (row.kind === "usage" && row.metered && row.percent >= 0.9))
       return Theme.urgent
+    var analytics = root.mapped && root.mapped.analytics ? root.mapped.analytics : null
+    if (analytics && row.id === "ai-neurons" && analytics.aiNeurons !== null && analytics.aiNeurons >= analytics.aiFreeNeurons)
+      return Theme.urgent
+    if (analytics && row.id === "period-spend" && analytics.spendUsd !== null && analytics.spendUsd >= 10)
+      return Theme.urgent
     return tone(row)
+  }
+
+  function tileValue(row) {
+    if (row && (row.id === "ai-neurons" || row.id === "period-spend"))
+      return root.costValue(row)
+    return Cf.statValue(row, root.mapped.analytics)
+  }
+
+  function tileLabel(row) {
+    if (row && (row.id === "ai-neurons" || row.id === "period-spend"))
+      return root.costLabel(row)
+    return Cf.statLabel(row, root.mapped.analytics)
+  }
+
+  function costValue(row) {
+    var analytics = root.mapped && root.mapped.analytics ? root.mapped.analytics : null
+    if (!analytics || !row)
+      return "—"
+    if (row.id === "ai-neurons")
+      return analytics.aiNeurons === null ? "—" : Cf.formatCount(analytics.aiNeurons)
+    if (row.id === "period-spend")
+      return analytics.spendUsd === null ? "—" : Cf.formatUsd(analytics.spendUsd)
+    return "—"
+  }
+
+  function costLabel(row) {
+    var analytics = root.mapped && root.mapped.analytics ? root.mapped.analytics : null
+    if (!row)
+      return ""
+    if (row.id === "ai-neurons") {
+      if (!analytics || analytics.aiNeurons === null)
+        return "AI today"
+      return "Of " + Cf.formatCount(analytics.aiFreeNeurons) + " free"
+    }
+    if (row.id === "period-spend")
+      return "Period spend"
+    return ""
   }
 
   function tileWidth(flowWidth, spacing, count) {
@@ -252,8 +307,8 @@ Column {
       StatTile {
         required property var modelData
         width: root.tileWidth(upperFlow.width, upperFlow.spacing, root.upperTiles.length)
-        value: Cf.statValue(modelData, root.mapped.analytics)
-        label: Cf.statLabel(modelData, root.mapped.analytics)
+        value: root.tileValue(modelData)
+        label: root.tileLabel(modelData)
         valueColor: root.valueColor(modelData)
         labelColor: root.mutedColor
         borderColor: Theme.foregroundDivider

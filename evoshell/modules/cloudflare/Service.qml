@@ -121,6 +121,8 @@ Item {
       workerRequests: 0, workerErrors: 0,
       r2Bytes: 0, r2Objects: 0,
       d1RowsRead: 0, d1RowsWritten: 0,
+      aiNeurons: null, aiFreeNeurons: 10000,
+      spendUsd: null, workersLimitUsd: null, durableLimitUsd: null,
       zoneRequests: 0, zoneBytes: 0, zoneThreats: 0,
       workersOverErrorRate: 0,
       requestHours: [],

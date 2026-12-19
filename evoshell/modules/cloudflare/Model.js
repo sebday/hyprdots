@@ -38,6 +38,12 @@ function formatCount(value) {
   return (n / 1000000000).toFixed(1) + "B"
 }
 
+function formatUsd(value) {
+  var n = Number(value)
+  if (!isFinite(n)) return "—"
+  return "$" + n.toFixed(2)
+}
+
 // Coarse on purpose: a deployment list is scanned, not read, so "3d" carries
 // the same information as "3 days ago" in a third of the width.
 function relativeTime(thenMs, nowMs) {
@@ -1060,6 +1066,11 @@ function mapZonesView(view, errorRateThreshold) {
     r2Objects: Number(account.r2Objects) || 0,
     d1RowsRead: Number(account.d1Reads) || 0,
     d1RowsWritten: 0,
+    aiNeurons: account.aiNeurons === null || account.aiNeurons === undefined ? null : Number(account.aiNeurons),
+    aiFreeNeurons: Number(account.aiFreeNeurons) || 10000,
+    spendUsd: account.spendUsd === null || account.spendUsd === undefined ? null : Number(account.spendUsd),
+    workersLimitUsd: account.workersLimitUsd === null || account.workersLimitUsd === undefined ? null : Number(account.workersLimitUsd),
+    durableLimitUsd: account.durableLimitUsd === null || account.durableLimitUsd === undefined ? null : Number(account.durableLimitUsd),
     zoneRequests: 0,
     zoneBytes: 0,
     zoneThreats: 0,
