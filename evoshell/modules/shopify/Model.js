@@ -624,6 +624,10 @@ function monitorUrl(id) {
   if (id === "apps") return "https://monitor.day.technology/apps#apps"
   if (id === "uninstalls") return "https://monitor.day.technology/apps#uninstalls"
   if (id === "errors") return "https://monitor.day.technology/apps#errors"
+  if (id === "failures") return "https://monitor.day.technology/scraping#open-failures"
+  if (id === "sites") return "https://monitor.day.technology/scraping#open-competitors"
+  if (id === "ebay") return "https://monitor.day.technology/scraping#open-ebay"
+  if (id === "bee") return "https://monitor.day.technology/scraping#open-bee"
   return "https://monitor.day.technology/scraping"
 }
 
