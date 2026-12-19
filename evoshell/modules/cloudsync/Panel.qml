@@ -201,7 +201,7 @@ Panel {
     id: statusProc
     active: false
     autoStart: false
-    timeoutSec: 20
+    timeoutSec: 60
     onExited: function(exitCode, stdoutText) {
       var raw = String(stdoutText || "").trim()
       if (!raw) {
