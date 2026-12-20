@@ -436,11 +436,12 @@ Item {
                   RepoIconButton {
                     Layout.alignment: Qt.AlignVCenter
                     icon: "󰜘"
-                    tooltip: root.committingRepoPath === modelData.path
-                      ? "Committing…"
-                      : "Commit with agent"
+                    spinning: root.committingRepoPath === modelData.path
+                      || (root.committingAll && modelData.unstaged === true)
+                    tooltip: spinning ? "Committing…" : "Commit with agent"
                     visible: modelData.unstaged === true
                     iconColor: root.urgent
+                    enabled: !spinning
                     onClicked: root.commitRepo(modelData.path)
                   }
                 }
@@ -453,31 +454,43 @@ Item {
   }
 
   component RepoIconButton: MouseArea {
+    id: repoIconButton
     property string icon: ""
     property string tooltip: ""
     property color iconColor: root.dim
     property color hoverColor: root.accent
     property string fontFamily: root.fontFamily
+    property bool spinning: false
 
     width: iconText.implicitWidth + Theme.space(10)
     height: iconText.implicitHeight + Theme.space(6)
     hoverEnabled: true
-    cursorShape: Qt.PointingHandCursor
+    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
 
     Text {
       textFormat: Text.PlainText
       id: iconText
       anchors.centerIn: parent
-      text: parent.icon
-      color: parent.containsMouse ? parent.hoverColor : parent.iconColor
-      font.family: parent.fontFamily
+      text: repoIconButton.icon
+      color: repoIconButton.containsMouse ? repoIconButton.hoverColor : repoIconButton.iconColor
+      font.family: repoIconButton.fontFamily
       font.pixelSize: Theme.font.body
+      rotation: 0
+      transformOrigin: Item.Center
+
+      RotationAnimation on rotation {
+        from: 0
+        to: 360
+        duration: 900
+        loops: Animation.Infinite
+        running: repoIconButton.spinning && !Theme.reduceMotion
+      }
     }
 
     PanelToolTip {
-      visible: parent.containsMouse
-      text: parent.tooltip
-      fontFamily: parent.fontFamily
+      visible: repoIconButton.containsMouse
+      text: repoIconButton.tooltip
+      fontFamily: repoIconButton.fontFamily
     }
   }
 }
