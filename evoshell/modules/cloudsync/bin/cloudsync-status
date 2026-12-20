@@ -45,7 +45,12 @@ set-folder)
   pair="${2:-}"
   folder="${3:-}"
   mode="${4:-}"
-  [[ -n "$pair" && -n "$folder" && -n "$mode" ]] || { echo "usage: $0 set-folder <pair> <folder> include|exclude" >&2; exit 1; }
+  dest="${5:-}"
+  [[ -n "$pair" && -n "$folder" && -n "$mode" ]] || { echo "usage: $0 set-folder <pair> <folder> include|exclude|path [dir]" >&2; exit 1; }
+  if [[ "$mode" == "path" ]]; then
+    [[ -n "$dest" ]] || { echo "usage: $0 set-folder <pair> <folder> path <dir|default>" >&2; exit 1; }
+    exec "$CLOUDSYNC_BIN" set-folder "$pair" "$folder" path "$dest"
+  fi
   exec "$CLOUDSYNC_BIN" set-folder "$pair" "$folder" "$mode"
   ;;
 *)

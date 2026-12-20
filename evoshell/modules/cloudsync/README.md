@@ -29,4 +29,6 @@ evo ipc evo.cloudsync refresh
 
 ```bash
 bin/cloudsync-status popup|account-cache|pause|resume|sync|connect|open|folders|set-folder
+
+Folder settings include a location control. It sets the local path for that Drive folder, for example `Videos` at `/mnt/external/Videos`, and leaves the old folder in place. A relocated folder also gets a root control that links it back under the account folder.
 ```

@@ -35,6 +35,8 @@ Panel {
   property var folderRows: []
   property string folderError: ""
   property bool foldersLoading: false
+  property string editingFolder: ""
+  property string pathDraft: ""
 
   Behavior on shownSynced {
     NumberAnimation { duration: 450; easing.type: Easing.OutCubic }
@@ -137,11 +139,15 @@ Panel {
       settingsPair = ""
       folderRows = []
       folderError = ""
+      editingFolder = ""
+      pathDraft = ""
       return
     }
     settingsPair = pairId
     folderRows = []
     folderError = ""
+    editingFolder = ""
+    pathDraft = ""
     loadFolders()
   }
 
@@ -155,6 +161,30 @@ Panel {
   function setFolderIncluded(folder, included) {
     if (!settingsPair || !folder || folderProc.running) return
     folderProc.command = ["bash", statusScript, "set-folder", settingsPair, String(folder), included ? "include" : "exclude"]
+    folderProc.running = true
+  }
+
+  function beginFolderPath(folder, path) {
+    editingFolder = String(folder || "")
+    pathDraft = String(path || "")
+    Qt.callLater(function() {
+      if (folderPathField.visible) folderPathField.forceActiveFocus()
+    })
+  }
+
+  function saveFolderPath() {
+    if (!settingsPair || !editingFolder || folderProc.running) return
+    var dest = String(pathDraft || "").trim()
+    if (!dest) return
+    folderProc.command = ["bash", statusScript, "set-folder", settingsPair, editingFolder, "path", dest]
+    folderProc.running = true
+  }
+
+  function moveFolderToRoot(folder) {
+    if (!settingsPair || !folder || folderProc.running) return
+    editingFolder = ""
+    pathDraft = ""
+    folderProc.command = ["bash", statusScript, "set-folder", settingsPair, String(folder), "path", "default"]
     folderProc.running = true
   }
 
@@ -235,9 +265,18 @@ Panel {
     stderr: StdioCollector { id: folderErr }
     onExited: function(exitCode) {
       var raw = String(folderOut.text || "").trim()
-      if (!raw && exitCode !== 0)
-        root.folderError = String(folderErr.text || "Could not save folder").trim()
+      if (exitCode !== 0) {
+        var err = String(folderErr.text || "").trim()
+        root.foldersLoading = false
+        root.folderError = err || "Could not save folder"
+        root.refresh()
+        return
+      }
       root.applyFolders(raw)
+      if (root.folderError === "") {
+        root.editingFolder = ""
+        root.pathDraft = ""
+      }
       root.refresh()
     }
   }
@@ -262,6 +301,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      blocked: folderPathField.activeFocus
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
@@ -468,14 +508,37 @@ Panel {
                         required property var modelData
                         width: parent.width
                         name: String(modelData.name || "")
+                        path: String(modelData.path || "")
+                        moved: modelData.moved === true
                         included: modelData.included === true
                         enabled: !folderProc.running
                         onClicked: root.setFolderIncluded(modelData.name, modelData.included !== true)
+                        onMoveClicked: root.beginFolderPath(modelData.name, modelData.path)
+                        onRootClicked: root.moveFolderToRoot(modelData.name)
                       }
                     }
                   }
                 }
               }
+            }
+          }
+
+          TextField {
+            id: folderPathField
+            width: parent.width
+            visible: root.settingsPair !== "" && root.editingFolder !== ""
+            text: root.pathDraft
+            placeholderText: root.editingFolder ? ("Path for " + root.editingFolder) : "Folder path"
+            foreground: root.foreground
+            accent: root.accent
+            font.family: root.fontFamily
+            verticalPadding: Theme.space(4)
+            onTextEdited: root.pathDraft = text
+            onAccepted: root.saveFolderPath()
+            Keys.onEscapePressed: function(event) {
+              root.editingFolder = ""
+              root.pathDraft = ""
+              event.accepted = true
             }
           }
 
@@ -799,24 +862,68 @@ Panel {
   component FolderRow: Item {
     id: folderRow
     property string name: ""
+    property string path: ""
+    property bool moved: false
     property bool included: true
     property bool enabled: true
     signal clicked()
+    signal moveClicked()
+    signal rootClicked()
 
-    height: Theme.space(22)
+    height: folderRow.moved ? Theme.space(34) : Theme.space(22)
     opacity: enabled ? 1 : Theme.opacityDisabled
 
     Text {
+      id: folderName
       anchors.left: parent.left
-      anchors.right: folderSwitch.left
+      anchors.right: folderRoot.left
       anchors.rightMargin: Theme.space(8)
-      anchors.verticalCenter: parent.verticalCenter
+      anchors.top: parent.top
+      anchors.topMargin: folderRow.moved ? Theme.space(1) : 0
+      height: folderRow.moved ? Theme.space(18) : parent.height
+      verticalAlignment: Text.AlignVCenter
       textFormat: Text.PlainText
       text: folderRow.name
       color: folderMouse.containsMouse ? root.accent : root.foreground
       font.family: root.fontFamily
       font.pixelSize: Theme.font.body
       elide: Text.ElideRight
+    }
+
+    Text {
+      visible: folderRow.moved
+      anchors.left: parent.left
+      anchors.right: folderRoot.left
+      anchors.rightMargin: Theme.space(8)
+      anchors.top: folderName.bottom
+      textFormat: Text.PlainText
+      text: folderRow.path
+      color: root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Theme.font.caption
+      elide: Text.ElideMiddle
+    }
+
+    AccountIconButton {
+      id: folderRoot
+      visible: folderRow.moved
+      width: folderRow.moved ? Theme.space(22) : 0
+      anchors.right: folderMove.left
+      anchors.rightMargin: folderRow.moved ? Theme.space(2) : 0
+      anchors.verticalCenter: parent.verticalCenter
+      icon: "󰋜"
+      tooltip: "Use account root"
+      onClicked: folderRow.rootClicked()
+    }
+
+    AccountIconButton {
+      id: folderMove
+      anchors.right: folderSwitch.left
+      anchors.rightMargin: Theme.space(4)
+      anchors.verticalCenter: parent.verticalCenter
+      icon: "󰉒"
+      tooltip: "Set folder location"
+      onClicked: folderRow.moveClicked()
     }
 
     ToggleSwitch {
@@ -833,7 +940,10 @@ Panel {
 
     MouseArea {
       id: folderMouse
-      anchors.fill: parent
+      anchors.left: parent.left
+      anchors.right: folderRoot.left
+      anchors.top: parent.top
+      anchors.bottom: parent.bottom
       enabled: folderRow.enabled
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
