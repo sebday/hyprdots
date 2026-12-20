@@ -17,6 +17,7 @@ Item {
   property bool popoutSwitchClosing: false
 
   property bool _opened: false
+  property bool detached: false
   readonly property bool opened: _opened
   readonly property color barForeground: bar ? bar.barForeground : Theme.foreground
 
@@ -24,8 +25,14 @@ Item {
   readonly property QtObject controller: QtObject {
     readonly property bool open: root._opened
     function show() { if (!root._opened) root._opened = true }
-    function hide() { root._opened = false }
-    function toggle() { root._opened = !root._opened }
+    function hide() {
+      root.detached = false
+      root._opened = false
+    }
+    function toggle() {
+      if (root._opened) root.detached = false
+      root._opened = !root._opened
+    }
   }
 
   function open() { controller.show() }
@@ -39,6 +46,20 @@ Item {
   }
   function toggle() { opened ? close() : open() }
   function switchPanel(direction) { return false }
+
+  // Dragging dead space on the open panel past a sensible distance calls
+  // detach(), which moves that same panel into a tiled window.
+  function beginDetachDrag() {
+    if (detached) return
+    if (!opened) open()
+  }
+
+  function detach() {
+    detached = true
+    if (!_opened) openFromHotkey()
+  }
+
+  function detachPanel() { detach() }
 
   // Read a single value from this panel's inline shell.json entry, with a
   // fallback for missing/null values. Matches BarWidget.setting().
@@ -56,6 +77,7 @@ Item {
     function show(): void { root.openFromHotkey() }
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
+    function detach(): void { root.detachPanel() }
     function refresh(): string { root.refresh(); return "ok" }
   }
 }

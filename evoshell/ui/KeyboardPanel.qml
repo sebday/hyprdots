@@ -65,6 +65,131 @@ PanelWindow {
   readonly property var coordinatorKey: owner || root
   readonly property var anchorWindow: anchorItem ? anchorItem.QsWindow.window : null
   readonly property string barPos: bar ? bar.position : "top"
+  readonly property bool detachedNow: {
+    if (!owner) return false
+    if (owner.detached === true) return true
+    if (owner.panel && owner.panel.detached === true) return true
+    return false
+  }
+  readonly property bool popupOpen: open && !detachedNow
+  property bool contentInWindow: false
+  property real detachDragX: 0
+  property real detachDragY: 0
+  readonly property real detachDragThreshold: Theme.space(64)
+
+  readonly property string detachedTitle: {
+    var name = ""
+    if (owner && owner.moduleName) name = String(owner.moduleName)
+    else if (owner && owner.panel && owner.panel.moduleName) name = String(owner.panel.moduleName)
+    return prettyPanelTitle(name)
+  }
+
+  function prettyPanelTitle(moduleName) {
+    var raw = String(moduleName || "").replace(/^evo\./, "").replace(/^panels\./, "")
+    if (raw === "") return "Panel"
+    var parts = raw.split(/[.\-_]/)
+    var out = []
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i]
+      if (!part) continue
+      if (part === "github") out.push("GitHub")
+      else out.push(part.charAt(0).toUpperCase() + part.slice(1))
+    }
+    return out.length ? out.join(" ") : "Panel"
+  }
+
+  function movePanelContent(target) {
+    if (!target) return
+    var source = contentInWindow ? detachedHolder : contentHolder
+    if (source === target) return
+    var kids = []
+    var i
+    for (i = 0; i < source.children.length; i++)
+      kids.push(source.children[i])
+    for (i = 0; i < kids.length; i++)
+      kids[i].parent = target
+    contentInWindow = target === detachedHolder
+  }
+
+  function resetDetachDrag() {
+    detachDragX = 0
+    detachDragY = 0
+  }
+
+  function requestDetach() {
+    resetDetachDrag()
+    if (owner && owner.panel && typeof owner.panel.detachPanel === "function")
+      owner.panel.detachPanel()
+    else if (owner && typeof owner.detachPanel === "function")
+      owner.detachPanel()
+  }
+
+  function itemLabel(item) {
+    return item ? String(item) : ""
+  }
+
+  function hasTapOrDrag(item) {
+    if (!item || !item.data) return false
+    for (var i = 0; i < item.data.length; i++) {
+      var label = itemLabel(item.data[i])
+      if (label.indexOf("TapHandler") >= 0 || label.indexOf("DragHandler") >= 0)
+        return true
+    }
+    return false
+  }
+
+  function isPanelControl(item) {
+    if (!item) return false
+    // Hover-only areas, such as the GitHub heatmap, still count. They ignore
+    // buttons, so a press would otherwise fall through and look like dead space.
+    if (item instanceof MouseArea && item.enabled) return true
+    if (item instanceof TextInput && item.enabled && !item.readOnly) return true
+    if (item instanceof TextEdit && item.enabled && !item.readOnly) return true
+    if (item.interactive === true && item.contentY !== undefined && item.flickableDirection !== undefined)
+      return true
+    return hasTapOrDrag(item)
+  }
+
+  function itemContainsScene(item, sceneX, sceneY) {
+    if (!item || !item.visible || item.width <= 0 || item.height <= 0)
+      return false
+    var local = item.mapFromItem(null, sceneX, sceneY)
+    return local.x >= 0 && local.y >= 0 && local.x < item.width && local.y < item.height
+  }
+
+  function pointHitsControl(item, sceneX, sceneY) {
+    if (!itemContainsScene(item, sceneX, sceneY))
+      return false
+    if (isPanelControl(item))
+      return true
+    var kids = item.children
+    for (var i = 0; i < kids.length; i++) {
+      if (pointHitsControl(kids[i], sceneX, sceneY))
+        return true
+    }
+    return false
+  }
+
+  function pressOnDeadSpace(sceneX, sceneY) {
+    if (!itemContainsScene(contentHolder, sceneX, sceneY))
+      return true
+    return !pointHitsControl(contentHolder, sceneX, sceneY)
+  }
+
+  function syncDetachedHost() {
+    resetDetachDrag()
+    if (detachedNow && open) {
+      detachedWindow.visible = true
+      movePanelContent(detachedHolder)
+      if (focusTarget) Qt.callLater(function() {
+        if (root.detachedNow && root.open && root.focusTarget)
+          root.focusTarget.forceActiveFocus()
+      })
+    } else {
+      movePanelContent(contentHolder)
+      detachedWindow.visible = false
+    }
+  }
 
   function close() {
     if (owner && "close" in owner) owner.close()
@@ -72,19 +197,19 @@ PanelWindow {
   }
 
   function beginFocusPrime() {
-    if (open && backingWindowVisible) focusPrimeTimer.restart()
+    if (popupOpen && backingWindowVisible) focusPrimeTimer.restart()
   }
 
   // --- screen + lifetime ---------------------------------------------------
 
   screen: anchorWindow ? anchorWindow.screen : null
-  visible: open || card.opacity > 0 || popoutSwitching
+  visible: !detachedNow && (popupOpen || card.opacity > 0 || popoutSwitching)
   color: "transparent"
   exclusionMode: ExclusionMode.Ignore
 
   WlrLayershell.namespace: "evo-keyboard-panel"
   WlrLayershell.layer: WlrLayer.Overlay
-  // Keyboard focus follows `open` (NOT `visible`). The window remains
+  // Keyboard focus follows `popupOpen` (NOT `visible`). The window remains
   // mapped during the fade-out so the opacity animation has something to
   // animate, but keyboard/click ownership must release the moment the
   // logical close fires — otherwise the user is locked out for 140ms.
@@ -95,7 +220,7 @@ PanelWindow {
   // focus when the previously focused application has constrained the pointer.
   // The brief prime covers both cases; OnDemand then releases compositor-wide
   // pointer hit-testing so clicks can reach the dismissal windows below.
-  WlrLayershell.keyboardFocus: open
+  WlrLayershell.keyboardFocus: popupOpen
     ? (focusPrimed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive)
     : WlrKeyboardFocus.None
 
@@ -213,21 +338,26 @@ PanelWindow {
 
   // --- popout coordination (same-bar single-popout model) -----------------
 
-  // Coordinate on `open`, not `visible`. `visible` lags into the fade-out
-  // animation, which made ownership transfer to a sibling popup race.
+  onDetachedNowChanged: syncDetachedHost()
   onOpenChanged: {
-    if (open) {
+    if (detachedNow) syncDetachedHost()
+  }
+
+  // Coordinate on `popupOpen`, not `visible`. `visible` lags into the fade-out
+  // animation, which made ownership transfer to a sibling popup race.
+  onPopupOpenChanged: {
+    if (popupOpen) {
       focusPrimed = false
       beginFocusPrime()
       if (focusTarget) Qt.callLater(function() {
-        if (root.open && root.focusTarget) root.focusTarget.forceActiveFocus()
+        if (root.popupOpen && root.focusTarget) root.focusTarget.forceActiveFocus()
       })
     } else {
       focusPrimeTimer.stop()
       focusPrimed = false
     }
     if (!bar) return
-    if (open) {
+    if (popupOpen) {
       popoutSwitchClosing = false
       popoutSwitching = bar.activePopout && bar.activePopout !== coordinatorKey
       bar.requestPopout(coordinatorKey)
@@ -247,7 +377,7 @@ PanelWindow {
     // Exclusive phase imperceptibly short. This interval is covered by the
     // immediate hide/re-summon acceptance case.
     interval: 75
-    onTriggered: if (root.open) root.focusPrimed = true
+    onTriggered: if (root.popupOpen) root.focusPrimed = true
   }
 
   Timer {
@@ -272,7 +402,7 @@ PanelWindow {
   MouseArea {
     id: dismissArea
     anchors.fill: parent
-    enabled: root.open
+    enabled: root.popupOpen
     acceptedButtons: Qt.AllButtons
     onClicked: root.close()
   }
@@ -286,7 +416,7 @@ PanelWindow {
   // Keyboard focus is None: these must catch the pointer without taking focus
   // from the panel when the cursor merely crosses onto their output.
   Variants {
-    model: root.open ? Quickshell.screens : []
+    model: root.popupOpen ? Quickshell.screens : []
 
     delegate: Component {
       PanelWindow {
@@ -295,7 +425,7 @@ PanelWindow {
         screen: modelData
         // Compare by output name: the anchor screen must be known before any
         // twin maps, or a twin would cover the panel's own output.
-        visible: root.open && !!root.screen && modelData.name !== root.screen.name
+        visible: root.popupOpen && !!root.screen && modelData.name !== root.screen.name
         color: "transparent"
         exclusionMode: ExclusionMode.Ignore
 
@@ -325,18 +455,18 @@ PanelWindow {
 
   BorderSurface {
     id: card
-    x: root.cardOrigin.x
-    y: root.cardOrigin.y
+    x: root.cardOrigin.x + root.detachDragX
+    y: root.cardOrigin.y + root.detachDragY
     width: root.contentWidth
     height: root.contentHeight
     color: Theme.popups.background
     borderSpec: root.borderSpec
     padding: root.padding
     radius: Theme.cornerRadius
-    opacity: root.open || root.popoutSwitching ? 1.0 : 0
+    opacity: root.detachedNow ? 0 : (root.popupOpen || root.popoutSwitching ? 1.0 : 0)
 
     Behavior on opacity {
-      enabled: !root.popoutSwitching && !root.popoutSwitchClosing
+      enabled: !root.detachedNow && !root.popoutSwitching && !root.popoutSwitchClosing
       NumberAnimation { duration: Theme.duration(140); easing.type: Easing.OutCubic }
     }
 
@@ -360,6 +490,98 @@ PanelWindow {
         enabled: root.popoutSwitching
         NumberAnimation { duration: Theme.duration(140); easing.type: Easing.OutCubic }
       }
+    }
+
+    QtObject {
+      id: deadSpaceMask
+      function contains(point: point) : bool {
+        var scene = detachDragArea.mapToItem(null, point.x, point.y)
+        return root.pressOnDeadSpace(scene.x, scene.y)
+      }
+    }
+
+    MouseArea {
+      id: detachDragArea
+      anchors.fill: parent
+      z: 20
+      enabled: root.popupOpen
+      acceptedButtons: Qt.LeftButton
+      preventStealing: true
+      hoverEnabled: false
+      containmentMask: deadSpaceMask
+
+      property bool tracking: false
+      property bool dragged: false
+      property real startSceneX: 0
+      property real startSceneY: 0
+
+      onPressed: function(mouse) {
+        var scene = detachDragArea.mapToItem(null, mouse.x, mouse.y)
+        tracking = true
+        dragged = false
+        startSceneX = scene.x
+        startSceneY = scene.y
+        root.resetDetachDrag()
+      }
+
+      onPositionChanged: function(mouse) {
+        if (!tracking || !(mouse.buttons & Qt.LeftButton))
+          return
+        var scene = detachDragArea.mapToItem(null, mouse.x, mouse.y)
+        root.detachDragX = scene.x - startSceneX
+        root.detachDragY = scene.y - startSceneY
+        if (Math.hypot(root.detachDragX, root.detachDragY) >= Theme.space(4))
+          dragged = true
+      }
+
+      onReleased: function(mouse) {
+        if (!tracking)
+          return
+        tracking = false
+        var distance = Math.hypot(root.detachDragX, root.detachDragY)
+        if (dragged && distance >= root.detachDragThreshold)
+          root.requestDetach()
+        else
+          root.resetDetachDrag()
+        dragged = false
+      }
+
+      onCanceled: {
+        tracking = false
+        dragged = false
+        root.resetDetachDrag()
+      }
+    }
+  }
+
+  // Tiled host used after the open panel is dragged off its popup. Content is
+  // reparented here so the popup and the window never own it at once.
+  FloatingWindow {
+    id: detachedWindow
+    visible: false
+    title: root.detachedTitle
+    screen: root.screen
+    color: Theme.popups.background
+    implicitWidth: Math.max(root.contentWidth, Theme.space(320))
+    implicitHeight: Math.max(root.contentHeight, Theme.space(240))
+    minimumSize: Qt.size(Theme.space(280), Theme.space(200))
+
+    onVisibleChanged: {
+      if (visible && root.focusTarget) Qt.callLater(function() {
+        if (detachedWindow.visible && root.focusTarget)
+          root.focusTarget.forceActiveFocus()
+      })
+    }
+
+    onClosed: {
+      if (root.detachedNow)
+        root.close()
+    }
+
+    Item {
+      id: detachedHolder
+      anchors.fill: parent
+      anchors.margins: root.padding
     }
   }
 }

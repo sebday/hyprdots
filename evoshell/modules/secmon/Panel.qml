@@ -438,7 +438,7 @@ Panel {
         textFormat: Text.PlainText
         width: parent.width
         text: Model.plain(findingRow.finding && findingRow.finding.title, 200)
-        color: findingMouse.containsMouse ? root.accent : root.foreground
+        color: root.foreground
         font.family: root.fontFamily
         font.pixelSize: Theme.font.body
         elide: Text.ElideRight
@@ -453,17 +453,6 @@ Panel {
         font.pixelSize: Theme.font.caption
         elide: Text.ElideRight
       }
-    }
-
-    MouseArea {
-      id: findingMouse
-      anchors.left: parent.left
-      anchors.right: hideButton.left
-      anchors.top: parent.top
-      anchors.bottom: parent.bottom
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: root.openReport(findingRow.finding ? findingRow.finding.target : "")
     }
 
     HeaderIconButton {

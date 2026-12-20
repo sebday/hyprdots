@@ -58,6 +58,18 @@ BarWidget {
       panel.close()
   }
 
+  function beginDetachDrag() {
+    if (panel && typeof panel.beginDetachDrag === "function")
+      panel.beginDetachDrag()
+    else
+      open()
+  }
+
+  function detachPanel() {
+    if (panel && typeof panel.detachPanel === "function")
+      panel.detachPanel()
+  }
+
   function closeForPopoutSwitch() {
     if (panel && panel.closeForPopoutSwitch)
       panel.closeForPopoutSwitch()
