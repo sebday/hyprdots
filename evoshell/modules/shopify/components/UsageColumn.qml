@@ -54,11 +54,36 @@ Column {
   }
   readonly property bool showTokens: tokensCombined > 0 || Grok.showTokens(detail)
   readonly property string tokensText: Grok.formatTokensStat(tokensCombined) + " tokens"
-  readonly property var usageBars: Grok.dailyBars(
-    { daily: detail.combinedDaily || detail.daily || [] },
-    themeOrange,
-    themeBlue
-  )
+  readonly property var usageBars: {
+    var bars = Grok.dailyBars(
+      { daily: detail.combinedDaily || detail.daily || [] },
+      themeOrange,
+      themeBlue
+    )
+    var window = bars.length > 7 ? bars.slice(bars.length - 7) : bars
+    var total = 0
+    var max = 0
+    var i
+    for (i = 0; i < window.length; i++) {
+      var value = Number(window[i].value) || 0
+      total += value
+      if (value > max) max = value
+    }
+    var out = []
+    for (i = 0; i < window.length; i++) {
+      var bar = window[i]
+      var dayValue = Number(bar.value) || 0
+      out.push({
+        level: max > 0 ? (dayValue / max) * 7 : 0,
+        value: dayValue,
+        color: bar.color,
+        date: bar.date,
+        today: bar.today,
+        percent: total > 0 ? dayValue / total * 100 : 0
+      })
+    }
+    return out
+  }
 
   function capLabel(text) {
     var s = String(text || "")
@@ -205,7 +230,7 @@ Column {
       Text {
         visible: root.showTokens
         textFormat: Text.PlainText
-        text: "last 30 days"
+        text: "last 7 days"
         color: root.dim
         font.family: root.fontFamily
         font.pixelSize: Theme.font.caption
@@ -321,7 +346,7 @@ Column {
       anchors.leftMargin: usageChart.pad
       anchors.topMargin: Theme.space(8)
       textFormat: Text.PlainText
-      text: "30 days"
+      text: "7 days"
       color: root.textColor
       font.family: root.fontFamily
       font.pixelSize: Theme.font.body

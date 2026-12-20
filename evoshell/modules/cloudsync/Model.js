@@ -29,7 +29,6 @@ function emptyData(error) {
     syncedFiles: 0,
     syncedBytes: 0,
     needsSetup: false,
-    insyncRunning: false,
     daemon: false
   }
 }
@@ -61,7 +60,6 @@ function parsePayload(raw) {
     syncedFiles: nonNegative(json.syncedFiles),
     syncedBytes: nonNegative(json.syncedBytes),
     needsSetup: json.needsSetup === true,
-    insyncRunning: json.insyncRunning === true,
     daemon: json.daemon === true
   }
 }

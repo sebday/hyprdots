@@ -1,6 +1,6 @@
 # CloudSync
 
-EvoShell bar widget for CloudSync, the rclone replacement for Insync.
+EvoShell bar widget for CloudSync.
 
 The Go daemon and CLI live in `~/Projects/cloudsync`. This module is the bar panel.
 

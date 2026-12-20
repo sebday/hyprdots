@@ -375,7 +375,7 @@ Item {
             z: 1
             anchors.centerIn: parent
             width: Theme.launcherWidth + Theme.hoverPanelContentPad * 2
-            height: Theme.launcherHeight + Theme.hoverPanelContentPad * 2
+            height: Theme.launcherHeight + Theme.space(120) + Theme.hoverPanelContentPad * 2
 
             Rectangle {
                 anchors.fill: parent

@@ -168,7 +168,7 @@ Item {
         }
     }
 
-    RowLayout {
+    ColumnLayout {
         anchors.fill: parent
         spacing: Theme.spacingM
 
@@ -241,8 +241,9 @@ Item {
         }
 
         Rectangle {
-            Layout.preferredWidth: Theme.launcherDetailWidth
-            Layout.fillHeight: true
+            Layout.fillWidth: true
+            Layout.preferredHeight: 320
+            Layout.minimumHeight: 320
             radius: Theme.cornerRadius
             color: Theme.overlaySurface
             clip: true

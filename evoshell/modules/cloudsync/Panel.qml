@@ -57,7 +57,6 @@ Panel {
   readonly property real syncedBytes: Math.max(0, Number(data && data.syncedBytes) || 0)
   readonly property var displayAccounts: Array.isArray(data && data.accounts) ? data.accounts : []
   readonly property var displayErrors: Array.isArray(data && data.errors) ? data.errors : []
-  readonly property var displayRecent: Model.recentFiles(data)
   readonly property var displayFiles: Array.isArray(data && data.files) ? data.files : []
 
   function applyPayload(raw) {
@@ -103,7 +102,6 @@ Panel {
       syncedFiles: Number(current.syncedFiles) || 0,
       syncedBytes: Number(current.syncedBytes) || 0,
       needsSetup: current.needsSetup === true,
-      insyncRunning: current.insyncRunning === true,
       daemon: current.daemon === true
     }
     syncAnimatedStats()
@@ -498,17 +496,6 @@ Panel {
             }
           }
 
-          Text {
-            visible: root.data && root.data.insyncRunning === true
-            width: parent.width
-            textFormat: Text.PlainText
-            text: "Insync is still running. CloudSync will wait until it is stopped."
-            color: root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: Theme.font.bodySmall
-            wrapMode: Text.WordWrap
-          }
-
           Item {
             id: accountsBox
             visible: root.displayAccounts.length > 0
@@ -707,7 +694,7 @@ Panel {
               anchors.right: parent.right
               anchors.top: parent.top
               anchors.topMargin: filesLegend.visible ? filesLegend.height / 2 : 0
-              height: filesColumn.implicitHeight + Theme.space(32)
+              height: filesFlick.height + Theme.space(32)
               color: "transparent"
               radius: Theme.space(8)
               border.width: 1
@@ -741,91 +728,54 @@ Panel {
               }
             }
 
-            Column {
-              id: filesColumn
+            Flickable {
+              id: filesFlick
               anchors.left: filesFrame.left
               anchors.right: filesFrame.right
               anchors.top: filesFrame.top
               anchors.topMargin: Theme.space(16)
               anchors.leftMargin: Theme.space(12)
               anchors.rightMargin: Theme.space(12)
-              spacing: Theme.space(8)
-
-              Repeater {
-                model: root.displayFiles.slice(0, 3)
-
-                RecentRow {
-                  required property var modelData
-                  width: filesColumn.width
-                  file: ({ name: modelData.name || modelData.path, provider: modelData.detail || modelData.action, at: 0 })
+              readonly property int maxRows: 5
+              readonly property real maxHeight: {
+                var rows = []
+                for (var i = 0; i < filesColumn.children.length; ++i) {
+                  var child = filesColumn.children[i]
+                  if (child && child.file !== undefined && child.visible && child.height > 1)
+                    rows.push(child)
                 }
+                var n = Math.min(maxRows, rows.length)
+                if (n <= 0)
+                  return filesColumn.implicitHeight
+                var total = 0
+                for (var j = 0; j < n; ++j)
+                  total += rows[j].height
+                return total + filesColumn.spacing * Math.max(0, n - 1)
               }
-            }
-          }
-
-          Item {
-            id: recentBox
-            visible: root.displayRecent.length > 0
-            width: parent.width
-            implicitHeight: recentFrame.height + (recentLegend.visible ? recentLegend.height / 2 : 0)
-
-            Rectangle {
-              id: recentFrame
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.top: parent.top
-              anchors.topMargin: recentLegend.visible ? recentLegend.height / 2 : 0
-              height: recentColumn.implicitHeight + Theme.space(32)
-              color: "transparent"
-              radius: Theme.space(8)
-              border.width: 1
-              border.color: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
-              antialiasing: true
-            }
-
-            Item {
-              id: recentLegend
-              x: Theme.space(14)
-              y: 0
-              width: recentLegendText.implicitWidth + Theme.space(8)
-              height: Math.max(1, recentLegendText.implicitHeight)
-              visible: recentBox.visible
-
-              Rectangle {
-                anchors.fill: parent
-                color: Theme.popups.background
+              height: Math.min(filesColumn.implicitHeight, maxHeight)
+              contentWidth: width
+              contentHeight: filesColumn.implicitHeight
+              clip: true
+              boundsBehavior: Flickable.StopAtBounds
+              flickableDirection: Flickable.VerticalFlick
+              interactive: contentHeight > height
+              ScrollBar.vertical: ScrollBar {
+                policy: filesFlick.contentHeight > filesFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
               }
 
-              Text {
-                id: recentLegendText
-                x: Theme.space(4)
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: "recent"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Theme.font.caption
-                font.bold: true
-              }
-            }
+              Column {
+                id: filesColumn
+                width: filesFlick.width
+                spacing: Theme.space(8)
 
-            Column {
-              id: recentColumn
-              anchors.left: recentFrame.left
-              anchors.right: recentFrame.right
-              anchors.top: recentFrame.top
-              anchors.topMargin: Theme.space(16)
-              anchors.leftMargin: Theme.space(12)
-              anchors.rightMargin: Theme.space(12)
-              spacing: Theme.space(8)
+                Repeater {
+                  model: root.displayFiles
 
-              Repeater {
-                model: root.displayRecent
-
-                RecentRow {
-                  required property var modelData
-                  width: recentColumn.width
-                  file: modelData
+                  ActivityRow {
+                    required property var modelData
+                    width: filesColumn.width
+                    file: modelData
+                  }
                 }
               }
             }
@@ -835,50 +785,68 @@ Panel {
     }
   }
 
-  component RecentRow: Row {
+  component ActivityRow: Column {
     property var file: null
-    spacing: Theme.spacing.sm
+    spacing: Theme.spacing.labelGap
     width: parent.width
-
-    Item {
-      id: iconSlot
-      width: details.height
-      height: details.height
-
-      Text {
-        textFormat: Text.PlainText
-        anchors.centerIn: parent
-        text: Model.fileIcon(file ? file.name : "")
-        color: root.foreground
-        opacity: 0.72
-        font.family: root.fontFamily
-        font.pixelSize: Math.round(parent.height * 0.78)
-      }
+    readonly property string direction: file && file.direction ? String(file.direction) : ""
+    readonly property bool transferring: file && file.action === "syncing" && Number(file.total) > 0
+    readonly property real progress: {
+      if (!transferring)
+        return 0
+      var pct = Number(file.percent)
+      if (!isFinite(pct))
+        pct = 0
+      return Math.max(0, Math.min(1, pct / 100))
     }
 
-    Column {
-      id: details
-      width: parent.width - iconSlot.width - parent.spacing
-      spacing: Theme.spacing.labelGap
+    Text {
+      textFormat: Text.PlainText
+      width: parent.width
+      text: Model.plain(file && file.name, 160)
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Theme.font.body
+      elide: Text.ElideMiddle
+    }
+
+    Row {
+      width: parent.width
+      spacing: Theme.space(4)
 
       Text {
+        id: directionMark
+        visible: direction === "up" || direction === "down"
         textFormat: Text.PlainText
-        width: parent.width
-        text: Model.plain(file && file.name, 160)
-        color: root.foreground
+        text: direction === "down" ? "󰁅" : "󰁝"
+        color: root.accent
         font.family: root.fontFamily
-        font.pixelSize: Theme.font.body
-        elide: Text.ElideMiddle
+        font.pixelSize: Theme.font.caption
       }
 
       Text {
+        width: parent.width - (directionMark.visible ? directionMark.implicitWidth + parent.spacing : 0)
         textFormat: Text.PlainText
-        width: parent.width
-        text: Model.recentMeta(file)
+        text: Model.plain(file && (file.detail || file.action), 80)
         color: root.dim
         font.family: root.fontFamily
         font.pixelSize: Theme.font.caption
         elide: Text.ElideRight
+      }
+    }
+
+    Rectangle {
+      visible: transferring
+      width: parent.width
+      height: Theme.space(3)
+      radius: height / 2
+      color: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.28)
+
+      Rectangle {
+        width: parent.width * progress
+        height: parent.height
+        radius: parent.radius
+        color: root.accent
       }
     }
   }
