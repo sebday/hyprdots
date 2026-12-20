@@ -15,7 +15,7 @@ Build the daemon with `make -C ~/Projects/cloudsync`.
 | Click | Action |
 |---|---|
 | Left | Toggle the status panel |
-| Middle | Open `/mnt/googlehome` |
+| Middle | Open `/mnt/internal` |
 | Right | Refresh |
 
 ## IPC

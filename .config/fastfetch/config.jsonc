@@ -61,9 +61,9 @@
     },
     {
       "type": "command",
-      "key": "│ ├/googlehome",
+      "key": "│ ├/internal",
       "keyColor": "green",
-      "text": "fastfetch-hyprdots disk googlehome"
+      "text": "fastfetch-hyprdots disk internal"
     },
     {
       "type": "command",

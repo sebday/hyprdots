@@ -27,7 +27,7 @@ disk() {
   case "$name" in
   root | /) mount="/" ;;
   home | /home) mount="/home" ;;
-  googlehome | /googlehome | onedrive | /onedrive) mount="/mnt/googlehome" ;;
+  internal | /internal | googlehome | /googlehome | onedrive | /onedrive) mount="/mnt/internal" ;;
   external | /external) mount="/mnt/external" ;;
   *)
     echo "unknown disk: $name" >&2
@@ -118,7 +118,7 @@ os) os ;;
 theme) theme ;;
 updated) updated ;;
 *)
-  echo "usage: fastfetch-hyprdots monitors|disk <root|home|googlehome|onedrive|external>|memswap|packages|os|theme|updated" >&2
+  echo "usage: fastfetch-hyprdots monitors|disk <root|home|internal|googlehome|onedrive|external>|memswap|packages|os|theme|updated" >&2
   exit 1
   ;;
 esac
