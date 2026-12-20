@@ -251,8 +251,13 @@ Panel {
     stderr: StdioCollector { id: foldersErr }
     onExited: function(exitCode) {
       var raw = String(foldersOut.text || "").trim()
-      if (!raw && exitCode !== 0)
-        root.folderError = String(foldersErr.text || "Could not load folders").trim()
+      if (!raw) {
+        root.foldersLoading = false
+        root.folderError = exitCode !== 0
+          ? String(foldersErr.text || "Could not load folders").trim()
+          : "Could not load folders"
+        return
+      }
       root.applyFolders(raw)
     }
   }
