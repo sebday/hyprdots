@@ -2,7 +2,7 @@
 
 EvoShell bar widget for TV and Films stored on the home Google Drive.
 
-The panel lists `gdrive-home:Videos/TV` and `gdrive-home:Videos/Films`. Names are shown without the video file extension. Search filters the current TV, episode, or film list. Each row shows a thumbnail cached under `~/.cache/evo-watch/thumbs`. Clicking a title starts a localhost rclone HTTP server and opens the file in mpv. Right-clicking a TV folder queues every video in that folder into mpv. The list shows at most 10 rows and scrolls when there are more. The panel stays within the usual height cap.
+The panel lists `gdrive-home:Videos/TV` and `gdrive-home:Videos/Films`. Names are shown without the video file extension. Search filters the current TV, episode, or film list. Each row shows a thumbnail cached under `~/.cache/evo-watch/thumbs`. Clicking a film or episode starts a localhost rclone HTTP server, opens the file in mpv, and closes the panel. Clicking a TV folder opens its episode list. Right-clicking a TV folder queues every video in that folder into mpv and closes the panel. The list shows at most 10 rows and scrolls when there are more. The panel stays within the usual height cap.
 
 ## Install
 

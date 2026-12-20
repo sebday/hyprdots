@@ -78,6 +78,7 @@ Panel {
     if (!path || !statusScript) return
     playError = ""
     Quickshell.execDetached(["bash", statusScript, "play", path])
+    root.close()
   }
 
   function playFolder(name) {
@@ -86,6 +87,7 @@ Panel {
     if (name.indexOf("/") !== -1 || name.indexOf("..") !== -1) return
     playError = ""
     Quickshell.execDetached(["bash", statusScript, "play-folder", "Videos/TV/" + name])
+    root.close()
   }
 
   function setQuery(text) {
