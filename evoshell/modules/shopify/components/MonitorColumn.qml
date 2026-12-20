@@ -31,7 +31,12 @@ Item {
   property bool fitUsageChart: false
   readonly property bool sideBySide: fitUsageChart && view.ok
   readonly property int appsCols: sideBySide ? 2 : 4
-  readonly property int scrapeCols: sideBySide ? 2 : Math.max(1, view.scraping.length)
+  readonly property var scrapeCards: {
+    var cards = (root.view.scraping || []).slice()
+    cards.splice(Math.min(1, cards.length), 0, cfGlance.neuronCard)
+    return cards
+  }
+  readonly property int scrapeCols: sideBySide ? 2 : Math.max(1, scrapeCards.length)
   // Natural stacked height. The wide layout fills the pane instead of reading this back.
   readonly property int contentHeight: !view.ok
     ? monitorStatus.implicitHeight
@@ -42,6 +47,10 @@ Item {
     : topBand + sectionGap + aiFrame.implicitHeight
 
   function openSection(id) {
+    if (id === "neurons") {
+      cfGlance.openKind("ai")
+      return
+    }
     Quickshell.execDetached(["/usr/bin/brave", "--app=" + Model.monitorUrl(id)])
   }
 
@@ -146,7 +155,7 @@ Item {
             columnSpacing: root.gap
 
             Repeater {
-              model: root.view.scraping
+              model: root.scrapeCards
 
               StatCard {
                 required property var modelData
@@ -199,6 +208,7 @@ Item {
           }
 
           CloudflareGlance {
+            id: cfGlance
             width: parent.width
             fontFamily: root.fontFamily
             textColor: root.textColor

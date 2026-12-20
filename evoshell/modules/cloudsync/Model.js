@@ -72,7 +72,7 @@ function recentFiles(data) {
   for (var i = 0; i < rows.length && out.length < 3; i++) {
     var row = rows[i]
     var name = plain(row && row.name, 160)
-    if (!name) continue
+    if (!name || name.indexOf("\"") >= 0) continue
     out.push({
       name: name,
       provider: plain(row && row.provider, 40),

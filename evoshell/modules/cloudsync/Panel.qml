@@ -370,11 +370,125 @@ Panel {
               label: "synced"
             }
 
-            StatTile {
+            Item {
+              id: syncingTile
               width: (parent.width - parent.spacing * 2) / 3
-              value: Model.formatCount(root.shownSyncing)
-              label: "syncing"
-              valueColor: root.shownSyncing > 0 ? root.accent : root.foreground
+              implicitHeight: syncingStat.implicitHeight
+              height: implicitHeight
+
+              StatTile {
+                id: syncingStat
+                anchors.fill: parent
+                value: Model.formatCount(root.shownSyncing)
+                label: "syncing"
+                valueColor: root.shownSyncing > 0 ? root.accent : root.foreground
+              }
+
+              Text {
+                id: syncingLegendMetrics
+                visible: false
+                text: "syncing"
+                font.family: root.fontFamily
+                font.pixelSize: Theme.font.caption
+                font.bold: true
+              }
+
+              Canvas {
+                id: syncingChase
+                anchors.fill: parent
+                visible: root.iconBusy
+                antialiasing: true
+                property real phase: 0
+
+                NumberAnimation on phase {
+                  running: syncingChase.visible && root.opened
+                  loops: Animation.Infinite
+                  from: 0
+                  to: 1
+                  duration: 3200
+                  easing.type: Easing.Linear
+                }
+
+                onPhaseChanged: requestPaint()
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+                onVisibleChanged: if (visible) requestPaint()
+
+                onPaint: {
+                  var ctx = getContext("2d")
+                  if (ctx.reset) ctx.reset()
+                  ctx.clearRect(0, 0, width, height)
+
+                  var lw = 2
+                  var legendOffset = Math.max(1, syncingLegendMetrics.implicitHeight) / 2
+                  var radius = Math.min(Theme.fieldsetCornerRadius, Math.max(0, (Math.min(width, height - legendOffset) - lw) / 2))
+                  var left = lw / 2
+                  var top = legendOffset + lw / 2
+                  var boxW = Math.max(0, width - lw)
+                  var boxH = Math.max(0, height - legendOffset - lw)
+                  if (boxW < 4 || boxH < 4) return
+
+                  var right = left + boxW
+                  var bottom = top + boxH
+                  var sweep = Math.PI / 2
+                  var straightW = Math.max(0, boxW - 2 * radius)
+                  var straightH = Math.max(0, boxH - 2 * radius)
+                  var perimeter = straightW * 2 + straightH * 2 + sweep * radius * 4
+                  var dash = Math.max(18, perimeter * 0.22)
+
+                  ctx.lineWidth = lw
+                  ctx.lineJoin = "round"
+                  ctx.lineCap = "round"
+                  ctx.strokeStyle = root.accent
+                  if (ctx.setLineDash)
+                    ctx.setLineDash([dash, Math.max(1, perimeter - dash)])
+                  ctx.lineDashOffset = -phase * perimeter
+
+                  ctx.beginPath()
+                  ctx.moveTo(left + radius, top)
+                  ctx.lineTo(right - radius, top)
+                  if (radius > 0) ctx.arc(right - radius, top + radius, radius, -sweep, 0)
+                  ctx.lineTo(right, bottom - radius)
+                  if (radius > 0) ctx.arc(right - radius, bottom - radius, radius, 0, sweep)
+                  ctx.lineTo(left + radius, bottom)
+                  if (radius > 0) ctx.arc(left + radius, bottom - radius, radius, sweep, Math.PI)
+                  ctx.lineTo(left, top + radius)
+                  if (radius > 0) ctx.arc(left + radius, top + radius, radius, Math.PI, Math.PI + sweep)
+                  ctx.closePath()
+                  ctx.stroke()
+                }
+
+                Connections {
+                  target: root
+                  function onAccentChanged() { syncingChase.requestPaint() }
+                }
+              }
+
+              Item {
+                visible: root.iconBusy
+                x: Theme.space(14)
+                y: 0
+                width: Math.min(syncingLegendMetrics.implicitWidth + Theme.space(8), Math.max(Theme.space(24), syncingTile.width - Theme.space(14) - Theme.space(6)))
+                height: Math.max(1, syncingLegendMetrics.implicitHeight)
+
+                Rectangle {
+                  anchors.fill: parent
+                  color: Theme.popups.background
+                }
+
+                Text {
+                  x: Theme.space(4)
+                  width: Math.max(1, parent.width - Theme.space(8))
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: "syncing"
+                  color: Qt.darker(Theme.foreground, 1.55)
+                  font.family: Theme.font.family
+                  font.pixelSize: Theme.font.caption
+                  font.bold: true
+                  elide: Text.ElideRight
+                }
+              }
             }
 
             StatTile {
@@ -619,7 +733,7 @@ Panel {
                 x: Theme.space(4)
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: "syncing"
+                text: "activity"
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Theme.font.caption
@@ -638,7 +752,7 @@ Panel {
               spacing: Theme.space(8)
 
               Repeater {
-                model: root.displayFiles.slice(0, 6)
+                model: root.displayFiles.slice(0, 3)
 
                 RecentRow {
                   required property var modelData

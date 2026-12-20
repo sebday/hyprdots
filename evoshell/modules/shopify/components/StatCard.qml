@@ -78,7 +78,7 @@ Item {
           text: root.card.value || "—"
           fontSizeMode: Text.HorizontalFit
           minimumPixelSize: Theme.font.caption
-          color: root.textColor
+          color: root.card.valueColor || root.textColor
           font.family: root.fontFamily
           font.pixelSize: Theme.font.display
           font.bold: true
@@ -89,7 +89,7 @@ Item {
           visible: unitText.visible
           textFormat: Text.PlainText
           text: root.card.value || "—"
-          color: root.textColor
+          color: root.card.valueColor || root.textColor
           font.family: root.fontFamily
           font.pixelSize: Theme.font.display
           font.bold: true

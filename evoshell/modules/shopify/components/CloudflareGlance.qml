@@ -23,6 +23,26 @@ Column {
   readonly property string requestsPill: root.ready
     ? Cf.formatExact(root.mapped.analytics.zoneRequests) + " requests"
     : ""
+  readonly property var neuronCard: {
+    var analytics = root.mapped && root.mapped.analytics ? root.mapped.analytics : null
+    var ready = root.ready && analytics && analytics.aiNeurons !== null
+    var over = ready && analytics.aiNeurons >= analytics.aiFreeNeurons
+    return {
+      id: "neurons",
+      section: "cloudflare",
+      label: "Neurons",
+      value: ready ? Cf.formatCount(analytics.aiNeurons) : "—",
+      unit: "",
+      delta: "",
+      compare: ready ? "of " + Cf.formatCount(analytics.aiFreeNeurons) + " free" : "",
+      spark: [],
+      priorSpark: [],
+      tone: over ? "down" : "flat",
+      valueColor: over ? Theme.urgent : Theme.cyan,
+      selected: false,
+      clickable: true
+    }
+  }
   readonly property color dim: mutedColor
   readonly property var limits: ({
     workerRequestsPerDay: 0,
@@ -68,7 +88,6 @@ Column {
       return []
     var usage = Cf.buildUsage(m.analytics, root.limits)
     var out = [
-      { kind: "usage", id: "ai-neurons", target: "ai" },
       { kind: "usage", id: "period-spend", target: "spend" }
     ]
     var i
@@ -201,14 +220,10 @@ Column {
   }
 
   function costLabel(row) {
-    var analytics = root.mapped && root.mapped.analytics ? root.mapped.analytics : null
     if (!row)
       return ""
-    if (row.id === "ai-neurons") {
-      if (!analytics || analytics.aiNeurons === null)
-        return "AI today"
-      return "Of " + Cf.formatCount(analytics.aiFreeNeurons) + " free"
-    }
+    if (row.id === "ai-neurons")
+      return "Neurons"
     if (row.id === "period-spend")
       return "Period spend"
     return ""
