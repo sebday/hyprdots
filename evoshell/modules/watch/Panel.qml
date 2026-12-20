@@ -96,10 +96,28 @@ Panel {
     queueVisibleThumbs()
   }
 
-  function thumbSource(path) {
+  function cachedThumbPath(path) {
     path = String(path || "")
     if (!path) return ""
-    var cached = thumbMap[path]
+    if (thumbMap[path]) return String(thumbMap[path])
+    var films = data && Array.isArray(data.films) ? data.films : []
+    for (var i = 0; i < films.length; i++) {
+      if (films[i] && String(films[i].path || "") === path && films[i].thumb)
+        return String(films[i].thumb)
+    }
+    var shows = data && Array.isArray(data.tv) ? data.tv : []
+    for (var s = 0; s < shows.length; s++) {
+      var episodes = shows[s] && Array.isArray(shows[s].episodes) ? shows[s].episodes : []
+      for (var e = 0; e < episodes.length; e++) {
+        if (episodes[e] && String(episodes[e].path || "") === path && episodes[e].thumb)
+          return String(episodes[e].thumb)
+      }
+    }
+    return ""
+  }
+
+  function thumbSource(path) {
+    var cached = cachedThumbPath(path)
     return cached ? ("file://" + cached) : ""
   }
 
@@ -117,7 +135,7 @@ Panel {
     var seen = ({})
     function add(path, size) {
       path = String(path || "")
-      if (!path || seen[path] || thumbMap[path] || thumbFailed[path] || path === thumbCurrent) return
+      if (!path || seen[path] || cachedThumbPath(path) || thumbFailed[path] || path === thumbCurrent) return
       seen[path] = true
       jobs.push({ path: path, size: Number(size) || 0 })
     }
@@ -170,6 +188,7 @@ Panel {
       query = ""
       searchField.text = ""
       refresh()
+      queueVisibleThumbs()
       Qt.callLater(function() {
         if (searchField.visible) searchField.forceActiveFocus()
         else keyCatcher.forceActiveFocus()

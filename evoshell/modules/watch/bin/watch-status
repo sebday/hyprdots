@@ -63,10 +63,11 @@ cmd_list() {
     return 0
   fi
 
-  TV_JSON="$tv_json" FILMS_JSON="$films_json" python3 - <<'PY'
-import json, os, re
+  TV_JSON="$tv_json" FILMS_JSON="$films_json" CACHE_DIR="$CACHE_DIR" python3 - <<'PY'
+import hashlib, json, os, re
 
 video_re = re.compile(r"\.(mkv|mp4|avi|m4v|mpg|mpeg|mov|webm|wmv)$", re.I)
+cache_dir = os.environ.get("CACHE_DIR") or ""
 
 def load(raw):
     try:
@@ -85,6 +86,18 @@ def display_name(rel):
         return ""
     parts[-1] = video_re.sub("", parts[-1])
     return "/".join(parts)
+
+def cached_thumb(path, size):
+    if not cache_dir:
+        return ""
+    key = hashlib.sha256(f"{path}|{size}".encode()).hexdigest()
+    cache = os.path.join(cache_dir, "thumbs", key + ".jpg")
+    try:
+        if os.path.isfile(cache) and os.path.getsize(cache) > 0:
+            return cache
+    except OSError:
+        return ""
+    return ""
 
 def collect(rows, prefix):
     items = []
@@ -116,19 +129,27 @@ for item in tv_items:
     if show not in index:
         index[show] = {"name": show, "episodes": []}
         shows.append(index[show])
-    index[show]["episodes"].append({
+    episode = {
         "name": item["name"] if len(parts) == 1 else display_name("/".join(parts[1:])),
         "path": item["path"],
         "size": item["size"],
-    })
+    }
+    thumb = cached_thumb(item["path"], item["size"])
+    if thumb:
+        episode["thumb"] = thumb
+    index[show]["episodes"].append(episode)
 
 films = []
 for item in film_items:
-    films.append({
+    film = {
         "name": display_name(item["rel"]),
         "path": item["path"],
         "size": item["size"],
-    })
+    }
+    thumb = cached_thumb(item["path"], item["size"])
+    if thumb:
+        film["thumb"] = thumb
+    films.append(film)
 
 print(json.dumps({
     "ok": True,

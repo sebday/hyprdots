@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import qs.commons
 import qs.ui
 import "."
@@ -37,12 +38,25 @@ Panel {
             anchors.fill: parent
             onCloseRequested: root.close()
 
-            NetworkModule {
-                id: content
-                width: parent.width
-                host: root
-                shell: root.bar ? root.bar.shell : null
-                hoverPanelWidth: parent.width
+            Flickable {
+                id: panelFlick
+                anchors.fill: parent
+                contentWidth: width
+                contentHeight: content.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.VerticalFlick
+                interactive: contentHeight > height
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                NetworkModule {
+                    id: content
+                    width: panelFlick.width
+                    height: implicitHeight
+                    host: root
+                    shell: root.bar ? root.bar.shell : null
+                    hoverPanelWidth: parent.width
+                }
             }
         }
     }

@@ -195,7 +195,6 @@ Panel {
     animateTodayCountTo(hasData ? (data.today || 0) : 0, true)
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   } else {
-    dirtyRepos.collapse()
     trendsTrack.hoveredIndex = -1
   }
 
@@ -524,7 +523,6 @@ Panel {
             dim: root.dim
             fontFamily: root.fontFamily
             hasGithubData: root.hasData
-            onClosePanelRequested: root.close()
           }
         }
       }
