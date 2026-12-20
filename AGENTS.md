@@ -29,7 +29,7 @@ Plugin ids use `evo.bar.*`, `evo.panels.*`, `evo.side.*`, and `evo.sys.*`. Super
 
 | Kind | Examples |
 |------|----------|
-| `service` | `evo.sys.media.audio`, `evo.sys.notifications` |
+| `service` | `evo.sys.media.audio`, `evo.sys.notifications`, `evo.sys.polkit` |
 | `bar` | `evo.bar` |
 | `menu` | `evo.sys.menu`, `evo.sys.clipboard`, `evo.sys.runner` |
 | `panel` | `evo.osd` |
@@ -40,6 +40,7 @@ Plugin ids use `evo.bar.*`, `evo.panels.*`, `evo.side.*`, and `evo.sys.*`. Super
 ```bash
 evo ipc shell ping|reloadConfig|summon|hide|toggle <pluginId> [payloadJson]
 evo ipc evo.sys.media.audio stepUp
+evo ipc evo.sys.polkit expect "<command>" "<reason>"
 evo system restart
 journalctl --user -t evoshell -f
 ```
@@ -55,6 +56,20 @@ journalctl --user -t evoshell -f
 
 Do not start extra Quickshell instances. Do not commit pass secrets or machine-specific monitor names.
 
+## Privilege escalation
+
+Use `sudo` for privileged work in a visible terminal. Use `pkexec` only when there is no terminal for a password, such as a command launched by an agent.
+
+When you run `pkexec`, give the password popup a reason in the same shell command:
+
+```bash
+cmd=(/usr/bin/true)
+evo ipc evo.sys.polkit expect "${cmd[*]}" "Grok needs to run a privileged check"
+pkexec "${cmd[@]}"
+```
+
+The reason appears only on the next matching prompt within a minute. Name yourself in the reason and keep it short. The command stays on its own line under the reason. Run one `pkexec` at a time.
+
 ## UI check
 
 After a visual change: `evo system restart`, confirm `journalctl --user -t evoshell` has no new QML errors, exercise the changed surface, and screenshot with `omasnap`.
@@ -67,6 +82,7 @@ Player source is the separate evoplayer repo (`evoshell/vendor/evoplayer` symlin
 
 ```bash
 bash -n evoshell/bin/* scripts/*
+bash scripts/polkit-test.sh
 evo ipc shell ping
 ```
 
