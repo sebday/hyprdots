@@ -80,6 +80,14 @@ Panel {
     Quickshell.execDetached(["bash", statusScript, "play", path])
   }
 
+  function playFolder(name) {
+    name = String(name || "")
+    if (!name || !statusScript) return
+    if (name.indexOf("/") !== -1 || name.indexOf("..") !== -1) return
+    playError = ""
+    Quickshell.execDetached(["bash", statusScript, "play-folder", "Videos/TV/" + name])
+  }
+
   function setQuery(text) {
     query = String(text || "")
     resetScroll()
@@ -409,9 +417,10 @@ Panel {
                 required property var modelData
                 width: parent.width
                 title: Model.displayName(modelData.name)
-                detail: (Array.isArray(modelData.episodes) ? modelData.episodes.length : 0) + " episodes"
-                thumbSource: root.thumbSource(root.showThumbPath(modelData))
+                detail: Model.episodes(Model.showByName(root.data, modelData.name)).length + " episodes"
+                thumbSource: root.thumbSource(root.showThumbPath(Model.showByName(root.data, modelData.name)))
                 onClicked: root.openShow = String(modelData.name || "")
+                onRightClicked: root.playFolder(modelData.name)
               }
             }
           }
@@ -493,6 +502,7 @@ Panel {
     property string thumbSource: ""
     property bool showThumb: true
     signal clicked()
+    signal rightClicked()
 
     height: Theme.space(36)
 
@@ -547,8 +557,12 @@ Panel {
       id: rowMouse
       anchors.fill: parent
       hoverEnabled: true
+      acceptedButtons: Qt.LeftButton | Qt.RightButton
       cursorShape: Qt.PointingHandCursor
-      onClicked: row.clicked()
+      onClicked: function(mouse) {
+        if (mouse.button === Qt.RightButton) row.rightClicked()
+        else row.clicked()
+      }
     }
   }
 }

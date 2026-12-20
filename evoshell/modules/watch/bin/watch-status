@@ -218,6 +218,15 @@ allowed_path() {
   [[ "$path" =~ $VIDEO_EXT_RE ]] || return 1
 }
 
+allowed_folder() {
+  local path="$1"
+  [[ -n "$path" ]] || return 1
+  [[ "$path" != *$'\n'* ]] || return 1
+  [[ "$path" != *..* ]] || return 1
+  [[ "$path" != */ ]] || return 1
+  [[ "$path" =~ ^Videos/(TV|Films)/.+$ ]] || return 1
+}
+
 thumb_cache_path() {
   local path="$1"
   local size="${2:-0}"
@@ -340,6 +349,82 @@ cmd_play() {
   setsid mpv --force-window=yes --title="$title" --include="$header_file" "$url" >/dev/null 2>&1 < /dev/null &
 }
 
+cmd_play_folder() {
+  local folder="${1:-}"
+  folder="${folder%/}"
+  if ! allowed_folder "$folder"; then
+    echo "invalid watch folder" >&2
+    return 1
+  fi
+  if ! rclone_ready; then
+    echo "rclone not found" >&2
+    return 1
+  fi
+
+  local json_file
+  json_file="$(mktemp)"
+  if ! list_remote "$folder" >"$json_file"; then
+    rm -f "$json_file"
+    echo "could not list folder" >&2
+    return 1
+  fi
+
+  local paths=()
+  local path
+  while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    paths+=("$path")
+  done < <(FOLDER="$folder" JSON_FILE="$json_file" python3 - <<'PY'
+import json, os, re
+
+video_re = re.compile(r"\.(mkv|mp4|avi|m4v|mpg|mpeg|mov|webm|wmv)$", re.I)
+folder = os.environ["FOLDER"]
+try:
+    rows = json.loads(open(os.environ["JSON_FILE"], encoding="utf-8").read() or "[]")
+except (OSError, json.JSONDecodeError):
+    rows = []
+if not isinstance(rows, list):
+    rows = []
+
+paths = []
+for row in rows:
+    if not isinstance(row, dict) or row.get("IsDir"):
+        continue
+    rel = str(row.get("Path") or "").strip().lstrip("/")
+    if not rel or ".." in rel.split("/"):
+        continue
+    if not video_re.search(rel):
+        continue
+    paths.append(folder + "/" + rel)
+paths.sort(key=str.lower)
+for path in paths:
+    print(path)
+PY
+)
+  rm -f "$json_file"
+
+  if [[ ${#paths[@]} -eq 0 ]]; then
+    echo "no videos in folder" >&2
+    return 1
+  fi
+
+  ensure_server
+  ensure_secret
+  write_auth_header
+  local header_file playlist title
+  # Keep the serve password out of the mpv command line.
+  header_file="$STATE_DIR/mpv-http.conf"
+  playlist="$STATE_DIR/playlist.m3u"
+  umask 077
+  : >"$playlist"
+  for path in "${paths[@]}"; do
+    stream_url "$path" >>"$playlist"
+  done
+  chmod 600 "$playlist"
+  title="$(basename "$folder")"
+  setsid mpv --force-window=yes --title="$title" --include="$header_file" --playlist="$playlist" >/dev/null 2>&1 < /dev/null &
+}
+
 case "${1:-list}" in
   list|popup)
     cmd_list
@@ -347,11 +432,14 @@ case "${1:-list}" in
   play)
     cmd_play "${2:-}"
     ;;
+  play-folder)
+    cmd_play_folder "${2:-}"
+    ;;
   thumb)
     cmd_thumb "${2:-}" "${3:-0}"
     ;;
   *)
-    echo "usage: $0 list|play <path>|thumb <path> [size]" >&2
+    echo "usage: $0 list|play <path>|play-folder <path>|thumb <path> [size]" >&2
     exit 1
     ;;
 esac
