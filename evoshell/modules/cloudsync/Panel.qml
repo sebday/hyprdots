@@ -425,6 +425,17 @@ Panel {
                   }
 
                   Text {
+                    visible: root.settingsPair === String(modelData.id || "") && String(modelData.local || "") !== ""
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    text: String(modelData.local || "")
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Theme.font.caption
+                    elide: Text.ElideMiddle
+                  }
+
+                  Text {
                     visible: root.settingsPair === String(modelData.id || "") && root.foldersLoading
                     width: parent.width
                     textFormat: Text.PlainText

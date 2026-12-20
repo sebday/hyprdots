@@ -38,22 +38,34 @@ json_error() {
 }
 
 # Antigravity CLI quota. Remaining fraction is 0–1; the panel stores 0–100.
-# A missing CLI or a failed call leaves the Grok panel unchanged.
+# A missing CLI or a failed call keeps the last Gemini and Claude rows.
+last_gemini_quotas() {
+    local prev=""
+    if [[ -f $PANEL_CACHE && ! -L $PANEL_CACHE ]]; then
+        prev=$(jq -ce '.detail.gemini | select(type == "array" and length > 0)' "$PANEL_CACHE" 2>/dev/null || true)
+    fi
+    if [[ $prev == \[*\] ]]; then
+        printf '%s' "$prev"
+    else
+        printf '[]'
+    fi
+}
+
 gemini_quotas() {
-    local bin="" raw
+    local bin="" raw parsed=""
     if [[ -x ${HOME}/.local/bin/agy ]]; then
         bin="${HOME}/.local/bin/agy"
     elif bin=$(command -v agy 2>/dev/null); then
         :
     else
-        printf '[]'
+        last_gemini_quotas
         return 0
     fi
-    raw=$(timeout 8 "$bin" usage --json 2>/dev/null) || {
-        printf '[]'
+    raw=$(timeout 45 "$bin" usage --json 2>/dev/null) || {
+        last_gemini_quotas
         return 0
     }
-    jq -c '
+    parsed=$(jq -c '
         def clamp($n):
           (if ($n | type) == "number" then $n else 0 end) as $v
           | if $v < 0 then 0 elif $v > 1 then 1 else $v end;
@@ -74,7 +86,12 @@ gemini_quotas() {
               resetAt: (if (.reset_time | type) == "string" and (.reset_time | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T")) then .reset_time else "" end)
             }
         ] | .[0:8]
-    ' <<<"$raw" 2>/dev/null || printf '[]'
+    ' <<<"$raw" 2>/dev/null) || parsed=""
+    if [[ $parsed == \[*\] ]]; then
+        printf '%s' "$parsed"
+        return 0
+    fi
+    last_gemini_quotas
 }
 
 # Cursor's event log has been empty since the weekly reset, while local Grok

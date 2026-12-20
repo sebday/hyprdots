@@ -31,22 +31,40 @@ Panel {
   property string section: "tv"
   property string openShow: ""
   property string playError: ""
+  property string query: ""
+  property var thumbMap: ({})
+  property var thumbFailed: ({})
+  property var thumbQueue: []
+  property string thumbCurrent: ""
 
   readonly property bool iconError: !loading && !!(data && data.ok !== true)
   readonly property bool iconBusy: loading
   readonly property bool iconMuted: !loading && data && data.ok === true && (Number(data.tvCount) || 0) === 0 && (Number(data.filmCount) || 0) === 0
   readonly property string barTooltip: Model.barTooltip(data, loading)
-  readonly property string statusLine: Model.heroMeta(data, loading, section === "tv" && openShow ? "show" : section, openShow)
-  readonly property var shows: Model.shows(data)
-  readonly property var films: Model.films(data)
+  readonly property var shows: Model.filterShows(data, query)
+  readonly property var films: Model.filterFilms(data, query)
   readonly property var currentShow: Model.showByName(data, openShow)
-  readonly property var currentEpisodes: Model.episodes(currentShow)
+  readonly property var currentEpisodes: Model.filterEpisodes(currentShow, query)
+  readonly property int matchCount: {
+    if (section === "films") return films.length
+    if (openShow) return currentEpisodes.length
+    return shows.length
+  }
+  readonly property string statusLine: Model.heroMeta(data, loading, section === "tv" && openShow ? "show" : section, openShow, query, matchCount)
+  readonly property int maxListRows: 10
+  readonly property int maxListHeight: maxListRows * Theme.space(36) + (maxListRows - 1) * Theme.space(2)
+
+  function resetScroll() {
+    panelFlick.contentY = 0
+    listFlick.contentY = 0
+  }
 
   function applyPayload(raw) {
     data = Model.parsePayload(raw)
     loading = false
     if (openShow && !Model.showByName(data, openShow))
       openShow = ""
+    queueVisibleThumbs()
   }
 
   function refresh() {
@@ -60,6 +78,63 @@ Panel {
     if (!path || !statusScript) return
     playError = ""
     Quickshell.execDetached(["bash", statusScript, "play", path])
+  }
+
+  function setQuery(text) {
+    query = String(text || "")
+    resetScroll()
+    queueVisibleThumbs()
+  }
+
+  function thumbSource(path) {
+    path = String(path || "")
+    if (!path) return ""
+    var cached = thumbMap[path]
+    return cached ? ("file://" + cached) : ""
+  }
+
+  function showThumbPath(show) {
+    var episode = Model.firstEpisode(show)
+    return episode ? String(episode.path || "") : ""
+  }
+
+  function queueVisibleThumbs() {
+    if (!root.opened || !statusScript || loading || !data || data.ok !== true) {
+      thumbQueue = []
+      return
+    }
+    var jobs = []
+    var seen = ({})
+    function add(path, size) {
+      path = String(path || "")
+      if (!path || seen[path] || thumbMap[path] || thumbFailed[path] || path === thumbCurrent) return
+      seen[path] = true
+      jobs.push({ path: path, size: Number(size) || 0 })
+    }
+    if (section === "films") {
+      for (var i = 0; i < films.length; i++)
+        add(films[i] && films[i].path, films[i] && films[i].size)
+    } else if (openShow) {
+      for (var j = 0; j < currentEpisodes.length; j++)
+        add(currentEpisodes[j] && currentEpisodes[j].path, currentEpisodes[j] && currentEpisodes[j].size)
+    } else {
+      for (var k = 0; k < shows.length; k++) {
+        var episode = Model.firstEpisode(shows[k])
+        if (episode) add(episode.path, episode.size)
+      }
+    }
+    thumbQueue = jobs
+    pumpThumbs()
+  }
+
+  function pumpThumbs() {
+    if (!root.opened || thumbProc.running || thumbQueue.length === 0) return
+    var job = thumbQueue[0]
+    var rest = thumbQueue.slice(1)
+    thumbQueue = rest
+    thumbCurrent = String(job.path || "")
+    thumbProc.command = ["bash", statusScript, "thumb", thumbCurrent, String(job.size || 0)]
+    thumbProc.running = true
   }
 
   function openFromHotkey() {
@@ -81,8 +156,31 @@ Panel {
   Component.onCompleted: refresh()
 
   onOpenedChanged: {
-    if (opened)
-      Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+    if (opened) {
+      query = ""
+      searchField.text = ""
+      refresh()
+      Qt.callLater(function() {
+        if (searchField.visible) searchField.forceActiveFocus()
+        else keyCatcher.forceActiveFocus()
+      })
+    } else {
+      thumbQueue = []
+    }
+  }
+
+  onLoadingChanged: {
+    if (opened && !loading && searchField.visible)
+      Qt.callLater(function() { searchField.forceActiveFocus() })
+  }
+
+  onSectionChanged: {
+    resetScroll()
+    queueVisibleThumbs()
+  }
+  onOpenShowChanged: {
+    resetScroll()
+    queueVisibleThumbs()
   }
 
   JsonPollRunner {
@@ -101,6 +199,27 @@ Panel {
     }
   }
 
+  Process {
+    id: thumbProc
+    stdout: StdioCollector { id: thumbOut }
+    stderr: StdioCollector { id: thumbErr }
+    onExited: function(exitCode) {
+      var path = root.thumbCurrent
+      var raw = String(thumbOut.text || "").trim()
+      root.thumbCurrent = ""
+      if (path && exitCode === 0 && raw) {
+        var next = Object.assign({}, root.thumbMap)
+        next[path] = raw
+        root.thumbMap = next
+      } else if (path) {
+        var failed = Object.assign({}, root.thumbFailed)
+        failed[path] = true
+        root.thumbFailed = failed
+      }
+      root.pumpThumbs()
+    }
+  }
+
   PollTimer {
     open: root.opened
     closedMs: root.closedPollMs
@@ -115,12 +234,13 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Theme.space(380))
+    contentWidth: panel.fittedContentWidth(Theme.space(400))
     contentHeight: panel.fittedContentHeight(column.implicitHeight, Theme.space(640))
 
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      blocked: searchField.activeFocus
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
@@ -138,7 +258,7 @@ Panel {
         Column {
           id: column
           width: panelFlick.width
-          spacing: Theme.space(12)
+          spacing: Theme.space(10)
 
           PanelHero {
             id: hero
@@ -194,9 +314,26 @@ Panel {
                   onClicked: {
                     root.section = modelData.id
                     if (modelData.id !== "tv") root.openShow = ""
+                    searchField.forceActiveFocus()
                   }
                 }
               }
+            }
+          }
+
+          TextField {
+            id: searchField
+            width: parent.width
+            visible: !root.loading && root.data && root.data.ok === true
+            placeholderText: root.section === "films" ? "Search films" : (root.openShow ? "Search episodes" : "Search TV")
+            foreground: root.foreground
+            accent: root.accent
+            font.family: root.fontFamily
+            verticalPadding: Theme.space(6)
+            onTextEdited: root.setQuery(text)
+            Keys.onEscapePressed: function(event) {
+              root.close()
+              event.accepted = true
             }
           }
 
@@ -232,16 +369,34 @@ Panel {
             wrapMode: Text.WordWrap
           }
 
-          Column {
-            visible: !root.loading && root.data && root.data.ok === true && root.section === "tv" && root.openShow === ""
+          Flickable {
+            id: listFlick
             width: parent.width
-            spacing: Theme.space(4)
+            height: Math.min(listColumn.implicitHeight, root.maxListHeight)
+            visible: !root.loading && root.data && root.data.ok === true
+            contentWidth: width
+            contentHeight: listColumn.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            interactive: contentHeight > height
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            Column {
+              id: listColumn
+              width: listFlick.width
+              spacing: 0
+
+          Column {
+            visible: root.section === "tv" && root.openShow === ""
+            width: parent.width
+            spacing: Theme.space(2)
 
             Text {
               visible: root.shows.length === 0
               width: parent.width
               textFormat: Text.PlainText
-              text: "No TV in Videos/TV"
+              text: root.query.trim() ? "No matching shows" : "No TV in Videos/TV"
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Theme.font.body
@@ -253,22 +408,24 @@ Panel {
               WatchRow {
                 required property var modelData
                 width: parent.width
-                title: String(modelData.name || "")
+                title: Model.displayName(modelData.name)
                 detail: (Array.isArray(modelData.episodes) ? modelData.episodes.length : 0) + " episodes"
+                thumbSource: root.thumbSource(root.showThumbPath(modelData))
                 onClicked: root.openShow = String(modelData.name || "")
               }
             }
           }
 
           Column {
-            visible: !root.loading && root.data && root.data.ok === true && root.section === "tv" && root.openShow !== ""
+            visible: root.section === "tv" && root.openShow !== ""
             width: parent.width
-            spacing: Theme.space(4)
+            spacing: Theme.space(2)
 
             WatchRow {
               width: parent.width
               title: "Back"
               detail: root.openShow
+              showThumb: false
               onClicked: root.openShow = ""
             }
 
@@ -276,7 +433,7 @@ Panel {
               visible: root.currentEpisodes.length === 0
               width: parent.width
               textFormat: Text.PlainText
-              text: "No episodes"
+              text: root.query.trim() ? "No matching episodes" : "No episodes"
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Theme.font.body
@@ -288,23 +445,23 @@ Panel {
               WatchRow {
                 required property var modelData
                 width: parent.width
-                title: String(modelData.name || "")
-                detail: "Play"
+                title: Model.displayName(modelData.name)
+                thumbSource: root.thumbSource(modelData.path)
                 onClicked: root.playPath(modelData.path)
               }
             }
           }
 
           Column {
-            visible: !root.loading && root.data && root.data.ok === true && root.section === "films"
+            visible: root.section === "films"
             width: parent.width
-            spacing: Theme.space(4)
+            spacing: Theme.space(2)
 
             Text {
               visible: root.films.length === 0
               width: parent.width
               textFormat: Text.PlainText
-              text: "No films in Videos/Films"
+              text: root.query.trim() ? "No matching films" : "No films in Videos/Films"
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Theme.font.body
@@ -316,29 +473,55 @@ Panel {
               WatchRow {
                 required property var modelData
                 width: parent.width
-                title: String(modelData.name || "")
-                detail: "Play"
+                title: Model.displayName(modelData.name)
+                thumbSource: root.thumbSource(modelData.path)
                 onClicked: root.playPath(modelData.path)
+              }
+            }
+          }
               }
             }
           }
         }
       }
     }
-  }
 
   component WatchRow: Item {
     id: row
     property string title: ""
     property string detail: ""
+    property string thumbSource: ""
+    property bool showThumb: true
     signal clicked()
 
-    height: Theme.space(28)
+    height: Theme.space(36)
+
+    Rectangle {
+      id: thumbBox
+      visible: row.showThumb
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      width: row.showThumb ? Theme.space(56) : 0
+      height: Theme.space(32)
+      radius: Theme.space(4)
+      color: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.18)
+      clip: true
+
+      Image {
+        anchors.fill: parent
+        source: row.thumbSource
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        cache: true
+        visible: status === Image.Ready
+      }
+    }
 
     Text {
-      anchors.left: parent.left
-      anchors.right: detailText.left
-      anchors.rightMargin: Theme.space(8)
+      anchors.left: row.showThumb ? thumbBox.right : parent.left
+      anchors.leftMargin: row.showThumb ? Theme.space(8) : 0
+      anchors.right: detailText.visible ? detailText.left : parent.right
+      anchors.rightMargin: detailText.visible ? Theme.space(8) : 0
       anchors.verticalCenter: parent.verticalCenter
       textFormat: Text.PlainText
       text: row.title
@@ -350,6 +533,7 @@ Panel {
 
     Text {
       id: detailText
+      visible: row.detail !== ""
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
       textFormat: Text.PlainText
