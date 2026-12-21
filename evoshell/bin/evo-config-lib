@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Shared evoshell config helpers. The live shell config is shell.json.
+# Shared evoshell config helpers. Repo shell.json is the default; each machine
+# can overlay $EVOSHELL_CONFIG/shell.json.
 
 [[ -n "${_EVO_CONFIG_LIB_LOADED:-}" ]] && return 0
 _EVO_CONFIG_LIB_LOADED=1
@@ -9,19 +10,64 @@ _evo_config_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${_evo_config_lib_dir}/evo-storage-lib"
 
 SHELL_JSON="${EVOSHELL_ROOT}/shell.json"
+USER_SHELL_JSON="${EVOSHELL_CONFIG}/shell.json"
 SHELL_IPC="${EVOSHELL_BIN}/_ipc"
 
 merged_config() {
-    jq '.' "$SHELL_JSON"
+    if [[ -f "$USER_SHELL_JSON" ]]; then
+        jq -s '.[0] * .[1]' "$SHELL_JSON" "$USER_SHELL_JSON"
+    else
+        jq '.' "$SHELL_JSON"
+    fi
+}
+
+write_user_overlay() {
+    local effective="$1"
+    mkdir -p "$EVOSHELL_CONFIG"
+    python3 - "$SHELL_JSON" "$USER_SHELL_JSON" "$effective" <<'PY'
+import json, os, sys
+
+repo_path, user_path, effective_raw = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(repo_path, encoding="utf-8") as handle:
+    repo = json.load(handle)
+effective = json.loads(effective_raw)
+
+def overlay(base, nxt):
+    if base == nxt:
+        return {}
+    if not isinstance(base, dict) or not isinstance(nxt, dict):
+        return nxt
+    out = {}
+    for key in set(base) | set(nxt):
+        if key == "version" or key not in nxt:
+            continue
+        if key not in base:
+            out[key] = nxt[key]
+            continue
+        if isinstance(base[key], dict) and isinstance(nxt[key], dict):
+            nested = overlay(base[key], nxt[key])
+            if nested:
+                out[key] = nested
+        elif base[key] != nxt[key]:
+            out[key] = nxt[key]
+    return out
+
+diff = overlay(repo, effective)
+diff["version"] = 1
+tmp = user_path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as handle:
+    json.dump(diff, handle, indent=2)
+    handle.write("\n")
+os.replace(tmp, user_path)
+PY
 }
 
 patch_overrides() {
     local jq_filter="$1"
     shift
-    local tmp
-    tmp="$(mktemp)"
-    jq "$jq_filter" "$@" "$SHELL_JSON" >"$tmp"
-    mv "$tmp" "$SHELL_JSON"
+    local patched
+    patched="$(merged_config | jq "$jq_filter" "$@")"
+    write_user_overlay "$patched"
 }
 
 reload_shell_config() {

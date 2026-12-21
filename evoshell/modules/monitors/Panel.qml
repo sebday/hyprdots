@@ -406,7 +406,7 @@ Panel {
           SectionFieldset {
             width: parent.width
             legend: "LAYOUT"
-            visible: Quickshell.screens.length > 1
+            visible: Quickshell.screens.length > 0
 
             Item {
               width: parent.width

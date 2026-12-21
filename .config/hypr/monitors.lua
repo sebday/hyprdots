@@ -1,3 +1,12 @@
+local home = os.getenv("HOME") or ""
+local local_monitors = home .. "/.config/hypr-local/monitors.lua"
+local local_file = io.open(local_monitors, "r")
+if local_file then
+	local_file:close()
+	dofile(local_monitors)
+	return
+end
+
 hl.monitor({ output = "HDMI-A-2", mode = "2560x1440", position = "0x0", scale = 1 })
 hl.monitor({ output = "DP-1", mode = "3840x2160", position = "2560x0", scale = 1.5 })
 hl.monitor({ output = "DP-2", mode = "2560x1440", position = "5120x0", scale = 1 })

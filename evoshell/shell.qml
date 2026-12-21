@@ -14,6 +14,7 @@ ShellRoot {
     readonly property string shellDir: Quickshell.shellDir
     readonly property string configDir: Util.configDir(home)
     readonly property string defaultConfigPath: shellDir + "/shell.json"
+    readonly property string userConfigPath: configDir + "/shell.json"
     readonly property string evoshellBin: Quickshell.env("EVOSHELL_BIN") || (home + "/.local/lib/evoshell/bin")
     readonly property string stateDir: Util.stateDir(home)
     readonly property string cacheDir: Util.cacheDir(home)
@@ -42,6 +43,7 @@ ShellRoot {
     ShellConfig {
         id: configStore
         defaultConfigPath: shell.defaultConfigPath
+        userConfigPath: shell.userConfigPath
         onConfigCommitted: function(scheduleDashboards) {
             registry.syncServices()
             shell.reloadBar()

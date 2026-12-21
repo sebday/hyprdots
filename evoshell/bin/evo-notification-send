@@ -28,9 +28,16 @@ EOF
 default_timeout_ms() {
   local ms=5000
   local path="${EVOSHELL_ROOT}/shell.json"
+  local user_path="${EVOSHELL_CONFIG}/shell.json"
+  local json=""
 
-  if [[ -f "$path" ]]; then
-    ms="$(jq -r '.notifications.durationMs // empty' "$path" 2>/dev/null || true)"
+  if [[ -f "$path" && -f "$user_path" ]]; then
+    json="$(jq -s '.[0] * .[1]' "$path" "$user_path" 2>/dev/null || true)"
+  elif [[ -f "$path" ]]; then
+    json="$(jq '.' "$path" 2>/dev/null || true)"
+  fi
+  if [[ -n "$json" ]]; then
+    ms="$(jq -r '.notifications.durationMs // empty' <<<"$json" 2>/dev/null || true)"
   fi
 
   [[ -n "$ms" && "$ms" != "null" ]] || ms=5000

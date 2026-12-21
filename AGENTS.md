@@ -51,12 +51,12 @@ journalctl --user -t evoshell -f
 
 | Change | Action |
 |--------|--------|
-| `evoshell/shell.json` | `evo system restart` or `evo ipc shell reloadConfig` |
+| `evoshell/shell.json`, `~/.config/evoshell/shell.json` | `evo system restart` or `evo ipc shell reloadConfig` |
 | `theme.json`, `ui.json`, `hypr-looks.json` | live |
 | `Theme.qml`, `pluginManifest.js`, new widget or dashboard | `evo system restart` |
 | `.config/hypr/` | Hypr reload, then usually a shell restart |
 
-Do not start extra Quickshell instances. Do not commit pass secrets. This repo is a personal reinstall, so committed monitor names stay.
+Do not start extra Quickshell instances. Do not commit pass secrets. This repo is a personal reinstall, so committed monitor names stay. Machine bar placement lives in `~/.config/evoshell/shell.json`. Machine monitors live in `~/.config/hypr-local/monitors.lua`.
 
 ## Privilege escalation
 
