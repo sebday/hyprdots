@@ -121,5 +121,50 @@ Item {
             enabled: module.hyprReady && !module.settingsBusy
             onClicked: module.toggleHypr("wallpaper")
         }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spacingS
+            visible: root.barSectionVisible()
+            text: "Bar"
+            color: Theme.foreground
+            opacity: Theme.opacityMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.font.caption
+            font.bold: true
+        }
+
+        Column {
+            Layout.fillWidth: true
+            spacing: Theme.space(2)
+            visible: root.barSectionVisible()
+
+            Repeater {
+                model: module && module.barModuleRows ? module.barModuleRows : []
+                delegate: Toggle {
+                    required property var modelData
+                    width: parent.width
+                    plain: true
+                    compact: true
+                    switchTrackHeight: Theme.space(14)
+                    label: String(modelData.label || modelData.key || "")
+                    titleSize: Theme.font.caption
+                    visible: root.rowVisible(["Bar", String(modelData.label || ""), String(modelData.key || "")])
+                    checked: modelData.enabled === true
+                    onClicked: module.toggleBarModule(modelData.key)
+                }
+            }
+        }
+    }
+
+    function barSectionVisible() {
+        if (root.rowVisible(["Bar"]))
+            return true
+        var rows = module && module.barModuleRows ? module.barModuleRows : []
+        for (var i = 0; i < rows.length; i++) {
+            if (root.rowVisible([String(rows[i].label || ""), String(rows[i].key || "")]))
+                return true
+        }
+        return false
     }
 }

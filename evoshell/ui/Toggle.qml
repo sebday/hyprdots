@@ -20,6 +20,8 @@ BorderSurface {
   property bool checked: false
   property bool enabled: true
   property bool compact: false
+  property bool plain: false
+  property int switchTrackHeight: 0
 
   // Panel-cursor flag. Same role as Button.hasCursor:
   // panels with their own keyboard cursor bind this to drive the highlight
@@ -45,17 +47,23 @@ BorderSurface {
   Keys.onEnterPressed: if (enabled) root.clicked()
   Keys.onSpacePressed: if (enabled) root.clicked()
 
-  implicitHeight: compact
-    ? Math.max(Theme.space(34), content.implicitHeight + Theme.spacing.md * 2)
-    : Math.max(54, content.implicitHeight + Theme.spacing.huge)
+  implicitHeight: plain
+    ? Math.max(Theme.space(22), content.implicitHeight + Theme.space(4))
+    : compact
+      ? Math.max(Theme.space(34), content.implicitHeight + Theme.spacing.md * 2)
+      : Math.max(54, content.implicitHeight + Theme.spacing.huge)
   implicitWidth: Theme.space(240)
   radius: Theme.cornerRadius
   opacity: enabled ? 1 : Theme.opacityDisabled
 
   readonly property bool _hot: hasCursor || keyboardSelected || (enabled && mouse.containsMouse)
-  readonly property var _borderSpec: Border.controlSpec(activeFocus ? "focus" : (_hot ? "hover-cursor" : "normal"), foreground, accent)
+  readonly property var _borderSpec: plain
+    ? Border.none()
+    : Border.controlSpec(activeFocus ? "focus" : (_hot ? "hover-cursor" : "normal"), foreground, accent)
 
-  color: Theme.controlFill(activeFocus, _hot, foreground, accent)
+  color: plain
+    ? (_hot || activeFocus ? Theme.controlFill(activeFocus, true, foreground, accent) : "transparent")
+    : Theme.controlFill(activeFocus, _hot, foreground, accent)
   borderSpec: _borderSpec
 
   Behavior on color { ColorAnimation { duration: Theme.duration(100) } }
@@ -65,8 +73,8 @@ BorderSurface {
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.verticalCenter: parent.verticalCenter
-    anchors.leftMargin: root.borderLeft + Theme.spacing.rowPaddingX
-    anchors.rightMargin: root.borderRight + Theme.spacing.rowPaddingX
+    anchors.leftMargin: root.plain ? Theme.space(2) : root.borderLeft + Theme.spacing.rowPaddingX
+    anchors.rightMargin: root.plain ? Theme.space(2) : root.borderRight + Theme.spacing.rowPaddingX
     spacing: Theme.spacing.rowPaddingX
 
     Column {
@@ -105,6 +113,7 @@ BorderSurface {
       foreground: root.foreground
       accent: root.accent
       interactive: false
+      trackHeight: root.switchTrackHeight > 0 ? root.switchTrackHeight : Math.max(22, Math.round(Theme.spacing.controlHeight * 0.55))
       anchors.verticalCenter: parent.verticalCenter
     }
   }

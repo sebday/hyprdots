@@ -82,13 +82,13 @@ The [webtheme](evoshell/modules/webtheme/README.md) extension themes websites in
 | Layer | Path | Contents |
 |-------|------|----------|
 | Shell | `evoshell/shell.json` | Shared bar layout, notifications, idle, dashboards, Shopify, wallpaper |
-| Machine | `$EVOSHELL_CONFIG/shell.json` (`~/.config/evoshell/shell.json`) | Per-machine overlay for bar placement, output, and other local shell settings |
+| Machine | `$EVOSHELL_CONFIG/shell.json` (`~/.config/evoshell/shell.json`) | Per-machine overlay for bar placement, output, hidden bar modules, and other local shell settings |
 | Settings | `$EVOSHELL_CONFIG/` (`~/.config/evoshell`) | `ui.json`, `font.json`, `hypr-looks.json` |
 | State | `$EVOSHELL_STATE/` (`~/.local/state/evoshell`) | Session, `theme.json`, wallpaper, notification history, weather location |
 | Cache | `$EVOSHELL_CACHE/` (`~/.cache/evoshell`) | Bar poller cache, menu thumbnails, chart history |
 | Secrets | `pass` | API tokens under `evoshell/` and `apps/` |
 
-`evo-layout` writes bar and notification placement to `~/.config/evoshell/shell.json`, and UI scale into `ui.json`. Settings in the launcher edit `hypr-looks.json` and `ui.json`. Hyprland loads `~/.config/hypr-local/monitors.lua` when that file exists. Do not put tokens in JSON.
+`evo-layout` writes bar and notification placement to `~/.config/evoshell/shell.json`, and UI scale into `ui.json`. Settings in the launcher edit `hypr-looks.json` and `ui.json`, and bar module toggles write `bar.hidden` to the machine overlay. Dragging a bar icon off the bar hides it the same way. Hyprland loads `~/.config/hypr-local/monitors.lua` when that file exists. Do not put tokens in JSON.
 
 ## Dev
 
