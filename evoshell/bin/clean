@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Remove trash, thumbnails, your temp files, clipboard history, bash history,
-# the ComfyUI log, Ghostty scrollback, ~/.ollama, rebuildable caches, and
-# Cursor resume chats from before today.
+# the ComfyUI log, Ghostty scrollback, ~/.ollama, rebuildable caches,
+# ~/.cursor/plans, and Grok and agy chats that are not open.
 # Shader caches stay: Mesa, RADV, and Qt rebuild them on the next launch, and
 # games then recompile Vulkan shaders every start.
 # clean -f also vacuums the journal to 7 days and deletes older core dumps (sudo).
@@ -26,7 +26,7 @@ labels=()
 kinds=()
 paths=()
 bytes=()
-chat_dirs=()
+grok_chat_ids=()
 chat_busy_skipped=0
 coredump_files=()
 ghostty_ptys=()
@@ -168,82 +168,123 @@ human() {
   fi
 }
 
-# /resume reads ~/.config/cursor/chats (and a second copy under ~/.cursor/chats).
-# Keep a chat when its last update is today, or a process still has it open.
-declare -gA chat_busy=()
+# Keep a Grok or agy chat while a live process still has it open.
+declare -gA grok_chat_busy=()
 
-cursor_chat_roots() {
-  printf '%s\n' "$HOME/.config/cursor/chats" "$HOME/.cursor/chats"
-  if [[ -n ${XDG_CONFIG_HOME:-} && $XDG_CONFIG_HOME != "$HOME/.config" ]]; then
-    printf '%s\n' "$XDG_CONFIG_HOME/cursor/chats"
-  fi
+grok_home() {
+  printf '%s\n' "${GROK_HOME:-$HOME/.grok}"
 }
 
-mark_busy_chats() {
-  local link target root rel hash rest uuid
-  local -a roots=()
-  chat_busy=()
-  while IFS= read -r root; do
-    [[ -d $root ]] || continue
-    roots+=("$root")
-  done < <(cursor_chat_roots)
-  (( ${#roots[@]} > 0 )) || return 0
+mark_busy_grok_chats() {
+  local active id pid target
+  grok_chat_busy=()
+  active="$(grok_home)/active_sessions.json"
+  if [[ -f $active ]]; then
+    while IFS=$'\t' read -r id pid; do
+      [[ -n $id && -n $pid ]] || continue
+      [[ -d /proc/$pid ]] || continue
+      grok_chat_busy["$id"]=1
+    done < <(python3 - "$active" <<'PY'
+import json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+try:
+    rows = json.loads(path.read_text())
+except Exception:
+    rows = []
+if isinstance(rows, list):
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        sid = row.get("session_id") or ""
+        pid = row.get("pid")
+        if sid and pid:
+            print(f"{sid}\t{pid}")
+PY
+    )
+  fi
+  local link
   while IFS= read -r -d '' link; do
     target=$(readlink "$link" 2>/dev/null) || continue
-    for root in "${roots[@]}"; do
-      [[ $target == "$root"/* ]] || continue
-      rel=${target#"$root/"}
-      hash=${rel%%/*}
-      rest=${rel#*/}
-      [[ $rest != "$rel" ]] || continue
-      uuid=${rest%%/*}
-      [[ -n $hash && -n $uuid ]] || continue
-      chat_busy["$root/$hash/$uuid"]=1
-    done
-  done < <(find /proc/[0-9]*/fd /proc/[0-9]*/cwd -lname '*cursor/chats/*' -print0 2>/dev/null)
+    if [[ $target =~ agent-host/sessions/([0-9a-fA-F-]{36})(/|$) ]]; then
+      grok_chat_busy["${BASH_REMATCH[1]}"]=1
+    elif [[ $target =~ agent-transcripts/([0-9a-fA-F-]{36})(/|$) ]]; then
+      grok_chat_busy["${BASH_REMATCH[1]}"]=1
+    elif [[ $target =~ /\.grok/sessions/[^/]+/([0-9a-fA-F-]{36})(/|$) ]]; then
+      grok_chat_busy["${BASH_REMATCH[1]}"]=1
+    fi
+  done < <(find /proc/[0-9]*/fd /proc/[0-9]*/cwd -lname '*grok*' -print0 2>/dev/null)
 }
 
-chat_stamp() {
-  local dir=$1 meta=$1/meta.json ms newest
-  if [[ -f $meta ]]; then
-    ms=$(sed -n 's/.*"updatedAtMs"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$meta" | head -n 1)
-    if [[ -z $ms ]]; then
-      ms=$(sed -n 's/.*"createdAtMs"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$meta" | head -n 1)
-    fi
-    if [[ -n $ms ]]; then
-      echo $((ms / 1000))
-      return
-    fi
-  fi
-  newest=$(find "$dir" -printf '%T@\n' 2>/dev/null | awk 'BEGIN {m=0} {if ($1 > m) m=$1} END {printf "%d\n", m}')
-  echo "${newest:-0}"
+is_uuid() {
+  [[ $1 =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]
 }
 
-collect_cursor_chats() {
-  local today_start root dir stamp size total=0
-  today_start=$(date -d 'today 00:00:00' +%s)
-  mark_busy_chats
-  while IFS= read -r root; do
-    [[ -d $root ]] || continue
-    while IFS= read -r -d '' dir; do
-      stamp=$(chat_stamp "$dir")
-      if (( stamp == 0 || stamp >= today_start )); then
-        continue
-      fi
-      if [[ -n ${chat_busy[$dir]:-} ]]; then
-        chat_busy_skipped=$((chat_busy_skipped + 1))
-        continue
-      fi
-      size=$(du -sb "$dir" 2>/dev/null | awk '{print $1}')
-      size=${size:-0}
-      (( size > 0 )) || continue
-      chat_dirs+=("$dir")
-      total=$((total + size))
-    done < <(find "$root" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null)
-  done < <(cursor_chat_roots)
-  if (( ${#chat_dirs[@]} > 0 )); then
-    add "cursor chats (${#chat_dirs[@]}, before today)" chats cursor-chats "$total"
+collect_grok_chats() {
+  local home dir id size total=0
+  local -A extra=()
+  home=$(grok_home)
+  grok_chat_ids=()
+  chat_busy_skipped=0
+  echo "Scanning grok chats..." >&2
+  mark_busy_grok_chats
+  [[ -d $home/agent-host/sessions ]] || return 0
+  while IFS= read -r -d '' dir; do
+    id=${dir##*/}
+    is_uuid "$id" || continue
+    size=$(dir_size "$dir")
+    extra["$id"]=$(( ${extra[$id]:-0} + size ))
+  done < <(find "$home/agent-host/projects" -mindepth 3 -maxdepth 3 -type d -path '*/agent-transcripts/*' -print0 2>/dev/null)
+  while IFS= read -r -d '' dir; do
+    id=${dir##*/}
+    is_uuid "$id" || continue
+    size=$(dir_size "$dir")
+    extra["$id"]=$(( ${extra[$id]:-0} + size ))
+  done < <(find "$home/sessions" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null)
+  while IFS= read -r -d '' dir; do
+    id=${dir##*/}
+    is_uuid "$id" || continue
+    if [[ -n ${grok_chat_busy[$id]:-} ]]; then
+      chat_busy_skipped=$((chat_busy_skipped + 1))
+      continue
+    fi
+    size=$(dir_size "$dir")
+    size=$((size + ${extra[$id]:-0}))
+    grok_chat_ids+=("$id")
+    total=$((total + size))
+  done < <(find "$home/agent-host/sessions" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null)
+  if (( ${#grok_chat_ids[@]} > 0 )); then
+    add "grok chats (${#grok_chat_ids[@]}, not in use)" chats grok-chats "$total"
   fi
+}
+
+agy_idle_chat_bytes() {
+  local line
+  command -v agy >/dev/null 2>&1 || {
+    echo 0
+    return
+  }
+  line=$(agy conversations clean --dry-run --older-than 1s 2>/dev/null | head -n 1 || true)
+  python3 - "$line" <<'PY'
+import re, sys
+line = sys.argv[1]
+match = re.search(r"\(([0-9.]+)\s*([KMGT]?B) on disk\)", line)
+if not match:
+    print(0)
+    raise SystemExit
+value = float(match.group(1))
+unit = match.group(2)
+scale = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}[unit]
+print(int(value * scale))
+PY
+}
+
+collect_agy_chats() {
+  local size
+  command -v agy >/dev/null 2>&1 || return 0
+  echo "Scanning agy chats..." >&2
+  size=$(agy_idle_chat_bytes)
+  add "agy chats (not in use)" chats agy-chats "${size:-0}"
 }
 
 # Archived journals only. vacuum-time keeps the active system.journal and user-*.journal.
@@ -303,22 +344,82 @@ clear_clipboard() {
   fi
 }
 
-remove_cursor_chats() {
-  local dir root
-  declare -A roots=()
-  mark_busy_chats
-  for dir in "${chat_dirs[@]}"; do
-    if [[ -n ${chat_busy[$dir]:-} ]]; then
-      printf 'warning: left %s in place, a process still has it open\n' "$dir" >&2
+# Remove unused chats on disk, write the deleted-sessions marker, and drop
+# the daemon index keys. A CLI delete per id starts a full Grok process.
+forget_grok_chat_index() {
+  local home db
+  home=$(grok_home)
+  db=$home/agent-host/data.sqlite
+  (( $# > 0 )) || return 0
+  [[ -f $db ]] || return 0
+  python3 - "$db" "$@" <<'PY' || printf 'warning: could not update the grok session index\n' >&2
+import sqlite3, sys
+db = sys.argv[1]
+ids = sys.argv[2:]
+con = sqlite3.connect(db, timeout=10)
+try:
+    con.execute("PRAGMA busy_timeout=10000")
+    for sid in ids:
+        con.execute("DELETE FROM ItemTable WHERE key LIKE ?", (f"%{sid}%",))
+    con.commit()
+finally:
+    con.close()
+PY
+}
+
+remove_grok_chats() {
+  local id home dir n=0 total
+  local -a removed=()
+  home=$(grok_home)
+  mark_busy_grok_chats
+  total=${#grok_chat_ids[@]}
+  mkdir -p -- "$home/agent-host/deleted-sessions"
+  for id in "${grok_chat_ids[@]}"; do
+    n=$((n + 1))
+    printf '  grok chats %d/%d\r' "$n" "$total"
+    if ! is_uuid "$id"; then
+      printf '\nwarning: skipped grok chat %s, id is not a session uuid\n' "$id" >&2
       continue
     fi
-    rm -rf -- "$dir" || printf 'warning: could not remove %s\n' "$dir" >&2
-    root=$(dirname "$(dirname "$dir")")
-    roots["$root"]=1
+    if [[ -n ${grok_chat_busy[$id]:-} ]]; then
+      printf '\nwarning: left grok chat %s in place, a process still has it open\n' "$id" >&2
+      continue
+    fi
+    if [[ -d $home/agent-host/sessions/$id ]]; then
+      rm -rf -- "$home/agent-host/sessions/$id" || printf '\nwarning: could not remove grok chat %s\n' "$id" >&2
+    fi
+    while IFS= read -r -d '' dir; do
+      rm -rf -- "$dir" || printf '\nwarning: could not remove %s\n' "$dir" >&2
+    done < <(find "$home/agent-host/projects" -mindepth 3 -maxdepth 3 -type d -path "*/agent-transcripts/$id" -print0 2>/dev/null)
+    while IFS= read -r -d '' dir; do
+      rm -rf -- "$dir" || printf '\nwarning: could not remove %s\n' "$dir" >&2
+    done < <(find "$home/sessions" -mindepth 2 -maxdepth 2 -type d -name "$id" -print0 2>/dev/null)
+    rm -f -- "$home/agent-host/session-writers/$id.lock" "$home/agent-host/session-leases/$id.lock" \
+      "$home/agent-host/last-heads/$id.json" 2>/dev/null || true
+    : >"$home/agent-host/deleted-sessions/$id" || printf '\nwarning: could not mark grok chat %s deleted\n' "$id" >&2
+    removed+=("$id")
   done
-  for root in "${!roots[@]}"; do
-    find "$root" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
-  done
+  if (( total > 0 )); then
+    printf '  grok chats %d/%d\n' "$n" "$total"
+  fi
+  if (( ${#removed[@]} > 0 )); then
+    forget_grok_chat_index "${removed[@]}"
+  fi
+  find "$home/sessions" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
+}
+
+remove_agy_chats() {
+  command -v agy >/dev/null 2>&1 || return 0
+  echo "  removing unused agy chats"
+  agy conversations clean --yes --older-than 1s >/dev/null || printf 'warning: could not clean unused agy chats\n' >&2
+}
+
+remove_chats() {
+  local path=${1:-}
+  case "$path" in
+  grok-chats) remove_grok_chats ;;
+  agy-chats) remove_agy_chats ;;
+  esac
 }
 
 add "$trash/files" dir "$trash/files" "$(dir_size "$trash/files")"
@@ -327,6 +428,7 @@ add "$trash/expunged" dir "$trash/expunged" "$(dir_size "$trash/expunged")"
 add "$cache/thumbnails" dir "$cache/thumbnails" "$(dir_size "$cache/thumbnails")"
 add "$HOME/.thumbnails" dir "$HOME/.thumbnails" "$(dir_size "$HOME/.thumbnails")"
 add "$HOME/.ollama" dir "$HOME/.ollama" "$(dir_size "$HOME/.ollama")"
+add "$HOME/.cursor/plans" dir "$HOME/.cursor/plans" "$(dir_size "$HOME/.cursor/plans")"
 add "/tmp (your files)" tmp /tmp "$(tmp_size /tmp)"
 add "/var/tmp (your files)" tmp /var/tmp "$(tmp_size /var/tmp)"
 add "clipboard (pins kept)" clipboard clipboard "$(clipboard_size)"
@@ -350,16 +452,17 @@ if (( ${#ghostty_ptys[@]} > 0 )); then
 fi
 add "$cache/yay" dir "$cache/yay" "$(dir_size "$cache/yay")"
 add "$cache/fontconfig" dir "$cache/fontconfig" "$(dir_size "$cache/fontconfig")"
-collect_cursor_chats
+collect_grok_chats
+collect_agy_chats
 if (( force )); then
   collect_root_cleanups
 fi
 
 if (( chat_busy_skipped > 0 )); then
   if (( chat_busy_skipped == 1 )); then
-    echo "warning: left 1 cursor chat in place, a process still has it open" >&2
+    echo "warning: left 1 grok chat in place, a process still has it open" >&2
   else
-    printf 'warning: left %d cursor chats in place, a process still has them open\n' "$chat_busy_skipped" >&2
+    printf 'warning: left %d grok chats in place, a process still has them open\n' "$chat_busy_skipped" >&2
   fi
 fi
 
@@ -412,7 +515,9 @@ empty_tmp() {
 }
 
 cleaned_fonts=0
+echo "Removing:"
 for i in "${!labels[@]}"; do
+  printf '  %s\n' "${labels[$i]}"
   case "${kinds[$i]}" in
   dir)
     empty_dir "${paths[$i]}"
@@ -423,7 +528,7 @@ for i in "${!labels[@]}"; do
   history) clear_bash_history ;;
   file) remove_comfy_log ;;
   scrollback) clear_ghostty_scrollback ;;
-  chats) remove_cursor_chats ;;
+  chats) remove_chats "${paths[$i]}" ;;
   journal) vacuum_journal ;;
   coredumps) remove_old_coredumps ;;
   esac
