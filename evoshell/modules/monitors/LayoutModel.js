@@ -187,20 +187,6 @@ function applyNotificationsPlacements(mutator, placements) {
   mutator(function(config) { writeNotificationPlacements(config, placements) })
 }
 
-function resetDefaultLayout(mutator, screens) {
-  var names = screenNames(screens)
-  var layout = { barPlacements: [], notificationsPlacements: [] }
-  for (var i = 0; i < names.length; i++) {
-    layout.barPlacements.push({ output: names[i], position: "top" })
-    layout.notificationsPlacements.push({ output: names[i], position: "top", align: "right" })
-  }
-  mutator(function(config) {
-    writeBarPlacements(config, layout.barPlacements)
-    writeNotificationPlacements(config, layout.notificationsPlacements)
-  })
-  return layout
-}
-
 // Where a screen's popup column sits. The bar's own edge gets the bar's
 // clearance instead of the plain gap.
 function popupPlacementForScreen(notificationPlacement, barEdge, barClearance, gapsOut) {

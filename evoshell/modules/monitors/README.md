@@ -12,7 +12,6 @@ Add the Monitors widget to the bar layout (`evo.monitors`) to open the panel. Fr
 
 - Adjust brightness and scale per output
 - Toggle bar and notification placement per monitor
-- Reset layout to the default bar and notification placement
 
 ## IPC
 

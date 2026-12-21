@@ -140,26 +140,6 @@ Panel {
     root.layoutNotificationsPlacements = noteNext
   }
 
-  function resetLayoutDefaults() {
-    var name = root.selectedMonitor || root.focusedMonitor
-    var screens = Quickshell.screens || []
-    var chosen = []
-    for (var i = 0; i < screens.length; i++) {
-      if (screens[i] && String(screens[i].name) === name) {
-        chosen = [screens[i]]
-        break
-      }
-    }
-    if (chosen.length === 0 && screens.length > 0 && screens[0])
-      chosen = [screens[0]]
-    var layout = LayoutModel.resetDefaultLayout(
-      function(mutator) { root.mutateShellConfig(mutator) },
-      chosen
-    )
-    root.layoutBarPlacements = layout.barPlacements
-    root.layoutNotificationsPlacements = layout.notificationsPlacements
-  }
-
   function showNotificationsPlacementPreview(output, position, align) {
     var svc = root.monitorService
     if (!svc || typeof svc.showPlacementPreview !== "function") return
@@ -407,25 +387,6 @@ Panel {
             width: parent.width
             legend: "LAYOUT"
             visible: Quickshell.screens.length > 0
-
-            Item {
-              width: parent.width
-              implicitHeight: layoutReset.implicitHeight
-
-              Button {
-                id: layoutReset
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                iconText: "󰑐"
-                tooltipText: "Reset defaults (bar on top, notifications top-right on this screen)"
-                fontSize: Theme.font.caption
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                horizontalPadding: Theme.spacing.sm
-                verticalPadding: Theme.spacing.controlPaddingY
-                onClicked: root.resetLayoutDefaults()
-              }
-            }
 
             MonitorLayoutPicker {
               width: parent.width
