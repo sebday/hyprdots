@@ -9,6 +9,18 @@ fi
 EVOSHELL_CONFIG="${EVOSHELL_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/evoshell}"
 EVOSHELL_CACHE="${EVOSHELL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/evoshell}"
 
+for _secrets in \
+    "${EVOSHELL_BIN:-}/evo-secrets-lib" \
+    "${EVOSHELL_ROOT:-$HOME/Projects/hyprdots/evoshell}/bin/evo-secrets-lib" \
+    "${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}/evo-secrets-lib"; do
+  if [[ -r "$_secrets" ]]; then
+    # shellcheck source=/dev/null
+    source "$_secrets"
+    break
+  fi
+done
+unset _secrets
+
 EVO_BAR_CACHE_DIR="${EVO_BAR_CACHE_DIR:-${EVOSHELL_CACHE}/shopify/bar}"
 EVO_THEME_DIR="${EVO_THEME_DIR:-$HOME/.themes/current}"
 
@@ -29,8 +41,8 @@ evo_shopify_config() {
 
 evo_worker_api_token() {
   local token="${ECOMMERCE_API_TOKEN:-}"
-  if [[ -z "$token" ]]; then
-    token="$(pass show apps/daymarketing-data/api-token 2>/dev/null || true)"
+  if [[ -z "$token" ]] && declare -F evo_secrets_get >/dev/null 2>&1; then
+    token="$(evo_secrets_get ECOMMERCE_API_TOKEN 2>/dev/null || true)"
   fi
   token="${token%%$'\n'*}"
   token="${token%$'\r'}"
