@@ -35,10 +35,28 @@ Row {
         return widgetRegistry.componentFor(String(entry.id || ""))
     }
 
+    function moduleHideKey(entry) {
+        var id = String(entry && entry.id || "")
+        if (!id)
+            return ""
+        if (entry.market)
+            return id + ":" + String(entry.market)
+        return id
+    }
+
+    function entryHidden(entry) {
+        var hidden = root.barConfig && Array.isArray(root.barConfig.hidden) ? root.barConfig.hidden : []
+        var key = moduleHideKey(entry)
+        if (key && hidden.indexOf(key) >= 0)
+            return true
+        var id = String(entry && entry.id || "")
+        return !!(id && entry && entry.market && hidden.indexOf(id) >= 0)
+    }
+
     function entryVisible(entry) {
         if (!entry || entry.enabled === false)
             return false
-        return true
+        return !entryHidden(entry)
     }
 
     readonly property var visibleEntries: {
@@ -152,20 +170,32 @@ Row {
                     var screenPoint = root.bar.barDragScreenPoint(scenePoint)
                     root.bar.barDragScreenX = screenPoint.x
                     root.bar.barDragScreenY = screenPoint.y
-                    var drop = root.bar.moduleDropAtScene(scenePoint, slot)
-                    root.bar.barDragTarget = drop ? drop.slot : null
-                    root.bar.barDragAfter = drop ? drop.after : false
+                    var offBar = root.bar.dragIsOffBar(scenePoint)
+                    root.bar.barDragOffBar = offBar
+                    if (offBar) {
+                        root.bar.barDragTarget = null
+                        root.bar.barDragAfter = false
+                    } else {
+                        var drop = root.bar.moduleDropAtScene(scenePoint, slot)
+                        root.bar.barDragTarget = drop ? drop.slot : null
+                        root.bar.barDragAfter = drop ? drop.after : false
+                    }
                 }
 
                 onReleased: function(mouse) {
                     var wasDragging = dragging
                     var targetSlot = root.bar ? root.bar.barDragTarget : null
                     var afterTarget = root.bar ? root.bar.barDragAfter : false
+                    var offBar = root.bar ? root.bar.barDragOffBar : false
                     dragging = false
                     if (root.bar)
                         root.bar.clearBarDrag()
-                    if (wasDragging && targetSlot && root.bar)
-                        root.bar.dropBarModule(slot, targetSlot, afterTarget)
+                    if (wasDragging && root.bar) {
+                        if (offBar)
+                            root.bar.hideBarModule(slot)
+                        else if (targetSlot)
+                            root.bar.dropBarModule(slot, targetSlot, afterTarget)
+                    }
                     mouse.accepted = wasDragging
                 }
 

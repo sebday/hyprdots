@@ -27,7 +27,7 @@ Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and [`evo
 
 Plugin ids use `evo.bar.*`, `evo.panels.*`, `evo.side.*`, and `evo.sys.*`. Super+Space opens Thunar. Super+Home opens the themes and wallpapers picker `evo.sys.menu`. Super+Prior opens Looks. Super+V opens `evo.sys.clipboard` (Clipboard, Emoji). Super+R opens the runner `evo.sys.runner`. IPC for `evo.sys.settings`, `evo.sys.themes`, and `evo.sys.wallpaper` is redirected to the system menu. `evo.side.clipboard` is redirected to `evo.sys.clipboard`.
 
-Bar panel icons still reorder when dragged along the bar. Dragging dead space on an open panel about 64px detaches that popup into a tiled window on the current workspace. Super+W, Escape, or the icon closes it. `detach` on the panel IPC target does the same handoff.
+Bar panel icons still reorder when dragged along the bar. Dragging an icon off the bar hides it on that machine. Dragging dead space on an open panel about 64px detaches that popup into a tiled window on the current workspace. Super+W, Escape, or the icon closes it. `detach` on the panel IPC target does the same handoff.
 
 | Kind | Examples |
 |------|----------|

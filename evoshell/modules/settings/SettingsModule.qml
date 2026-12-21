@@ -27,6 +27,7 @@ Item {
     property bool fieldsetRoundingOn: true
     property bool hyprReady: false
     property bool uiReady: false
+    property var barModuleRows: []
     readonly property bool settingsBusy: hyprToggleProc.running || hyprSetProc.running
         || uiToggleProc.running
     readonly property bool active: host && host.opened
@@ -264,8 +265,99 @@ Item {
         uiToggleProc.running = true
     }
 
+    function moduleHideKey(entry) {
+        var id = String(entry && entry.id || "")
+        if (!id)
+            return ""
+        if (entry.market)
+            return id + ":" + String(entry.market)
+        return id
+    }
+
+    function barModuleLabel(entry) {
+        var id = String(entry && entry.id || "")
+        var market = entry && entry.market ? String(entry.market).toUpperCase() : ""
+        if (id === "evo.stocks" && market)
+            return market
+        var meta = shell && shell.pluginTable ? shell.pluginTable[id] : null
+        var manifest = meta && meta.manifest ? meta.manifest : null
+        var widget = manifest && manifest.barWidget ? manifest.barWidget : null
+        var name = widget && widget.displayName ? String(widget.displayName)
+            : (manifest && manifest.name ? String(manifest.name) : id)
+        if (name === "My Clock")
+            return "Clock"
+        return name
+    }
+
+    function hiddenBarModules() {
+        var bar = shell && shell.barConfig ? shell.barConfig : null
+        return bar && Array.isArray(bar.hidden) ? bar.hidden : []
+    }
+
+    function barModuleEnabled(key) {
+        var hidden = root.hiddenBarModules()
+        return hidden.indexOf(String(key || "")) < 0
+    }
+
+    function refreshBarModuleRows() {
+        var flick = looksTabScroll
+        var y = flick ? flick.contentY : 0
+        root.barModuleRows = root.buildBarModuleRows()
+        Qt.callLater(function() {
+            if (flick)
+                flick.contentY = Math.min(y, Math.max(0, flick.contentHeight - flick.height))
+        })
+    }
+
+    function buildBarModuleRows() {
+        var bar = shell && shell.barConfig ? shell.barConfig : null
+        var layout = bar && bar.layout ? bar.layout : {}
+        var sections = ["left", "center", "right"]
+        var seen = ({})
+        var rows = []
+        for (var s = 0; s < sections.length; s++) {
+            var entries = Array.isArray(layout[sections[s]]) ? layout[sections[s]] : []
+            for (var i = 0; i < entries.length; i++) {
+                var entry = entries[i]
+                var key = root.moduleHideKey(entry)
+                if (!key || seen[key])
+                    continue
+                seen[key] = true
+                rows.push({
+                    key: key,
+                    label: root.barModuleLabel(entry),
+                    enabled: root.barModuleEnabled(key)
+                })
+            }
+        }
+        return rows
+    }
+
+    function toggleBarModule(key) {
+        var hideKey = String(key || "")
+        if (!shell || typeof shell.mutateShellConfig !== "function" || !hideKey)
+            return
+        var enable = !root.barModuleEnabled(hideKey)
+        shell.mutateShellConfig(function(config) {
+            if (!Util.isPlainObject(config.bar))
+                config.bar = {}
+            var list = Array.isArray(config.bar.hidden) ? config.bar.hidden.slice() : []
+            var idx = list.indexOf(hideKey)
+            if (enable && idx >= 0)
+                list.splice(idx, 1)
+            if (!enable && idx < 0)
+                list.push(hideKey)
+            if (list.length === 0)
+                delete config.bar.hidden
+            else
+                config.bar.hidden = list
+        })
+        root.refreshBarModuleRows()
+    }
+
     function onActivated() {
         refresh()
+        refreshBarModuleRows()
         Qt.callLater(function() {
             if (!(host && host.keepSearchFocus))
                 root.forceActiveFocus()
@@ -276,6 +368,16 @@ Item {
     onActiveChanged: {
         if (active && !(host && host.keepSearchFocus))
             Qt.callLater(function() { root.forceActiveFocus() })
+    }
+
+    onShellChanged: refreshBarModuleRows()
+    Component.onCompleted: refreshBarModuleRows()
+
+    Connections {
+        target: root.shell
+        enabled: root.shell !== null
+        function onBarConfigChanged() { root.refreshBarModuleRows() }
+        function onPluginTableChanged() { root.refreshBarModuleRows() }
     }
 
     function parseHyprState(raw) {

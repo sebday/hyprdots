@@ -143,6 +143,8 @@ Scope {
     property real barDragScreenX: 0
     property real barDragScreenY: 0
     property string barDragImageUrl: ""
+    property bool barDragOffBar: false
+    readonly property real barDragOffThreshold: Theme.space(32)
 
     function registerModuleSection(section) {
         if (!section || moduleSections.indexOf(section) >= 0)
@@ -193,6 +195,43 @@ Scope {
         barDragScreenX = 0
         barDragScreenY = 0
         barDragImageUrl = ""
+        barDragOffBar = false
+    }
+
+    function moduleHideKey(entry) {
+        var id = String(entry && entry.id || "")
+        if (!id)
+            return ""
+        if (entry.market)
+            return id + ":" + String(entry.market)
+        return id
+    }
+
+    function dragIsOffBar(scenePoint) {
+        var window = barDragWindow
+        if (!window || !scenePoint)
+            return false
+        var threshold = barDragOffThreshold
+        if (position === "left" || position === "right")
+            return scenePoint.x < -threshold || scenePoint.x > window.width + threshold
+        return scenePoint.y < -threshold || scenePoint.y > window.height + threshold
+    }
+
+    function hideBarModule(slot) {
+        if (!slot || !slot.entry || !shell || typeof shell.mutateShellConfig !== "function")
+            return false
+        var key = moduleHideKey(slot.entry)
+        if (!key)
+            return false
+        shell.mutateShellConfig(function(config) {
+            if (!Util.isPlainObject(config.bar))
+                config.bar = {}
+            var list = Array.isArray(config.bar.hidden) ? config.bar.hidden.slice() : []
+            if (list.indexOf(key) < 0)
+                list.push(key)
+            config.bar.hidden = list
+        })
+        return true
     }
 
     function barDragScreenPoint(scenePoint) {
