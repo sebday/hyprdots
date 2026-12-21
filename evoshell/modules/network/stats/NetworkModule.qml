@@ -67,8 +67,7 @@ Item {
             return "Loading…"
         if (!info.iface)
             return "Offline"
-        var kind = info.type ? String(info.type) : "connected"
-        return info.gateway ? kind + " · gateway " + info.gateway : kind
+        return info.type ? String(info.type) : "connected"
     }
 
     readonly property string heroThroughput: root.hasTransferStats
