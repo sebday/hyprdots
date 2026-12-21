@@ -10,6 +10,7 @@ if [[ -d "${HOME}/Projects/hyprdots/.git" ]]; then
 elif [[ -d "${HOME}/projects/hyprdots/.git" ]]; then
     EVOSHELL_ROOT="${HOME}/projects/hyprdots"
 fi
+PROJECTS_DIR="$(dirname "$EVOSHELL_ROOT")"
 INSTALL_DIR="${EVOSHELL_ROOT}/.install"
 export EVOSHELL_ROOT PROJECTS_DIR
 
@@ -204,6 +205,13 @@ link_evoplayer() {
     bash "${evoplayer_root}/scripts/install"
 }
 
+link_cloudsync() {
+    log "Installing CloudSync..."
+    local cloudsync_root="${CLOUDSYNC_ROOT:-${PROJECTS_DIR}/cloudsync}"
+    clone_companion_repo cloudsync https://github.com/sebday/cloudsync.git "$cloudsync_root"
+    CLOUDSYNC_ROOT="$cloudsync_root" bash "${EVOSHELL_ROOT}/scripts/link-cloudsync"
+}
+
 # Limit journal size and trim old logs (audit: journald was ~4 GB before vacuum).
 configure_journald() {
     log "Configuring journald..."
@@ -316,17 +324,22 @@ EOF
     log "Google Ads Editor: ${launcher}"
 }
 
-# Grok Build is the official CLI (https://x.ai/cli), not an Arch package.
+# Grok Build is the official CLI (https://x.ai/cli/unified), not an Arch package.
 # SHELL=/bin/sh keeps that installer from appending a PATH block to ~/.bashrc,
 # which is a symlink into this repo. ~/.profile already puts ~/.local/bin on PATH,
 # and the installer symlinks grok there when that directory is on PATH.
 install_grok() {
     local bin_dir="${HOME}/.grok/bin"
     local local_bin="${HOME}/.local/bin"
+    local host="${bin_dir}/agent-host"
     mkdir -p "$local_bin"
-    if [[ -x "${bin_dir}/grok" || -x "${local_bin}/grok" ]]; then
+    if [[ -x "$host" || -x "${bin_dir}/grok" || -x "${local_bin}/grok" ]]; then
         log "Grok Build already installed"
-        if [[ -x "${bin_dir}/grok" && ! -e "${local_bin}/grok" ]]; then
+        if [[ -x "$host" ]]; then
+            ln -sfn "$host" "${local_bin}/grok"
+            ln -sfn "$host" "${local_bin}/agent"
+            ln -sfn "$host" "${local_bin}/cursor-agent"
+        elif [[ -x "${bin_dir}/grok" && ! -e "${local_bin}/grok" ]]; then
             ln -sf "${bin_dir}/grok" "${local_bin}/grok"
         fi
         if [[ -e "${bin_dir}/agent" && ! -e "${local_bin}/agent" ]]; then
@@ -335,7 +348,7 @@ install_grok() {
         return 0
     fi
     log "Installing Grok Build..."
-    PATH="${local_bin}:${PATH}" SHELL=/bin/sh bash -c 'set -o pipefail; curl -fsSL https://x.ai/cli/install.sh | bash'
+    PATH="${local_bin}:${PATH}" SHELL=/bin/sh bash -c 'set -o pipefail; curl -fsSL https://x.ai/cli/unified/install.sh | bash'
 }
 
 # Install and configure mise for managing dev tools.
@@ -362,6 +375,7 @@ main() {
     install_hypr_bin
     link_evoshell
     link_evoplayer
+    link_cloudsync
     configure_greetd
     install_mise_tools
     install_grok
