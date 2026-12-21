@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Read battery state from sysfs and print one JSON object."""
+
+import json
+import os
+
+SUPPLY = "/sys/class/power_supply"
+PROFILE = "/sys/firmware/acpi/platform_profile"
+CHOICES = "/sys/firmware/acpi/platform_profile_choices"
+
+
+def read(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def read_int(path):
+    text = read(path)
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def battery(name):
+    base = os.path.join(SUPPLY, name)
+    if read(os.path.join(base, "present")) == "0":
+        return None
+
+    energy = read_int(os.path.join(base, "energy_now"))
+    full = read_int(os.path.join(base, "energy_full"))
+    design = read_int(os.path.join(base, "energy_full_design"))
+    power = read_int(os.path.join(base, "power_now"))
+    voltage = read_int(os.path.join(base, "voltage_now"))
+    if power is None:
+        current = read_int(os.path.join(base, "current_now"))
+        if current is not None and voltage is not None:
+            power = current * voltage // 1_000_000
+
+    charge = read_int(os.path.join(base, "charge_now"))
+    charge_full = read_int(os.path.join(base, "charge_full"))
+    percent = read_int(os.path.join(base, "capacity"))
+    if percent is None and energy and full:
+        percent = int(round(energy * 100 / full))
+    elif percent is None and charge and charge_full:
+        percent = int(round(charge * 100 / charge_full))
+
+    status = read(os.path.join(base, "status")) or "Unknown"
+    minutes_left = None
+    minutes_full = None
+    if power and power > 0 and energy is not None:
+        if status == "Discharging":
+            minutes_left = int(round(energy / power * 60))
+        elif status == "Charging" and full is not None and full > energy:
+            minutes_full = int(round((full - energy) / power * 60))
+
+    health = None
+    if full and design:
+        health = round(full / design, 3)
+
+    return {
+        "name": name,
+        "model": read(os.path.join(base, "model_name")),
+        "present": True,
+        "percent": 0 if percent is None else percent,
+        "status": status,
+        "powerW": None if power is None else round(abs(power) / 1_000_000, 2),
+        "fullWh": None if full is None else round(full / 1_000_000, 3),
+        "health": health,
+        "cycles": read_int(os.path.join(base, "cycle_count")) or 0,
+        "minutesLeft": minutes_left,
+        "minutesToFull": minutes_full,
+        "limit": read_int(os.path.join(base, "charge_control_end_threshold")),
+    }
+
+
+def mains_online():
+    if not os.path.isdir(SUPPLY):
+        return False
+    for name in sorted(os.listdir(SUPPLY)):
+        base = os.path.join(SUPPLY, name)
+        kind = read(os.path.join(base, "type")).lower()
+        if kind == "mains" and read(os.path.join(base, "online")) == "1":
+            return True
+    return False
+
+
+def batteries():
+    if not os.path.isdir(SUPPLY):
+        return []
+    found = []
+    for name in sorted(os.listdir(SUPPLY)):
+        kind = read(os.path.join(SUPPLY, name, "type")).lower()
+        if kind != "battery":
+            continue
+        row = battery(name)
+        if row:
+            found.append(row)
+    return found
+
+
+def main():
+    print(json.dumps({
+        "ok": True,
+        "ac": mains_online(),
+        "profile": read(PROFILE),
+        "profiles": read(CHOICES).split(),
+        "batteries": batteries(),
+    }))
+
+
+if __name__ == "__main__":
+    main()

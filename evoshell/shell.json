@@ -59,6 +59,12 @@
           "iconOnly": true
         },
         {
+          "id": "evo.wifi"
+        },
+        {
+          "id": "evo.battery"
+        },
+        {
           "id": "evo.bluetooth"
         },
         {

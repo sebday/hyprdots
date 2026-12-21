@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "evo.battery",
+  "name": "Battery",
+  "version": "1.0.0",
+  "author": "seb",
+  "description": "Battery charge, time remaining, and power profile",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Battery",
+    "description": "Charge level, time remaining, and power profile",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "center"
+  }
+}

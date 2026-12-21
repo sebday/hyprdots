@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "evo.wifi",
+  "name": "Wi-Fi",
+  "version": "1.0.0",
+  "author": "seb",
+  "description": "Wi-Fi power and networks",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Wi-Fi",
+    "description": "Current network and networks in range",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "center"
+  }
+}
