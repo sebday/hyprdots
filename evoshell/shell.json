@@ -37,6 +37,9 @@
           "id": "evo.watch"
         },
         {
+          "id": "evo.secmon"
+        },
+        {
           "id": "evo.github",
           "repoRoots": [
             {
@@ -48,9 +51,6 @@
               "label": "work"
             }
           ]
-        },
-        {
-          "id": "evo.secmon"
         },
         {
           "id": "evo.panels.network.stats",

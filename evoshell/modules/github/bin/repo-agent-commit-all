@@ -54,12 +54,6 @@ dirs=("$@")
 count=${#dirs[@]}
 display_name=$(repo_name "${dirs[0]}")
 
-if (( count == 1 )); then
-  notify "GitHub" "Agent committing in ${display_name}…"
-else
-  notify "GitHub" "Committing ${count} repos…"
-fi
-
 successes=0
 failures=()
 

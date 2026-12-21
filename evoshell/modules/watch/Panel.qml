@@ -53,6 +53,7 @@ Panel {
   readonly property string statusLine: Model.heroMeta(data, loading, section === "tv" && openShow ? "show" : section, openShow, query, matchCount)
   readonly property int maxListRows: 10
   readonly property int maxListHeight: maxListRows * Theme.space(36) + (maxListRows - 1) * Theme.space(2)
+  readonly property bool panelMode: root.detached
 
   function resetScroll() {
     panelFlick.contentY = 0
@@ -401,7 +402,9 @@ Panel {
           Flickable {
             id: listFlick
             width: parent.width
-            height: Math.min(listColumn.implicitHeight, root.maxListHeight)
+            height: root.panelMode
+              ? Math.max(0, panelFlick.height - y)
+              : Math.min(listColumn.implicitHeight, root.maxListHeight)
             visible: !root.loading && root.data && root.data.ok === true
             contentWidth: width
             contentHeight: listColumn.implicitHeight

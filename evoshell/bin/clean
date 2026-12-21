@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Remove trash, thumbnails, your temp files, clipboard history, bash history,
-# Ghostty scrollback, ~/.ollama, rebuildable caches, and Cursor resume chats
-# from before today.
+# the ComfyUI log, Ghostty scrollback, ~/.ollama, rebuildable caches, and
+# Cursor resume chats from before today.
 # Shader caches stay: Mesa, RADV, and Qt rebuild them on the next launch, and
 # games then recompile Vulkan shaders every start.
 # clean -f also vacuums the journal to 7 days and deletes older core dumps (sudo).
@@ -86,6 +86,35 @@ clear_bash_history() {
   file=$(bash_history_file)
   [[ -f $file ]] || return 0
   : >"$file" || printf 'warning: could not clear %s\n' "$file" >&2
+}
+
+comfy_log_file() {
+  printf '%s\n' "$HOME/.comfy/comfyui.log"
+}
+
+comfy_log_size() {
+  local file
+  file=$(comfy_log_file)
+  [[ -f $file ]] || {
+    echo 0
+    return
+  }
+  wc -c <"$file" | tr -d ' '
+}
+
+comfy_log_open() {
+  local file=$1
+  find /proc/[0-9]*/fd -lname "$file" -print -quit 2>/dev/null | grep -q .
+}
+
+remove_comfy_log() {
+  local file
+  file=$(comfy_log_file)
+  [[ -e $file ]] || return 0
+  if comfy_log_open "$file"; then
+    printf 'warning: %s is still open; removed the path, the running process keeps the old file until it exits\n' "$file" >&2
+  fi
+  rm -f -- "$file" || printf 'warning: could not remove %s\n' "$file" >&2
 }
 
 # Ghostty keeps scrollback in the terminal process. CSI 3 J on the pty slave
@@ -302,6 +331,12 @@ add "/tmp (your files)" tmp /tmp "$(tmp_size /tmp)"
 add "/var/tmp (your files)" tmp /var/tmp "$(tmp_size /var/tmp)"
 add "clipboard (pins kept)" clipboard clipboard "$(clipboard_size)"
 add "$(bash_history_file)" history "$(bash_history_file)" "$(bash_history_size)"
+if [[ -f $(comfy_log_file) ]]; then
+  labels+=("$(comfy_log_file)")
+  kinds+=(file)
+  paths+=("$(comfy_log_file)")
+  bytes+=("$(comfy_log_size)")
+fi
 collect_ghostty_ptys
 if (( ${#ghostty_ptys[@]} > 0 )); then
   if (( ${#ghostty_ptys[@]} == 1 )); then
@@ -386,6 +421,7 @@ for i in "${!labels[@]}"; do
   tmp) empty_tmp "${paths[$i]}" ;;
   clipboard) clear_clipboard ;;
   history) clear_bash_history ;;
+  file) remove_comfy_log ;;
   scrollback) clear_ghostty_scrollback ;;
   chats) remove_cursor_chats ;;
   journal) vacuum_journal ;;
