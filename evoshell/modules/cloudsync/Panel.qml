@@ -25,7 +25,8 @@ Panel {
   readonly property string statusScript: Util.localPath(Qt.resolvedUrl("bin/cloudsync-status"))
   readonly property string toggleHint: root.data && root.data.paused ? "Resume syncing" : "Pause syncing"
   readonly property int pollMs: 2000
-  readonly property int closedPollMs: 4000
+  readonly property int closedPollMs: (data && (data.status === "syncing" || (Array.isArray(data.files) && data.files.length > 0)))
+    ? 4000 : 15000
 
   property bool loading: true
   property var data: Model.emptyData()
@@ -234,6 +235,7 @@ Panel {
       var raw = String(stdoutText || "").trim()
       if (!raw) {
         root.loading = false
+        root.data = Model.emptyData("CloudSync returned no status")
         return
       }
       root.applyPayload(raw)

@@ -1,14 +1,16 @@
-# evoshopify
+# Dashboard
 
-![Shopify panel](preview.png)
+![Dashboard](preview.png)
 
-Shopify store revenue. Today's KPIs as dashboard cards and a daily chart against the prior period for every store in the data source. The date control is the dashboard's and starts on today. Choosing another range reloads the stat cards, channel cards, and chart for that range. Last 30 days stays the range the bar uses.
+Dashboard window for Shopify stores, monitor Apps and Scraping, AI usage, and Cloudflare. Stores sit on the left. Apps, Scraping, AI, and Cloudflare sit on the right. The usual tiled window is pinned to workspace 10.
 
 This module ships with evoshell. Open it with Super+Alt+S, or:
 
 ```bash
 evo ipc shell toggle evo.shopify
 ```
+
+The window title is Dashboard.
 
 ## Requirements
 
@@ -33,7 +35,9 @@ evo ipc shell toggle evo.shopify
 
 On each refresh `shopify-status` posts `/v1/sync/today` (1-day Shopify/Ads/GA4, at most every 4 minutes), then reads `GET /v1/sites/:site/kpi/summary`. Stores come from `GET /v1/sites` when `stores` is omitted.
 
-Store borders follow the current theme: cyan, bright green, blue, yellow, magenta. DIY is cyan, TGS is blue, and IN is bright green.
+Each store shows Revenue, Cost of sales, Sessions, and Ad spend. The chart under those boxes is daily revenue for the last 7 days. DIY is cyan, TGS is blue, and IN is bright green.
+
+Apps, Scraping, AI, and Cloudflare are labelled last 7 days. Apps and Scraping boxes open the matching monitor.day.technology section. The Cloudflare glance reads `~/.cache/evoshell/cloudflare/status.json`.
 
 ## Panel
 
@@ -41,10 +45,8 @@ Store borders follow the current theme: cyan, bright green, blue, yellow, magent
 |---|---|
 | `q` / `esc` | Close |
 | `r` | Refresh |
-| Tab / Shift+Tab | Next / previous stat |
+| Tab / Shift+Tab | Next / previous store |
 | `n` / `p` | Next / previous store |
-
-Click a stat to chart it. Close the window, or press `q` or `esc`.
 
 The panel runs `bin/shopify-status` for data and `bin/panel-config` for the poll interval and theme colours. Both go through `bin/panel-run`, which caps output and kills the command when the panel closes.
 

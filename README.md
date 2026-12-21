@@ -22,13 +22,13 @@ Thank you to [Bjarne](https://github.com/bjarneo) for some gorgeous themes.
 wget -qO- sebday.dev/installer | bash
 ```
 
-That rsyncs this repo to `$HOME` and runs `scripts/install`. From a checkout:
+That clones this repo to `$HOME/Projects/hyprdots` and runs `scripts/install`. From a checkout:
 
 ```bash
 bash scripts/install
 ```
 
-Evoshell needs Hyprland, quickshell, jq, and pass. Desktop packages are in [`.install/packages.txt`](.install/packages.txt).
+Evoshell needs Hyprland, quickshell, jq, and pass. Desktop packages are in [`.install/packages.txt`](.install/packages.txt). `gh` is installed with mise, not pacman.
 
 ## Brave
 

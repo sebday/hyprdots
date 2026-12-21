@@ -1,0 +1,30 @@
+name: bash -n
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shell scripts
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(scripts/* .install/* .install/bin/* evoshell/bin/*)
+          for file in "${files[@]}"; do
+            [[ -f "$file" ]] || continue
+            case "$file" in
+              *.txt|*.md|*.json|*.png) continue ;;
+            esac
+            if ! grep -Iq . "$file"; then
+              continue
+            fi
+            first=$(head -n1 "$file" || true)
+            case "$first" in
+              '#!'*python*| '#!'*'/usr/bin/env python'*) continue ;;
+            esac
+            bash -n "$file"
+          done

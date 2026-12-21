@@ -127,7 +127,7 @@ fi
 
 # Seat can sit on another TTY after a wedged lock. Activate only — never
 # unlock-session; this script also runs while the lock is held.
-session=$(/usr/bin/loginctl show-user "${USER:-seb}" -p Display --value 2>/dev/null || true)
+session=$(/usr/bin/loginctl show-user "$(id -un)" -p Display --value 2>/dev/null || true)
 if [[ $session =~ ^[0-9]+$ ]]; then
   /usr/bin/loginctl activate "$session" >/dev/null 2>&1 || true
 fi

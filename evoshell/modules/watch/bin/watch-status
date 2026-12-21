@@ -210,14 +210,25 @@ ensure_server() {
     echo "watch port ${PORT} is already in use" >&2
     return 1
   fi
-  local secret
+  local secret htpasswd
   secret="$(cat "$(secret_file)")"
+  htpasswd="$STATE_DIR/serve.htpasswd"
+  umask 077
+  AUTH_USER="$USER_NAME" AUTH_SECRET="$secret" HTPASSWD_FILE="$htpasswd" python3 - <<'PY'
+import os
+path = os.environ["HTPASSWD_FILE"]
+user = os.environ["AUTH_USER"]
+secret = os.environ["AUTH_SECRET"]
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(f"{user}:{secret}\n")
+os.chmod(path, 0o600)
+PY
   # Localhost only, read-only, and authenticated so a browser cannot read Drive through DNS rebinding.
+  # The password stays in a mode-600 htpasswd file rather than argv.
   setsid "$RCLONE_BIN" --config "$RCLONE_CONFIG" serve http "${REMOTE}:" \
     --addr "$ADDR" \
     --read-only \
-    --user "$USER_NAME" \
-    --pass "$secret" \
+    --htpasswd "$htpasswd" \
     >>"$STATE_DIR/serve.log" 2>&1 < /dev/null &
   echo $! >"$STATE_DIR/serve.pid"
   local i

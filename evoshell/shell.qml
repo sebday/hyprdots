@@ -12,12 +12,7 @@ ShellRoot {
 
     readonly property string home: Quickshell.env("HOME")
     readonly property string shellDir: Quickshell.shellDir
-    readonly property string configDir: {
-        var env = Quickshell.env("EVOSHELL_CONFIG")
-        if (env && String(env).trim() !== "")
-            return String(env).trim()
-        return home + "/.config/evoshell"
-    }
+    readonly property string configDir: Util.configDir(home)
     readonly property string defaultConfigPath: shellDir + "/shell.json"
     readonly property string evoshellBin: Quickshell.env("EVOSHELL_BIN") || (home + "/.local/lib/evoshell/bin")
     readonly property string stateDir: Util.stateDir(home)
@@ -90,7 +85,6 @@ ShellRoot {
     function toggle(id, payloadJson) { return router.toggle(id, payloadJson) }
     function isPluginOpen(id) { return router.isPluginOpen(id) }
     function openDashboardOnly(id) { return router.openDashboardOnly(id) }
-    function toggleSystemMenu() { return router.toggle("evo.sys.menu", "{}") }
 
     function reloadBar() {
         if (!registry.pluginsDiscovered)
@@ -155,21 +149,13 @@ ShellRoot {
         configStore.applyShellConfig()
     }
 
-    GlobalShortcut {
-        appid: "evoshell"
-        name: "systemMenu"
-        description: "System menu"
-        onPressed: shell.toggleSystemMenu()
-    }
-
     IpcHandler {
         target: "shell"
 
         function ping(): string { return "ok" }
         function summon(id: string, payloadJson: string): string { return shell.summon(id, payloadJson) ? "ok" : "unknown" }
         function hide(id: string): string { shell.hide(id); return "ok" }
-        function toggle(id: string, payloadJson: string): string { shell.toggle(id, payloadJson || ""); return "ok" }
-        function toggleSystemMenu(): string { shell.toggleSystemMenu(); return "ok" }
+        function toggle(id: string, payloadJson: string): string { return shell.toggle(id, payloadJson || "") ? "ok" : "unknown" }
         function openDashboard(id: string): string { return shell.openDashboardOnly(id) ? "ok" : "unknown" }
         function call(id: string, method: string, arg: string): string {
             var svc = shell.serviceFor(id)

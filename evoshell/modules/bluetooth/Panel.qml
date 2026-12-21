@@ -388,11 +388,6 @@ Panel {
       if (root.handDiscoveryTo(root.siblingPanel(true)))
         return
       attempts += 1
-      if (attempts > 3) {
-        root.owesDiscoveryStop = false
-        root.wantDiscovery = false
-        return
-      }
       root.adapter.discovering = false
     }
   }

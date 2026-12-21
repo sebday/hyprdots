@@ -263,6 +263,47 @@ Item {
         return { id: pluginId, payload: payload }
     }
 
+    function barWidgetFor(pluginId) {
+        var bar = root.shell && root.shell.bar ? root.shell.bar : null
+        if (!bar || typeof bar.moduleWidgets !== "function")
+            return null
+        var items = bar.moduleWidgets(pluginId)
+        if (!items || items.length === 0)
+            return null
+        return items[0]
+    }
+
+    function openBarWidget(pluginId) {
+        var item = barWidgetFor(pluginId)
+        if (!item)
+            return false
+        if (typeof item.open === "function") {
+            item.open()
+            return true
+        }
+        if (typeof item.togglePanel === "function") {
+            if (item.opened !== true)
+                item.togglePanel()
+            return true
+        }
+        return false
+    }
+
+    function toggleBarWidget(pluginId) {
+        var item = barWidgetFor(pluginId)
+        if (!item)
+            return false
+        if (typeof item.togglePanel === "function") {
+            item.togglePanel()
+            return true
+        }
+        if (typeof item.toggle === "function") {
+            item.toggle()
+            return true
+        }
+        return false
+    }
+
     function summon(id, payloadJson) {
         var redirected = redirectLauncherTarget(id, payloadJson)
         var pluginId = redirected.id
@@ -270,6 +311,8 @@ Item {
         var dash = dashboardLoaderFor(pluginId)
         if (dash)
             return requestDashboardOpen(pluginId)
+        if (openBarWidget(pluginId))
+            return true
         var meta = registry.pluginTable[pluginId]
         if (!meta) return false
         if (PluginManifest.hasKind(meta, "menu") || PluginManifest.hasKind(meta, "panel") || PluginManifest.hasKind(meta, "overlay")) {
@@ -294,6 +337,14 @@ Item {
         var dash = dashboardLoaderFor(pluginId)
         if (dash && dash.item && typeof dash.item.close === "function") {
             dash.item.close()
+            return true
+        }
+        var barItem = barWidgetFor(pluginId)
+        if (barItem) {
+            if (typeof barItem.close === "function")
+                barItem.close()
+            else if (barItem.opened === true && typeof barItem.togglePanel === "function")
+                barItem.togglePanel()
             return true
         }
         if (!openPanelIds[pluginId] && !isPluginOpen(pluginId)) return true
@@ -327,6 +378,8 @@ Item {
             requestDashboardOpen(pluginId)
             return true
         }
+        if (toggleBarWidget(pluginId))
+            return true
         if (isPluginOpen(pluginId)) {
             var loader = panelLoaders[pluginId]
             if (payloadJson && loader && loader.item && typeof loader.item.reopen === "function") {
@@ -345,6 +398,9 @@ Item {
             return dash.item.opened === true
         var loader = panelLoaders[pluginId]
         if (loader && loader.item && loader.item.opened !== undefined) return loader.item.opened === true
+        var barItem = barWidgetFor(pluginId)
+        if (barItem && barItem.opened === true)
+            return true
         return openPanelIds[pluginId] === true
     }
 

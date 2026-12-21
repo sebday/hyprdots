@@ -101,10 +101,8 @@ build_theme() {
     process_theme_template "$NEXT_PATH" "obsidian.css"
     process_theme_template "$NEXT_PATH" "colors.css"
     process_theme_template "$NEXT_PATH" "shoelace-hex.css"
-    process_theme_template "$NEXT_PATH" "nvim-icons.lua"
-    theme_timing_step "build_theme gtk+nvim"
+    theme_timing_step "build_theme gtk"
     THEME_PATH="$NEXT_PATH" "$SCRIPT_DIR/evo-theme-gtk"
-    "$SCRIPT_DIR/evo-theme-nvim" "$NEXT_PATH"
     theme_timing_step "build_theme cache store"
     theme_build_cache_store "$theme_name" "$NEXT_PATH"
     theme_timing_step "build_theme done"
@@ -171,8 +169,6 @@ activate_theme() {
 
     theme_timing_step "activate obsidian"
     themes_sync_obsidian_modular
-    theme_timing_step "activate nvim"
-    notify_nvim_theme
     pkill -SIGUSR2 btop 2>/dev/null || true
 
     theme_timing_step "activate cursor"
@@ -185,22 +181,9 @@ activate_theme() {
 }
 
 webthemes_sync() {
-    local setup="${WEBTHEMES_SETUP:-$HOME/Projects/webthemes/setup}"
+    local setup="${WEBTHEMES_SETUP:-${XDG_PROJECTS_DIR:-$HOME/Projects}/webthemes/setup}"
     [[ -x $setup ]] || return 0
     "$setup" sync || true
-}
-
-notify_nvim_theme() {
-    command -v nvim >/dev/null 2>&1 || return 0
-
-    local runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-    local reload_cmd=':lua require("modular").reload_all()<CR>'
-
-    find "$runtime" -maxdepth 2 -type s -name 'nvim.*.0' 2>/dev/null |
-        while IFS= read -r sock; do
-            [[ -n "$sock" ]] || continue
-            nvim --server "$sock" --remote-send "$reload_cmd" >/dev/null 2>&1 || true
-        done
 }
 
 apply_theme() {

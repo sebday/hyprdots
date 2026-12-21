@@ -53,10 +53,28 @@ format_link_speed() {
     fi
 }
 
+iface_kind() {
+    local device="$1"
+    if [[ -z "$device" ]]; then
+        printf '%s' "disconnected"
+        return
+    fi
+    if [[ -d "/sys/class/net/$device/wireless" || -d "/sys/class/net/$device/phy80211" ]]; then
+        printf '%s' "wifi"
+        return
+    fi
+    if command -v iw >/dev/null 2>&1 && iw dev "$device" info >/dev/null 2>&1; then
+        printf '%s' "wifi"
+        return
+    fi
+    printf '%s' "ethernet"
+}
+
 connection_icon() {
     local kind="${1:-disconnected}"
     case "$kind" in
     ethernet) printf '%s' "󰈀" ;;
+    wifi) printf '%s' "󰤨" ;;
     *) printf '%s' "󰤮" ;;
     esac
 }
@@ -144,7 +162,7 @@ print_status() {
     if [[ -r "/sys/class/net/$device/speed" ]]; then
         speed=$(cat "/sys/class/net/$device/speed" 2>/dev/null || true)
     fi
-    printf 'ethernet\t%s\t%s\n' "$device" "$speed"
+    printf '%s\t%s\t%s\n' "$(iface_kind "$device")" "$device" "$speed"
 }
 
 print_ping_samples() {
@@ -188,7 +206,7 @@ print_verbose() {
     prefix=$(ip -j addr show "$iface" 2>/dev/null | jq -r '.[0].addr_info[]? | select(.family == "inet") | .prefixlen // ""' 2>/dev/null | head -n1)
 
     printf 'iface\t%s\n' "$iface"
-    printf 'type\tethernet\n'
+    printf 'type\t%s\n' "$(iface_kind "$iface")"
     printf 'ip\t%s\n' "$src"
     printf 'prefix\t%s\n' "$prefix"
     printf 'gateway\t%s\n' "$gw"
@@ -239,7 +257,7 @@ print_bar() {
     download_bps=0
     upload_bps=0
 
-    if [[ "$kind" == "ethernet" && -n "$iface" ]]; then
+    if [[ ( "$kind" == "ethernet" || "$kind" == "wifi" ) && -n "$iface" ]]; then
         connected=true
         label="net"
         ip=$(ip -j route get "$INTERNET_PROBE" 2>/dev/null | jq -r '.[0].prefsrc // ""' 2>/dev/null || true)

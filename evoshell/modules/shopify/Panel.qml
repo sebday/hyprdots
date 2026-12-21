@@ -417,9 +417,9 @@ Item {
 
   JsonPollRunner {
     id: usageRunner
+    timeoutSec: 120
     active: false
     autoStart: false
-    timeoutSec: 60
     maxStdoutBytes: 262144
     clearEnvironment: true
     property string mode: ""

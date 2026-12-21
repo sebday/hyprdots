@@ -449,7 +449,7 @@ Item {
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
-              text: root.errorFlash ? "Wrong password" : (root.submitted ? "Checking..." : "Enter password")
+              text: root.errorFlash ? "Wrong password" : (root.submitted ? "Checking..." : (root.currentPrompt || "Enter password"))
               color: root.errorFlash ? Theme.lock.textError : root.foreground
               opacity: root.errorFlash ? 1 : 0.36
               font.family: Theme.font.family
@@ -478,7 +478,7 @@ Item {
           var naturalWidth = Math.ceil(Math.max(labelWidth, programWidth)) + Theme.space(24)
           return panel.width > 0 ? Math.min(naturalWidth, Math.max(0, panel.width - Theme.space(24))) : naturalWidth
         }
-        height: Math.max(Theme.space(28), justificationLines.implicitHeight + Theme.space(root.labelProgram !== "" ? 16 : 10))
+        height: Math.max(Theme.space(28), justificationLines.implicitHeight + Theme.space((root.labelProgram !== "" || root.currentSupplementary !== "") ? 16 : 10))
         anchors.horizontalCenter: card.horizontalCenter
         anchors.bottom: card.top
         anchors.bottomMargin: Theme.space(10)
@@ -524,6 +524,22 @@ Item {
             font.pixelSize: Theme.font.bodySmall
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideMiddle
+          }
+
+          Text {
+            id: supplementaryText
+            textFormat: Text.PlainText
+            width: parent.width
+            maximumLineCount: 2
+            visible: text !== ""
+            text: PolkitModel.singleLine(root.currentSupplementary)
+            color: root.foreground
+            opacity: 0.72
+            font.family: Theme.font.family
+            font.pixelSize: Theme.font.bodySmall
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            elide: Text.ElideRight
           }
         }
       }

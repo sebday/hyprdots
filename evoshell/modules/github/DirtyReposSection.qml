@@ -150,26 +150,36 @@ Item {
   function commitAll() {
     if (!repoCommitAllScript || repoCommitAllProc.running) return
     var command = ["env", agentEnv(), "bash", repoCommitAllScript]
+    var count = 0
     for (var i = 0; i < repoList.length; i++) {
       var repo = repoList[i]
       if (!repo || repo.unstaged !== true) continue
       var dir = String(repo.path || "")
-      if (dir) command.push(dir)
+      if (dir) {
+        command.push(dir)
+        count++
+      }
     }
-    if (command.length <= 4) return
+    if (count <= 0) return
+    repoCommitAllProc.timeoutSec = count * 900
     repoCommitAllProc.run(command)
   }
 
   function pushAll() {
     if (!repoPushScript || repoPushAllProc.running) return
     var command = ["bash", repoPushScript]
+    var count = 0
     for (var i = 0; i < repoList.length; i++) {
       var repo = repoList[i]
       if (!repo || (parseInt(repo.unpushed, 10) || 0) <= 0) continue
       var dir = String(repo.path || "")
-      if (dir) command.push(dir)
+      if (dir) {
+        command.push(dir)
+        count++
+      }
     }
-    if (command.length <= 2) return
+    if (count <= 0) return
+    repoPushAllProc.timeoutSec = count * 120
     repoPushAllProc.run(command)
   }
 
@@ -182,8 +192,12 @@ Item {
       var raw = String(stdoutText || "").trim()
       if (exitCode !== 0 || !raw) {
         root.repoLoading = false
-        if (err)
-          root.applyRepoPayload('{"ok":false,"error":"' + err.replace(/"/g, '\\"') + '"}')
+        root.applyRepoPayload(JSON.stringify({
+          ok: false,
+          error: err || "Scan failed",
+          repos: [],
+          unconfigured: false
+        }))
         return
       }
       root.applyRepoPayload(raw)
@@ -210,7 +224,7 @@ Item {
 
   CommandRunner {
     id: repoCommitProc
-    timeoutSec: 180
+    timeoutSec: 900
     onFinished: {
       root.committingRepoPath = ""
       root.refresh(true)
@@ -219,7 +233,7 @@ Item {
 
   CommandRunner {
     id: repoCommitAllProc
-    timeoutSec: 300
+    timeoutSec: 900
     onFinished: root.refresh(true)
   }
 

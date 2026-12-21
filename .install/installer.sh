@@ -3,9 +3,15 @@
 
 set -euo pipefail
 
-EVOSHELL_ROOT="${HOME}/projects/hyprdots"
+PROJECTS_DIR="${XDG_PROJECTS_DIR:-${HOME}/Projects}"
+EVOSHELL_ROOT="${PROJECTS_DIR}/hyprdots"
+if [[ -d "${HOME}/Projects/hyprdots/.git" ]]; then
+    EVOSHELL_ROOT="${HOME}/Projects/hyprdots"
+elif [[ -d "${HOME}/projects/hyprdots/.git" ]]; then
+    EVOSHELL_ROOT="${HOME}/projects/hyprdots"
+fi
 INSTALL_DIR="${EVOSHELL_ROOT}/.install"
-export EVOSHELL_ROOT
+export EVOSHELL_ROOT PROJECTS_DIR
 
 log() {
     echo "--- $1 ---"
@@ -31,7 +37,7 @@ clone_dotfiles() {
 clone_companion_repo() {
     local name="$1"
     local url="$2"
-    local dest="${3:-${HOME}/projects/${name}}"
+    local dest="${3:-${PROJECTS_DIR}/${name}}"
     if [[ -d "${dest}/.git" ]]; then
         log "${name} already present at ${dest}"
         return 0
@@ -67,14 +73,20 @@ install_pacman_packages() {
     enable_multilib
     log "Updating system and installing pacman packages from packages.txt..."
     local sync_packages=()
+    local skipped_packages=()
     local pkg
     while IFS= read -r pkg; do
         [[ -z "$pkg" ]] && continue
         pkg="${pkg%%[[:space:]]*}"
         if pacman -Si "$pkg" &>/dev/null; then
             sync_packages+=("$pkg")
+        else
+            skipped_packages+=("$pkg")
         fi
     done < <(grep -vE '^#|^$' "${INSTALL_DIR}/packages.txt" | awk '{print $1}')
+    if ((${#skipped_packages[@]})); then
+        log "Skipping pacman names not in the official repos: ${skipped_packages[*]}"
+    fi
     sudo pacman -Syu --noconfirm "${sync_packages[@]}"
 }
 
@@ -97,18 +109,20 @@ command = "$greet_cmd"
 user = "$user"
 EOT
     sudo systemctl enable greetd
-    if ! grep -q pam_gnome_keyring.so /etc/pam.d/greetd 2>/dev/null; then
-        sudo tee /etc/pam.d/greetd >/dev/null <<'EOF'
+    local pam=/etc/pam.d/greetd
+    if [[ ! -f "$pam" ]]; then
+        sudo tee "$pam" >/dev/null <<'EOF'
 #%PAM-1.0
 
-auth       required     pam_securetty.so
-auth       requisite    pam_nologin.so
 auth       include      system-local-login
-auth       optional     pam_gnome_keyring.so
 account    include      system-local-login
+password   include      system-local-login
 session    include      system-local-login
-session    optional     pam_gnome_keyring.so auto_start
 EOF
+    fi
+    if ! grep -q 'pam_gnome_keyring.so' "$pam" 2>/dev/null; then
+        printf '%s\n' 'auth       optional     pam_gnome_keyring.so' | sudo tee -a "$pam" >/dev/null
+        printf '%s\n' 'session    optional     pam_gnome_keyring.so auto_start' | sudo tee -a "$pam" >/dev/null
     fi
 }
 
@@ -185,7 +199,7 @@ link_evoshell() {
 
 link_evoplayer() {
     log "Linking evoplayer into evoshell..."
-    local evoplayer_root="${EVOPLAYER_ROOT:-${HOME}/projects/evoplayer}"
+    local evoplayer_root="${EVOPLAYER_ROOT:-${PROJECTS_DIR}/evoplayer}"
     clone_companion_repo evoplayer https://github.com/sebday/evoplayer.git "$evoplayer_root"
     bash "${evoplayer_root}/scripts/install"
 }

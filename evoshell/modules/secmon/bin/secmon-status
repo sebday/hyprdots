@@ -87,7 +87,7 @@ cmd_hide() {
 
 case "${1:-}" in
 status)
-  cmd_status "${2:-}"
+  cmd_status
   ;;
 accept)
   shift
@@ -101,7 +101,7 @@ cache)
   cmd_cache
   ;;
 *)
-  echo "usage: $0 status [host]|accept host target...|hide [host] fingerprint firstSeen|cache" >&2
+  echo "usage: $0 status|accept host target...|hide [host] fingerprint firstSeen|cache" >&2
   exit 1
   ;;
 esac

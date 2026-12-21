@@ -35,14 +35,6 @@ fi
 dirs=("$@")
 count=${#dirs[@]}
 
-if (( count == 1 )); then
-  display_name=${dirs[0]%/}
-  display_name=${display_name##*/}
-  notify "GitHub" "Pushing ${display_name}…"
-else
-  notify "GitHub" "Pushing ${count} repos…"
-fi
-
 successes=0
 failures=()
 

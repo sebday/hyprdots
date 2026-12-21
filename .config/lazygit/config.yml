@@ -2,4 +2,4 @@ gui:
   sidePanelWidth: 0.333
 
 os:
-  editPreset: nvim
+  editPreset: nano

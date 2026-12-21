@@ -321,6 +321,7 @@ Panel {
                       id: commitAllButton
                       anchors.verticalCenter: parent.verticalCenter
                       icon: "󰜘"
+                      spinning: dirtyRepos.committingAll
                       tooltip: dirtyRepos.committingAll
                         ? "Committing all…"
                         : ("Commit all (" + dirtyRepos.dirtyRepoCount + ")")
@@ -530,25 +531,38 @@ Panel {
   }
 
   component HeroIconButton: MouseArea {
+    id: heroIconButton
     property string icon: ""
     property string tooltip: ""
     property color iconColor: root.dim
     property color hoverColor: root.accent
     property string fontFamily: root.fontFamily
+    property bool spinning: false
 
     width: iconText.implicitWidth + Theme.space(10)
     height: iconText.implicitHeight + Theme.space(6)
     hoverEnabled: true
     cursorShape: Qt.PointingHandCursor
+    enabled: !spinning
 
     Text {
       textFormat: Text.PlainText
       id: iconText
       anchors.centerIn: parent
-      text: parent.icon
-      color: parent.containsMouse ? parent.hoverColor : parent.iconColor
-      font.family: parent.fontFamily
+      text: heroIconButton.icon
+      color: heroIconButton.containsMouse ? heroIconButton.hoverColor : heroIconButton.iconColor
+      font.family: heroIconButton.fontFamily
       font.pixelSize: Theme.font.body
+      rotation: 0
+      transformOrigin: Item.Center
+
+      RotationAnimation on rotation {
+        from: 0
+        to: 360
+        duration: 900
+        loops: Animation.Infinite
+        running: heroIconButton.spinning && !Theme.reduceMotion
+      }
     }
 
     PanelToolTip {

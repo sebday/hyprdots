@@ -177,7 +177,7 @@ Item {
     id: statusPoll
     active: false
     autoStart: false
-    timeoutSec: 40
+    timeoutSec: 90
     maxStdoutBytes: 524288
     onExited: function(exitCode, stdoutText, stderrText) {
       root.refreshing = false

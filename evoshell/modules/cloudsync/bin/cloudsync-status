@@ -2,7 +2,7 @@
 # Status helper for the evo.cloudsync bar widget.
 set -euo pipefail
 
-CLOUDSYNC_BIN="${CLOUDSYNC_BIN:-$HOME/Projects/cloudsync/bin/cloudsync}"
+CLOUDSYNC_BIN="${CLOUDSYNC_BIN:-${XDG_PROJECTS_DIR:-$HOME/Projects}/cloudsync/bin/cloudsync}"
 
 if [[ ! -x "$CLOUDSYNC_BIN" ]]; then
   printf '%s\n' '{"ok":false,"error":"cloudsync not found","status":"","paused":false,"accounts":[],"files":[],"errors":[],"recent":[],"syncedFiles":0,"syncedBytes":0}'

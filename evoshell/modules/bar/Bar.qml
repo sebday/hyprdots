@@ -21,8 +21,115 @@ Scope {
     readonly property color urgent: Theme.urgent
     readonly property bool foregroundAnimationEnabled: false
 
-    function showTooltip(item, text) {}
-    function hideTooltip(item) {}
+    property var tooltipItem: null
+    property string tooltipText: ""
+    property bool centerHoverRevealSuppressed: false
+
+    function showTooltip(item, text) {
+        var label = String(text || "").trim()
+        if (!item || label === "") {
+            hideTooltip(item)
+            return
+        }
+        tooltipItem = item
+        tooltipText = label
+    }
+
+    function hideTooltip(item) {
+        if (item && tooltipItem && tooltipItem !== item)
+            return
+        tooltipItem = null
+        tooltipText = ""
+    }
+
+    function setCenterHoverRevealSuppressed(value) {
+        centerHoverRevealSuppressed = value === true
+    }
+
+    function slotHasPanel(item) {
+        if (!item)
+            return false
+        if (typeof item.togglePanel === "function")
+            return true
+        if (item.panel)
+            return true
+        return typeof item.toggle === "function" && typeof item.open === "function"
+    }
+
+    function orderedPanelSlots() {
+        var rows = []
+        var i
+        for (i = 0; i < moduleSlots.length; i++) {
+            var slot = moduleSlots[i]
+            var item = slot && slot.activeItem
+            if (!slot || !item || slot.visible === false || slot.width <= 0 || slot.height <= 0)
+                continue
+            if (!slotHasPanel(item))
+                continue
+            var origin = sceneOrigin(slot)
+            if (!origin)
+                continue
+            rows.push({ slot: slot, item: item, x: origin.x, y: origin.y })
+        }
+        var vertical = position === "left" || position === "right"
+        rows.sort(function(a, b) {
+            if (vertical)
+                return a.y === b.y ? a.x - b.x : a.y - b.y
+            return a.x === b.x ? a.y - b.y : a.x - b.x
+        })
+        return rows
+    }
+
+    function closePanelIdentity(identity) {
+        if (!identity)
+            return
+        if (typeof identity.closeForPopoutSwitch === "function")
+            identity.closeForPopoutSwitch()
+        else if (typeof identity.close === "function")
+            identity.close()
+        else if (identity.panel && typeof identity.panel.close === "function")
+            identity.panel.close()
+    }
+
+    function openPanelIdentity(item) {
+        if (!item)
+            return false
+        if (typeof item.open === "function") {
+            item.open()
+            return true
+        }
+        if (typeof item.togglePanel === "function") {
+            item.togglePanel()
+            return true
+        }
+        if (typeof item.toggle === "function") {
+            item.toggle()
+            return true
+        }
+        return false
+    }
+
+    function switchPanelFrom(from, direction) {
+        var rows = orderedPanelSlots()
+        if (rows.length === 0)
+            return false
+        var dir = Number(direction) < 0 ? -1 : 1
+        var idx = -1
+        var i
+        for (i = 0; i < rows.length; i++) {
+            if (rows[i].item === from || (rows[i].item && rows[i].item.panel === from)) {
+                idx = i
+                break
+            }
+        }
+        if (idx < 0)
+            return false
+        var next = rows[(idx + dir + rows.length) % rows.length]
+        if (!next || next.item === from)
+            return false
+        closePanelIdentity(from)
+        return openPanelIdentity(next.item)
+    }
 
     property var moduleSlots: []
     property var moduleSections: []
@@ -460,6 +567,80 @@ Scope {
             fillMode: Image.PreserveAspectFit
             smooth: true
             opacity: 0.9
+        }
+    }
+
+    PanelWindow {
+        id: tooltipWindow
+
+        readonly property bool active: root.tooltipItem !== null && root.tooltipText !== ""
+        readonly property var tooltipScreen: {
+            if (!root.tooltipItem)
+                return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null
+            try {
+                var win = root.tooltipItem.QsWindow ? root.tooltipItem.QsWindow.window : null
+                if (win && win.screen)
+                    return win.screen
+            } catch (e) {}
+            return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null
+        }
+        readonly property point tooltipOrigin: {
+            if (!root.tooltipItem)
+                return Qt.point(0, 0)
+            try {
+                return root.tooltipItem.mapToItem(null, 0, 0)
+            } catch (e) {
+                return Qt.point(0, 0)
+            }
+        }
+
+        visible: active
+        screen: tooltipScreen
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "evo-bar-tooltip"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        anchors.top: true
+        anchors.bottom: true
+        anchors.left: true
+        anchors.right: true
+        mask: Region {}
+
+        Rectangle {
+            id: tooltipBubble
+            visible: tooltipWindow.active
+            radius: Theme.cornerRadius
+            color: Theme.tooltip.background
+            border.width: Theme.normalBorderWidth
+            border.color: Theme.tooltip.border
+            width: tooltipLabel.implicitWidth + Theme.spacing.controlPaddingX * 2
+            height: tooltipLabel.implicitHeight + Theme.spacing.controlPaddingY * 2
+            x: {
+                var raw = tooltipWindow.tooltipOrigin.x + (root.tooltipItem ? root.tooltipItem.width / 2 : 0) - width / 2
+                var limit = Math.max(0, tooltipWindow.width - width)
+                return Math.round(Math.max(0, Math.min(raw, limit)))
+            }
+            y: {
+                var itemH = root.tooltipItem ? root.tooltipItem.height : 0
+                if (root.position === "bottom")
+                    return Math.round(tooltipWindow.tooltipOrigin.y - height - Theme.space(6))
+                if (root.position === "top")
+                    return Math.round(tooltipWindow.tooltipOrigin.y + itemH + Theme.space(6))
+                if (root.position === "left")
+                    return Math.round(tooltipWindow.tooltipOrigin.y + itemH / 2 - height / 2)
+                return Math.round(tooltipWindow.tooltipOrigin.y + itemH / 2 - height / 2)
+            }
+
+            Text {
+                id: tooltipLabel
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: root.tooltipText
+                color: Theme.tooltip.text
+                font.family: root.fontFamily
+                font.pixelSize: Theme.font.bodySmall
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Remove trash, thumbnails, your temp files, clipboard history, bash history,
-# the ComfyUI log, Ghostty scrollback, ~/.ollama, rebuildable caches,
+# the ComfyUI log, Ghostty scrollback, rebuildable caches,
 # ~/.cursor/plans, and Grok and agy chats that are not open.
 # Shader caches stay: Mesa, RADV, and Qt rebuild them on the next launch, and
 # games then recompile Vulkan shaders every start.
@@ -66,9 +66,23 @@ tmp_size() {
   echo "$sum"
 }
 
-# HISTFILE is unset here, so this is bash's default history path.
+# Read HISTFILE from the login shell. Agent shells often leave HISTFILE unset.
 bash_history_file() {
-  printf '%s\n' "${HISTFILE:-$HOME/.bash_history}"
+  local login_shell hist=""
+  if [[ -n ${HISTFILE:-} ]]; then
+    printf '%s\n' "$HISTFILE"
+    return
+  fi
+  login_shell=$(getent passwd "$(id -un)" | awk -F: '{print $7}')
+  case "$login_shell" in
+    *zsh)
+      hist=$(zsh -lc 'printf %s "${HISTFILE:-$HOME/.zsh_history}"' 2>/dev/null || true)
+      ;;
+    *)
+      hist=$(bash -lc 'printf %s "${HISTFILE:-$HOME/.bash_history}"' 2>/dev/null || true)
+      ;;
+  esac
+  printf '%s\n' "${hist:-$HOME/.bash_history}"
 }
 
 bash_history_size() {
@@ -427,7 +441,6 @@ add "$trash/info" dir "$trash/info" "$(dir_size "$trash/info")"
 add "$trash/expunged" dir "$trash/expunged" "$(dir_size "$trash/expunged")"
 add "$cache/thumbnails" dir "$cache/thumbnails" "$(dir_size "$cache/thumbnails")"
 add "$HOME/.thumbnails" dir "$HOME/.thumbnails" "$(dir_size "$HOME/.thumbnails")"
-add "$HOME/.ollama" dir "$HOME/.ollama" "$(dir_size "$HOME/.ollama")"
 add "$HOME/.cursor/plans" dir "$HOME/.cursor/plans" "$(dir_size "$HOME/.cursor/plans")"
 add "/tmp (your files)" tmp /tmp "$(tmp_size /tmp)"
 add "/var/tmp (your files)" tmp /var/tmp "$(tmp_size /var/tmp)"

@@ -55,13 +55,17 @@ Singleton {
     function applyThemeFile() {
         var text = themeFile.text() || ""
         if (!text.trim()) {
+            if (themeData && Object.keys(themeData).length)
+                return
             themeData = {}
             return
         }
         try {
-            themeData = JSON.parse(text)
+            var parsed = JSON.parse(text)
+            if (parsed && typeof parsed === "object")
+                themeData = parsed
         } catch (e) {
-            themeData = {}
+            console.warn("theme.json parse failed:", String(e))
         }
     }
 
@@ -94,7 +98,7 @@ Singleton {
     FileView {
         id: paletteFile
         path: root.currentThemePath + "/colors.toml"
-        watchChanges: false
+        watchChanges: true
         printErrors: false
         onLoaded: root.applyPaletteFile(text())
     }
@@ -356,7 +360,7 @@ Singleton {
     readonly property real uiScale: Math.max(1 / 12, uiBaseSize / 12)
     readonly property int cornerRadius: panelCornerRadius
     readonly property int popupMargin: gapsOn ? 8 : 5
-    property bool reduceMotion: false
+    readonly property bool reduceMotion: uiData && uiData.reduceMotion === true
 
     function uiPx(mult) {
         return Math.max(1, Math.round(uiBaseSize * mult))

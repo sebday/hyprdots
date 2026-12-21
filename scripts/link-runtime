@@ -139,10 +139,15 @@ migrate_themes_dir
 link_path "${HOME}/.themes" "${EVOSHELL_ROOT}/themes"
 link_path "${SYSTEMD_USER}/evoshell.service" "${EVOSHELL_ROOT}/systemd/evoshell.service"
 link_path "${SYSTEMD_USER}/darkhttpd.service" "${EVOSHELL_ROOT}/systemd/darkhttpd.service"
+cloudsync_unit="${CLOUDSYNC_ROOT:-${XDG_PROJECTS_DIR:-${HOME}/Projects}/cloudsync}/share/cloudsync.service"
+if [[ -f "$cloudsync_unit" ]]; then
+  link_path "${SYSTEMD_USER}/cloudsync.service" "$cloudsync_unit"
+fi
 link_plugin_overlays
 write_environment_file
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload 2>/dev/null || true
+  systemctl --user enable evoshell.service 2>/dev/null || true
 fi
 
 ensure_path_entry

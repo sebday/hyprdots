@@ -126,7 +126,7 @@ hl.window_rule({
 	name = "dashboard-no-initial-focus",
 	match = {
 		class = "^(org%.quickshell)$",
-		title = "^evo%.panels%.[^%.]+$",
+		title = "^(Dashboard|evo%.player|evo%.shopify)$",
 	},
 	no_initial_focus = true,
 })

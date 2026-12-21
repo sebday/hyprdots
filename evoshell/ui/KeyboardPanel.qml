@@ -138,6 +138,10 @@ PanelWindow {
     return false
   }
 
+  function isFlickable(item) {
+    return !!(item && item.contentY !== undefined && item.flickableDirection !== undefined)
+  }
+
   function isPanelControl(item) {
     if (!item) return false
     // Hover-only areas, such as the GitHub heatmap, still count. They ignore
@@ -145,9 +149,39 @@ PanelWindow {
     if (item instanceof MouseArea && item.enabled) return true
     if (item instanceof TextInput && item.enabled && !item.readOnly) return true
     if (item instanceof TextEdit && item.enabled && !item.readOnly) return true
-    if (item.interactive === true && item.contentY !== undefined && item.flickableDirection !== undefined)
-      return true
+    // Overflowing Flickables are not controls. Dead space inside them can
+    // start a detach drag; nested buttons still count, and the drag handler
+    // forwards a vertical scroll when the list can still move.
     return hasTapOrDrag(item)
+  }
+
+  function flickableAt(item, sceneX, sceneY) {
+    if (!itemContainsScene(item, sceneX, sceneY))
+      return null
+    var kids = item.children
+    var i
+    for (i = kids.length - 1; i >= 0; i--) {
+      var nested = flickableAt(kids[i], sceneX, sceneY)
+      if (nested)
+        return nested
+    }
+    if (isFlickable(item) && item.interactive === true && item.visible)
+      return item
+    return null
+  }
+
+  function flickableCanScroll(flick, dy) {
+    if (!flick || flick.interactive !== true)
+      return false
+    var maxY = Math.max(0, (flick.contentHeight || 0) - (flick.height || 0))
+    if (maxY <= 0)
+      return false
+    var y = Number(flick.contentY) || 0
+    if (dy < 0)
+      return y < maxY - 0.5
+    if (dy > 0)
+      return y > 0.5
+    return true
   }
 
   function itemContainsScene(item, sceneX, sceneY) {
@@ -241,6 +275,14 @@ PanelWindow {
   mask: Region {
     width: root.screenW
     height: root.screenH
+
+    Region {
+      intersection: Intersection.Subtract
+      x: root.barPos === "right" ? Math.max(0, root.screenW - root.barW) : 0
+      y: root.barPos === "bottom" ? Math.max(0, root.screenH - root.barH) : 0
+      width: (root.barPos === "left" || root.barPos === "right") ? root.barW : root.screenW
+      height: (root.barPos === "top" || root.barPos === "bottom") ? root.barH : root.screenH
+    }
   }
 
   // Track every layout change between the bar's contentItem and the
@@ -512,15 +554,21 @@ PanelWindow {
 
       property bool tracking: false
       property bool dragged: false
+      property bool scrolling: false
       property real startSceneX: 0
       property real startSceneY: 0
+      property real startContentY: 0
+      property var flickTarget: null
 
       onPressed: function(mouse) {
         var scene = detachDragArea.mapToItem(null, mouse.x, mouse.y)
         tracking = true
         dragged = false
+        scrolling = false
         startSceneX = scene.x
         startSceneY = scene.y
+        flickTarget = root.flickableAt(contentHolder, scene.x, scene.y)
+        startContentY = flickTarget ? (Number(flickTarget.contentY) || 0) : 0
         root.resetDetachDrag()
       }
 
@@ -528,8 +576,19 @@ PanelWindow {
         if (!tracking || !(mouse.buttons & Qt.LeftButton))
           return
         var scene = detachDragArea.mapToItem(null, mouse.x, mouse.y)
-        root.detachDragX = scene.x - startSceneX
-        root.detachDragY = scene.y - startSceneY
+        var dx = scene.x - startSceneX
+        var dy = scene.y - startSceneY
+        if (!dragged && flickTarget && Math.abs(dy) >= Math.abs(dx)
+            && root.flickableCanScroll(flickTarget, dy)) {
+          scrolling = true
+          var maxY = Math.max(0, (flickTarget.contentHeight || 0) - (flickTarget.height || 0))
+          flickTarget.contentY = Math.max(0, Math.min(maxY, startContentY - dy))
+          root.resetDetachDrag()
+          return
+        }
+        scrolling = false
+        root.detachDragX = dx
+        root.detachDragY = dy
         if (Math.hypot(root.detachDragX, root.detachDragY) >= Theme.space(4))
           dragged = true
       }
@@ -539,16 +598,20 @@ PanelWindow {
           return
         tracking = false
         var distance = Math.hypot(root.detachDragX, root.detachDragY)
-        if (dragged && distance >= root.detachDragThreshold)
+        if (!scrolling && dragged && distance >= root.detachDragThreshold)
           root.requestDetach()
         else
           root.resetDetachDrag()
         dragged = false
+        scrolling = false
+        flickTarget = null
       }
 
       onCanceled: {
         tracking = false
         dragged = false
+        scrolling = false
+        flickTarget = null
         root.resetDetachDrag()
       }
     }

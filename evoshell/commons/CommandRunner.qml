@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 
 // Bounded one-shot process runner with stdout/stderr limits and timeout watchdog.
@@ -17,6 +18,24 @@ Item {
 
     signal finished(int exitCode, string stdoutText, string stderrText)
 
+    function groupedCommand(argv) {
+        var cmd = argv ? argv.slice() : []
+        if (cmd.length === 0)
+            return cmd
+        if (String(cmd[0]) === "setsid")
+            return cmd
+        return ["setsid", "--wait"].concat(cmd)
+    }
+
+    function killProcessGroup() {
+        var pid = parseInt(proc.processId, 10) || 0
+        if (pid > 0)
+            Quickshell.execDetached(["/usr/bin/kill", "-TERM", "--", "-" + pid])
+        proc.signal(15)
+        if (proc.running)
+            proc.running = false
+    }
+
     function run(argv) {
         var cmd = argv !== undefined ? argv : command
         if (!cmd || cmd.length === 0)
@@ -28,7 +47,7 @@ Item {
             proc.clearEnvironment = true
             proc.environment = processEnvironment
         }
-        proc.execCommand = cmd
+        proc.execCommand = groupedCommand(cmd)
         startWatchdog()
         proc.running = true
         return true
@@ -42,7 +61,7 @@ Item {
     function stop() {
         watchdog.stop()
         if (proc.running)
-            proc.running = false
+            killProcessGroup()
     }
 
     function startWatchdog() {
@@ -68,7 +87,7 @@ Item {
             onRead: function(chunk) {
                 proc.stdoutBuf += chunk
                 if (proc.stdoutBuf.length > root.maxStdoutBytes) {
-                    proc.signal(15)
+                    root.killProcessGroup()
                     proc.stdoutBuf = ""
                 }
             }
@@ -79,7 +98,7 @@ Item {
             onRead: function(chunk) {
                 proc.stderrBuf += chunk
                 if (proc.stderrBuf.length > root.maxStderrBytes) {
-                    proc.signal(15)
+                    root.killProcessGroup()
                     proc.stderrBuf = ""
                 }
             }
@@ -98,7 +117,7 @@ Item {
             if (!proc.running)
                 return
             root.timedOut = true
-            proc.running = false
+            root.killProcessGroup()
         }
     }
 }

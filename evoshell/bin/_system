@@ -29,13 +29,26 @@ commands:
 EOF
 }
 
+brave_running() {
+    pgrep -f '^/opt/brave-bin/brave( |$)' >/dev/null 2>&1 \
+        || pgrep -f '^/usr/bin/brave( |$)' >/dev/null 2>&1
+}
+
 close_brave() {
-    if pgrep -i "brave" &>/dev/null; then
-        pkill -TERM -i "brave"
-        while pgrep -i "brave" &>/dev/null; do
-            sleep 0.1
-        done
-    fi
+    local i
+    brave_running || return 0
+    pkill -TERM -f '^/opt/brave-bin/brave( |$)' 2>/dev/null || true
+    pkill -TERM -f '^/usr/bin/brave( |$)' 2>/dev/null || true
+    for i in {1..50}; do
+        brave_running || return 0
+        sleep 0.1
+    done
+    pkill -KILL -f '^/opt/brave-bin/brave( |$)' 2>/dev/null || true
+    pkill -KILL -f '^/usr/bin/brave( |$)' 2>/dev/null || true
+}
+
+evo_unit_present() {
+    systemctl --user cat evoshell.service >/dev/null 2>&1
 }
 
 stop_pid() {
@@ -354,9 +367,9 @@ cmd_unlock() {
         loginctl unlock-session "$session_id" 2>/dev/null || true
     fi
 
-    pkill -TERM -f '^/usr/bin/quickshell$' 2>/dev/null || true
+    stop_quickshell_instances || true
 
-    if systemctl --user is-enabled evoshell.service >/dev/null 2>&1; then
+    if evo_unit_present; then
         systemctl --user restart evoshell.service
     else
         nohup "${BIN}/_system" start >/dev/null 2>&1 &
@@ -404,7 +417,7 @@ cmd_restart() {
 
     rm -f "$STOPPING_FILE"
 
-    if systemctl --user is-enabled evoshell.service >/dev/null 2>&1; then
+    if evo_unit_present; then
         systemctl --user restart evoshell.service
     else
         nohup "${BIN}/_system" start >/dev/null 2>&1 &

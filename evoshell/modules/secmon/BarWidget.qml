@@ -35,6 +35,7 @@ PanelHost {
     function show(): void { root.open() }
     function hide(): void { root.close() }
     function toggle(): void { root.togglePanel() }
+    function detach(): void { root.detachPanel() }
   }
 
   BarIconButton {

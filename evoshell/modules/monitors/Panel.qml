@@ -22,6 +22,8 @@ Panel {
       ? bar.screenOwnsIpc(String(barPanel.screen.name || ""))
       : false
 
+  readonly property color foreground: bar ? bar.foreground : Theme.foreground
+  readonly property string fontFamily: bar ? bar.fontFamily : Theme.font.family
   readonly property string focusedMonitor: Hyprland.focusedMonitor ? String(Hyprland.focusedMonitor.name || "") : ""
   // The output last clicked in the layout picker; the hero label names it.
   property string selectedMonitor: ""
@@ -277,21 +279,20 @@ Panel {
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
-      ScrollView {
+      Flickable {
         id: scrollArea
         anchors.fill: parent
+        contentWidth: width
+        contentHeight: panelColumn.implicitHeight
         clip: true
-        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-        ScrollBar.vertical.policy: panelColumn.implicitHeight > height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
-        Binding {
-          target: scrollArea.contentItem
-          property: "interactive"
-          value: panelColumn.implicitHeight > scrollArea.height
-        }
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        interactive: panelColumn.implicitHeight > height
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         Column {
           id: panelColumn
-          width: scrollArea.availableWidth
+          width: scrollArea.width
           spacing: Theme.space(14)
 
           // ---------- Hero: display icon · title/status ----------
@@ -303,8 +304,8 @@ Panel {
               textFormat: Text.PlainText
               id: heroIcon
               text: Quickshell.screens.length > 1 ? "󰍺" : "󰍹"
-              color: root.bar.foreground
-              font.family: root.bar.fontFamily
+              color: root.foreground
+              font.family: root.fontFamily
               font.pixelSize: Theme.font.display
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
@@ -321,8 +322,8 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 text: "Display"
-                color: root.bar.foreground
-                font.family: root.bar.fontFamily
+                color: root.foreground
+                font.family: root.fontFamily
                 font.pixelSize: Theme.font.title
                 font.bold: true
                 elide: Text.ElideRight
@@ -337,8 +338,8 @@ Panel {
                   if (monitor) return monitor.toUpperCase()
                   return "DISPLAY"
                 }
-                color: Qt.darker(root.bar.foreground, 1.4)
-                font.family: root.bar.fontFamily
+                color: Qt.darker(root.foreground, 1.4)
+                font.family: root.fontFamily
                 font.pixelSize: Theme.font.caption
                 font.bold: true
                 font.letterSpacing: 1.2
@@ -363,8 +364,8 @@ Panel {
                 text: (textSizeSlider.dragging
                        ? root.textSizeStops[Math.round(textSizeSlider.liveValue)]
                        : root.displayedTextPx()) + "px"
-                color: Qt.darker(root.bar.foreground, 1.4)
-                font.family: root.bar.fontFamily
+                color: Qt.darker(root.foreground, 1.4)
+                font.family: root.fontFamily
                 font.pixelSize: Theme.font.caption
                 font.bold: true
                 anchors.right: parent.right
@@ -377,7 +378,7 @@ Panel {
               width: parent.width
               height: textSizeSlider.implicitHeight + Theme.spacing.controlGap
               hasCursor: root.cursorActive
-              foreground: root.bar.foreground
+              foreground: root.foreground
               outline: true
 
               PanelSlider {
@@ -418,8 +419,8 @@ Panel {
                 iconText: "󰑐"
                 tooltipText: "Reset defaults (bar on top, notifications top-right on this screen)"
                 fontSize: Theme.font.caption
-                foreground: root.bar.foreground
-                fontFamily: root.bar.fontFamily
+                foreground: root.foreground
+                fontFamily: root.fontFamily
                 horizontalPadding: Theme.spacing.sm
                 verticalPadding: Theme.spacing.controlPaddingY
                 onClicked: root.resetLayoutDefaults()
@@ -428,8 +429,8 @@ Panel {
 
             MonitorLayoutPicker {
               width: parent.width
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
+              foreground: root.foreground
+              fontFamily: root.fontFamily
               barPlacements: root.layoutBarPlacements
               notificationsPlacements: root.layoutNotificationsPlacements
               selectedMonitor: root.selectedMonitor
@@ -464,9 +465,9 @@ Panel {
       id: box
       anchors.fill: parent
       legend: fieldset.legend
-      legendColor: Qt.darker(root.bar.foreground, 1.4)
-      borderColor: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.28)
-      fontFamily: root.bar.fontFamily
+      legendColor: Qt.darker(root.foreground, 1.4)
+      borderColor: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.28)
+      fontFamily: root.fontFamily
       paddingTop: Theme.space(14)
       paddingBottom: Theme.space(12)
       contentHeight: fieldColumn.implicitHeight

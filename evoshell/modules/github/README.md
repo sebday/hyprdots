@@ -46,7 +46,7 @@ Inline on the `evo.github` bar entry:
 
 Without `repoRoots`, the panel detects `~/projects`, `~/Projects`, `~/work` and `~/Work` and asks which to scan. Saving writes `repoRoots` to the bar entry through `shell.updateEntryInline` (stored in `shell.json`).
 
-Repos with local changes or unpushed commits appear in the panel. A dirty repo row ends with a commit icon after the status pill. The rest of the row is not clickable. Commit runs one headless agent turn (`bin/agent-prompt`) that reviews, stages and commits without pushing. While that commit is running, the row icon spins. `Commit all` and `Push all` work through the repos one after another. Finish and failure results arrive as desktop notifications.
+Repos with local changes or unpushed commits appear in the panel. A dirty repo row ends with a commit icon after the status pill. The rest of the row is not clickable. Commit runs one headless agent turn (`bin/agent-prompt`) that reviews, stages and commits without pushing. While that commit is running, the row icon spins. `Commit all` spins the header icon and works through the dirty repos one after another. `Push all` works through the unpushed repos one after another. Finish and failure results arrive as desktop notifications. The default `grok` commit agent uses the `composer-2.5` pin.
 
 ## IPC
 
@@ -61,6 +61,7 @@ evo ipc shell toggle evo.github
 | `open` / `show` | Open the panel |
 | `close` / `hide` | Close the panel |
 | `toggle` | Toggle the panel |
+| `detach` | Detach the panel into a tiled window |
 | `refresh` | Refresh contributions and repos |
 
 ## Helpers

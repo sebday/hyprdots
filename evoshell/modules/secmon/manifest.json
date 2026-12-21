@@ -25,7 +25,7 @@
       {
         "key": "host",
         "type": "string",
-        "label": "SSH host running secmon",
+        "label": "SSH host for baseline accept",
         "defaultValue": "zotac"
       },
       {

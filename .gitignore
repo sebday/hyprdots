@@ -1,5 +1,4 @@
 .config/hypr/bin/
-.config/nvim/lua/theme-icons.lua
 .config/evoshell/environment
 .config/evoshell/modules/commons
 

@@ -19,6 +19,18 @@ Column {
 
   readonly property string cachePath: Util.cachePath(Quickshell.env("HOME") || "", "cloudflare/status.json")
   property var mapped: ({ ok: false })
+  readonly property string accountId: {
+    var account = mapped && mapped.account ? mapped.account : null
+    var id = account && account.id ? String(account.id).trim() : ""
+    return id
+  }
+
+  function dashboardUrl(path) {
+    var suffix = String(path || "")
+    if (accountId)
+      return "https://dash.cloudflare.com/" + accountId + suffix
+    return "https://dash.cloudflare.com/"
+  }
   readonly property bool ready: mapped && mapped.ok === true && mapped.analytics && mapped.analytics.loaded
   readonly property string requestsPill: root.ready
     ? Cf.formatExact(root.mapped.analytics.zoneRequests) + " requests"
@@ -148,10 +160,10 @@ Column {
     case "queue": section = "queues"; break
     case "zone": section = "zones"; break
     case "ai":
-      Quickshell.execDetached(["/usr/bin/brave", "--app=https://dash.cloudflare.com/eeea34ce343a5d530ab9915ba473835d/ai/workers-ai"])
+      Quickshell.execDetached(["/usr/bin/brave", "--app=" + dashboardUrl("/ai/workers-ai")])
       return
     case "spend":
-      Quickshell.execDetached(["/usr/bin/brave", "--app=https://dash.cloudflare.com/eeea34ce343a5d530ab9915ba473835d/billing"])
+      Quickshell.execDetached(["/usr/bin/brave", "--app=" + dashboardUrl("/billing")])
       return
     }
     if (!section)

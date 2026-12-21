@@ -10,6 +10,7 @@ Item {
     property int defaultIntervalSec: 60
     property int timeoutSec: 30
     property var value: ({})
+    property string lastError: ""
     property bool loading: false
     property bool active: true
     property bool autoStart: true
@@ -35,9 +36,9 @@ Item {
 
     function parseJson(raw) {
         try {
-            return JSON.parse(String(raw || "").trim() || "{}")
+            return { ok: true, value: JSON.parse(String(raw || "").trim() || "{}") }
         } catch (e) {
-            return ({})
+            return { ok: false, value: null }
         }
     }
 
@@ -74,8 +75,16 @@ Item {
             root.loading = false
             root.exited(exitCode, out, err)
             if (exitCode === 0 && String(out).trim() !== "") {
-                root.value = root.parseJson(out)
-                root.polled(root.value)
+                var parsed = root.parseJson(out)
+                if (parsed.ok) {
+                    root.value = parsed.value
+                    root.lastError = ""
+                    root.polled(root.value)
+                } else {
+                    root.lastError = "Invalid JSON"
+                }
+            } else if (exitCode !== 0) {
+                root.lastError = String(err || "").trim() || "Poll failed"
             }
         }
     }

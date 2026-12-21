@@ -76,19 +76,19 @@ Panel {
 
   function playPath(path) {
     path = String(path || "")
-    if (!path || !statusScript) return
+    if (!path || !statusScript || playProc.running) return
     playError = ""
-    Quickshell.execDetached(["bash", statusScript, "play", path])
-    root.close()
+    playProc.command = ["bash", statusScript, "play", path]
+    playProc.running = true
   }
 
   function playFolder(name) {
     name = String(name || "")
-    if (!name || !statusScript) return
+    if (!name || !statusScript || playProc.running) return
     if (name.indexOf("/") !== -1 || name.indexOf("..") !== -1) return
     playError = ""
-    Quickshell.execDetached(["bash", statusScript, "play-folder", "Videos/TV/" + name])
-    root.close()
+    playProc.command = ["bash", statusScript, "play-folder", "Videos/TV/" + name]
+    playProc.running = true
   }
 
   function setQuery(text) {
@@ -230,6 +230,21 @@ Panel {
   }
 
   Process {
+    id: playProc
+    stdout: StdioCollector { id: playOut }
+    stderr: StdioCollector { id: playErr }
+    onExited: function(exitCode) {
+      var err = String(playErr.text || "").trim()
+      if (exitCode === 0) {
+        root.playError = ""
+        root.close()
+        return
+      }
+      root.playError = err || "Could not start playback"
+    }
+  }
+
+  Process {
     id: thumbProc
     stdout: StdioCollector { id: thumbOut }
     stderr: StdioCollector { id: thumbErr }
@@ -282,7 +297,7 @@ Panel {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
-        interactive: contentHeight > height
+        interactive: !root.panelMode && contentHeight > height
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         Column {

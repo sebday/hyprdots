@@ -78,6 +78,6 @@ Item {
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
     function detach(): void { root.detachPanel() }
-    function refresh(): string { root.refresh(); return "ok" }
+    function refresh(): string { root.refresh(true); return "ok" }
   }
 }

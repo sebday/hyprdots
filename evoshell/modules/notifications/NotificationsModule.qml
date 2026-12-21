@@ -17,6 +17,7 @@ Item {
     readonly property var historyEntries: notifService ? (notifService.historyEntries || []) : []
     readonly property int titleFont: Theme.fontSizeM
     readonly property int maxListHeight: 420
+    readonly property bool panelMode: host && host.detached === true
 
     property string filterSource: "system"
 
@@ -64,6 +65,7 @@ Item {
     readonly property int countHidden: entryCount("hidden")
 
     implicitHeight: column.implicitHeight
+    implicitWidth: column.implicitWidth
 
     function onActivated() {
         if (notifService && typeof notifService.markAllRead === "function")
@@ -153,6 +155,7 @@ Item {
     ColumnLayout {
         id: column
         width: root.hoverPanelWidth
+        height: root.panelMode ? root.height : implicitHeight
         spacing: Theme.hoverPanelSectionSpacing
 
         PanelHero {
@@ -207,6 +210,7 @@ Item {
 
         SectionPanel {
             Layout.fillWidth: true
+            Layout.fillHeight: root.panelMode
             label: ""
             sectionSpacing: 8
             contentPad: Theme.hoverPanelContentPad
@@ -232,7 +236,10 @@ Item {
 
             Item {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(root.maxListHeight, listColumn.implicitHeight)
+                Layout.fillHeight: root.panelMode
+                Layout.preferredHeight: root.panelMode
+                    ? Math.max(Theme.space(80), listColumn.implicitHeight)
+                    : Math.min(root.maxListHeight, listColumn.implicitHeight)
                 visible: root.filteredEntries.length > 0
                 clip: true
 
@@ -241,6 +248,9 @@ Item {
                     contentWidth: width
                     contentHeight: listColumn.implicitHeight
                     boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+                    interactive: contentHeight > height
+                    clip: true
 
                     ColumnLayout {
                         id: listColumn

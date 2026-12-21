@@ -220,9 +220,20 @@ Panel {
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
+      Flickable {
+        id: panelFlick
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: column.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        interactive: !root.detached && contentHeight > height
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
       Column {
         id: column
-        width: parent.width
+        width: panelFlick.width
         spacing: Theme.space(12)
 
         PanelHero {
@@ -323,6 +334,7 @@ Panel {
             onClicked: root.runSetup()
           }
         }
+      }
       }
     }
   }

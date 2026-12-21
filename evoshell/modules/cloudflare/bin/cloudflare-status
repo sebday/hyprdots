@@ -23,6 +23,22 @@ source "$_monitor_lib"
 
 CLOUDFLARE_CACHE="${CLOUDFLARE_CACHE:-${EVOSHELL_CACHE}/cloudflare/status.json}"
 
+_secrets_lib=""
+for _cand in \
+  "${_bin_dir}/../../../bin/evo-secrets-lib" \
+  "${EVOSHELL_BIN:-}/evo-secrets-lib" \
+  "${EVOSHELL_ROOT:-}/bin/evo-secrets-lib" \
+  "${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}/evo-secrets-lib"; do
+  if [[ -r "$_cand" ]]; then
+    _secrets_lib="$_cand"
+    break
+  fi
+done
+if [[ -n "$_secrets_lib" ]]; then
+  # shellcheck source=/dev/null
+  source "$_secrets_lib"
+fi
+
 mode="${1:-status}"
 case "$mode" in
 cache)
@@ -42,28 +58,43 @@ status|"")
   ;;
 esac
 
+cf_curl() {
+  local token="$1" url="$2" max_time="${3:-15}"
+  shift 3 || true
+  printf 'silent\nshow-error\nmax-time = %s\nheader = "Authorization: Bearer %s"\nheader = "Accept: application/json"\nurl = "%s"\n' \
+    "$max_time" "$token" "$url" \
+    | curl -q --config - "$@"
+}
+
 enrich_billing() {
   local payload="$1"
   local token account day from to neurons spend policies usage
-  token="$(pass show apps/cloudflare/read-all 2>/dev/null | head -n1 || true)"
-  [[ -n $token ]] || { printf '%s\n' "$payload"; return 0; }
-  account="eeea34ce343a5d530ab9915ba473835d"
+  token=""
+  account=""
+  if declare -F evo_secrets_get >/dev/null 2>&1; then
+    token="$(evo_secrets_get CLOUDFLARE_API_TOKEN 2>/dev/null | head -n1 || true)"
+    account="$(evo_secrets_get CLOUDFLARE_ACCOUNT_ID 2>/dev/null | head -n1 || true)"
+  fi
+  payload="$(
+    /usr/bin/jq -c --arg id "$account" '
+      .account = (.account // {})
+      | if $id != "" then .account.id = $id else . end
+    ' <<<"$payload"
+  )"
+  [[ -n $token && -n $account ]] || { printf '%s\n' "$payload"; return 0; }
   day="$(date -u +%Y-%m-%d)"
   to="$day"
 
   neurons="$(
-    curl -sS --max-time 15 \
-      -H "Authorization: Bearer ${token}" \
+    cf_curl "$token" "https://api.cloudflare.com/client/v4/graphql" 15 \
       -H "Content-Type: application/json" \
       --data "$(/usr/bin/jq -nc --arg q "query{viewer{accounts(filter:{accountTag:\"${account}\"}){aiInferenceAdaptiveGroups(limit:50,filter:{date:\"${day}\"}){sum{totalNeurons}}}}}" '{query:$q}')" \
-      "https://api.cloudflare.com/client/v4/graphql" 2>/dev/null \
+      2>/dev/null \
       | /usr/bin/jq -r '[.data.viewer.accounts[0].aiInferenceAdaptiveGroups[]?.sum.totalNeurons // 0] | add // 0' 2>/dev/null || true
   )"
 
   policies="$(
-    curl -sS --max-time 15 \
-      -H "Authorization: Bearer ${token}" \
-      "https://api.cloudflare.com/client/v4/accounts/${account}/billing/spend-policies" 2>/dev/null || true
+    cf_curl "$token" "https://api.cloudflare.com/client/v4/accounts/${account}/billing/spend-policies" 15 2>/dev/null || true
   )"
   from="$(
     /usr/bin/jq -r '[.result[]?.current_state.billing_period_start // empty] | map(.[0:10]) | .[0] // empty' <<<"$policies" 2>/dev/null || true
@@ -71,9 +102,7 @@ enrich_billing() {
   [[ -n $from ]] || from="$day"
 
   usage="$(
-    curl -sS --max-time 20 \
-      -H "Authorization: Bearer ${token}" \
-      "https://api.cloudflare.com/client/v4/accounts/${account}/billable-usage?from=${from}&to=${to}" 2>/dev/null || true
+    cf_curl "$token" "https://api.cloudflare.com/client/v4/accounts/${account}/billable-usage?from=${from}&to=${to}" 20 2>/dev/null || true
   )"
   spend="$(
     /usr/bin/jq -r 'if (.success == true and (.result|type)=="array") then ([.result[].BilledCost // 0] | add // 0) else empty end' <<<"$usage" 2>/dev/null || true
@@ -83,13 +112,16 @@ enrich_billing() {
     --argjson neurons "${neurons:-null}" \
     --arg spend "${spend}" \
     --argjson policies "${policies:-null}" \
+    --arg id "$account" \
     '
     def limit_for($product):
       [ $policies.result[]?
         | select(.enabled != false and .action == "usage_block" and .product_id == $product)
         | (.threshold_cents // 0) / 100
       ] | map(select(. > 0)) | .[0] // null;
-    .account.aiFreeNeurons = 10000
+    .account = (.account // {})
+    | .account.id = $id
+    | .account.aiFreeNeurons = 10000
     | if ($neurons | type) == "number" then .account.aiNeurons = $neurons else . end
     | if $spend != "" then .account.spendUsd = ($spend | tonumber) else . end
     | if ($policies | type) == "object" and $policies.success == true then

@@ -1,11 +1,11 @@
 # Agent guide
 
-Quickshell desktop shell for Hyprland. One long-running instance (`quickshell -n -p ~/projects/hyprdots/evoshell`), supervised by `evo system start`, controlled via `evo ipc`.
+Quickshell desktop shell for Hyprland. One long-running instance (`quickshell -n -p ~/Projects/hyprdots/evoshell`), supervised by `evo system start`, controlled via `evo ipc`.
 
 ## Paths
 
 ```bash
-EVOSHELL_ROOT="${EVOSHELL_ROOT:-$HOME/projects/hyprdots/evoshell}"
+EVOSHELL_ROOT="${EVOSHELL_ROOT:-$HOME/Projects/hyprdots/evoshell}"
 EVOSHELL_LIB="${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}"
 EVOSHELL_BIN="${EVOSHELL_BIN:-$EVOSHELL_LIB}"
 EVOSHELL_CONFIG="${EVOSHELL_CONFIG:-$HOME/.config/evoshell}"
@@ -25,7 +25,7 @@ Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and [`evo
 | `evoshell/commons/` | `Theme`, panels, charts. Colours, type, and spacing go through `Theme.*` |
 | `evoshell/vendor/evoplayer/plugin/panel/` | Evoplayer dashboard |
 
-Plugin ids use `evo.bar.*`, `evo.panels.*`, `evo.side.*`, and `evo.sys.*`. Super+Space opens the system menu `evo.sys.menu` (Looks, Themes, Wallpapers). Super+V opens `evo.sys.clipboard` (Clipboard, Emoji). Super+R opens the runner `evo.sys.runner`. IPC for `evo.sys.settings`, `evo.sys.themes`, and `evo.sys.wallpaper` is redirected to the system menu. `evo.side.clipboard` is redirected to `evo.sys.clipboard`.
+Plugin ids use `evo.bar.*`, `evo.panels.*`, `evo.side.*`, and `evo.sys.*`. Super+Space opens Thunar. Super+Home opens the themes and wallpapers picker `evo.sys.menu`. Super+Prior opens Looks. Super+V opens `evo.sys.clipboard` (Clipboard, Emoji). Super+R opens the runner `evo.sys.runner`. IPC for `evo.sys.settings`, `evo.sys.themes`, and `evo.sys.wallpaper` is redirected to the system menu. `evo.side.clipboard` is redirected to `evo.sys.clipboard`.
 
 Bar panel icons still reorder when dragged along the bar. Dragging dead space on an open panel about 64px detaches that popup into a tiled window on the current workspace. Super+W, Escape, or the icon closes it. `detach` on the panel IPC target does the same handoff.
 
@@ -47,7 +47,7 @@ evo system restart
 journalctl --user -t evoshell -f
 ```
 
-`reloadConfig` restarts the shell (same as Super+F5).
+`reloadConfig` restarts the shell (same as Super+F5). Documented `evo ipc shell toggle evo.github` opens the bar widget through the bar host.
 
 | Change | Action |
 |--------|--------|
@@ -56,7 +56,7 @@ journalctl --user -t evoshell -f
 | `Theme.qml`, `pluginManifest.js`, new widget or dashboard | `evo system restart` |
 | `.config/hypr/` | Hypr reload, then usually a shell restart |
 
-Do not start extra Quickshell instances. Do not commit pass secrets or machine-specific monitor names.
+Do not start extra Quickshell instances. Do not commit pass secrets. This repo is a personal reinstall, so committed monitor names stay.
 
 ## Privilege escalation
 
@@ -78,12 +78,12 @@ After a visual change: `evo system restart`, confirm `journalctl --user -t evosh
 
 ## Evoplayer
 
-Player source is the separate evoplayer repo (`evoshell/vendor/evoplayer` symlink). After clone or pull, `bash evoshell/vendor/evoplayer/scripts/install` (or `bash ~/projects/evoplayer/scripts/install`). Dashboard ids: `evo.panels.player`, `evo.panels.player.monitor`.
+Player source is the separate evoplayer repo (`evoshell/vendor/evoplayer` symlink). After clone or pull, `bash evoshell/vendor/evoplayer/scripts/install` (or `bash ~/Projects/evoplayer/scripts/install`). Dashboard ids: `evo.panels.player`, `evo.panels.player.monitor`.
 
 ## Testing and commits
 
 ```bash
-bash -n evoshell/bin/* scripts/*
+bash -n evoshell/bin/* scripts/* .install/*
 bash scripts/polkit-test.sh
 evo ipc shell ping
 ```

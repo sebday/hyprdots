@@ -35,12 +35,13 @@ seed_file() {
   cp "$source" "$target"
 }
 
-for dir in hypr bash nvim nano ghostty fastfetch imv lazygit mise; do
+for dir in hypr bash nano ghostty fastfetch imv lazygit mise; do
   link_path "${home_config}/${dir}" "${config_src}/${dir}"
 done
 
 link_path "${home_config}/brave-flags.conf" "${config_src}/brave-flags.conf"
 link_path "${home_config}/electron42-flags.conf" "${config_src}/electron42-flags.conf"
+link_path "${home_config}/electron43-flags.conf" "${config_src}/electron43-flags.conf"
 link_path "${home_config}/gtk-3.0/bookmarks" "${config_src}/gtk-3.0/bookmarks"
 link_path "${home_config}/user-dirs.dirs" "${config_src}/user-dirs.dirs"
 link_path "${HOME}/.bashrc" "${root}/.bashrc"

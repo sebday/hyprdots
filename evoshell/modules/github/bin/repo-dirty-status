@@ -68,12 +68,9 @@ cache_write() {
   mv -f -T -- "$tmp" "$CACHE_PATH"
 }
 
-unstaged_porcelain() {
+dirty_porcelain() {
   local dir=$1
-  git -C "$dir" status --porcelain 2>/dev/null | awk '
-    /^\?\?/ { print; next }
-    length($0) >= 2 && substr($0, 2, 1) != " " { print }
-  '
+  git -C "$dir" status --porcelain 2>/dev/null
 }
 
 inspect_repo() {
@@ -84,7 +81,7 @@ inspect_repo() {
   local name unstaged unpushed ahead dirty_count=0 status_parts=()
   name="$(basename "$dir")"
 
-  dirty_count="$(unstaged_porcelain "$dir" | wc -l | tr -d ' ')"
+  dirty_count="$(dirty_porcelain "$dir" | wc -l | tr -d ' ')"
   if [[ "${dirty_count:-0}" -gt 0 ]]; then
     unstaged=true
   else

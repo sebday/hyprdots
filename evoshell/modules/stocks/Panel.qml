@@ -253,7 +253,8 @@ Panel {
         function show(): void { root.openFromHotkey() }
         function hide(): void { root.close() }
         function toggle(): void { root.toggle() }
-        function refresh(): string { root.refresh(); return "ok" }
+        function refresh(): string { root.refresh(true); return "ok" }
+        function detach(): void { root.detachPanel() }
       }
     }
   }

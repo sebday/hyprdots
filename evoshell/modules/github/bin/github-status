@@ -47,16 +47,39 @@ json_error() {
   jq -cn --arg text "$text" --arg tooltip "$tooltip" '{text: $text, tooltip: $tooltip, class: "error"}'
 }
 
+cache_read_file() {
+  [[ -e "$CACHE_PATH" ]] || return 1
+  local content
+  content=$(/usr/bin/dd if="$CACHE_PATH" iflag=nofollow,nonblock,count_bytes,fullblock bs=1 count=65537 status=none) || return 1
+  [ ${#content} -le 65536 ] || return 1
+  printf '%s' "$content"
+}
+
 cache_read() {
   [[ -e "$CACHE_PATH" ]] || return 1
-  local now mtime age content
+  local now mtime age
   now=$(date +%s)
   mtime=$(stat -c %Y "$CACHE_PATH" 2>/dev/null || echo 0)
   age=$((now - mtime))
   (( age < CACHE_TTL )) || return 1
-  content=$(/usr/bin/dd if="$CACHE_PATH" iflag=nofollow,nonblock,count_bytes,fullblock bs=1 count=65537 status=none) || return 1
-  [ ${#content} -le 65536 ] || return 1
+  cache_read_file
+}
+
+cache_read_stale() {
+  local content
+  content=$(cache_read_file) || return 1
+  jq -e 'type == "object" and .class != "error" and (.username | type == "string") and (.username | length > 0)' >/dev/null 2>&1 <<<"$content" || return 1
   printf '%s' "$content"
+}
+
+emit_stale_or_error() {
+  local stale
+  if stale=$(cache_read_stale 2>/dev/null); then
+    printf '%s\n' "$stale"
+    exit 0
+  fi
+  json_error "$@"
+  exit 1
 }
 
 cache_write() {
@@ -126,8 +149,7 @@ if [[ "$FORCE_REFRESH" != true ]] && cached=$(cache_read 2>/dev/null); then
 fi
 
 if ! GH_BIN="$(resolve_gh)"; then
-  json_error " Token Err" "Run gh auth login"
-  exit 1
+  emit_stale_or_error " Token Err" "Run gh auth login"
 fi
 
 GRAPHQL_QUERY_RAW='
@@ -155,19 +177,16 @@ if ! RESPONSE="$("$GH_BIN" api graphql --hostname github.com -f query="$GRAPHQL_
   RESPONSE="${RESPONSE:-}"
 fi
 if [ ${#RESPONSE} -gt "$MAX_BYTES" ]; then
-  json_error " GitHub Err" "GraphQL response exceeded limit."
-  exit 1
+  emit_stale_or_error " GitHub Err" "GraphQL response exceeded limit."
 fi
 
 if [[ -z "$RESPONSE" ]]; then
-  json_error " GitHub Err" "GitHub request returned empty. Run gh auth login."
-  exit 1
+  emit_stale_or_error " GitHub Err" "GitHub request returned empty. Run gh auth login."
 fi
 
 if echo "$RESPONSE" | jq -e '.errors' > /dev/null 2>&1; then
   ERROR_MESSAGE=$(echo "$RESPONSE" | jq -r '.errors[0].message // "Unknown GraphQL error"')
-  json_error " GQL Err" "GraphQL error: ${ERROR_MESSAGE}"
-  exit 1
+  emit_stale_or_error " GQL Err" "GraphQL error: ${ERROR_MESSAGE}"
 fi
 
 declare -A contribs_by_date=()
@@ -179,8 +198,7 @@ ALL_DAYS_DATA=$(echo "$RESPONSE" | jq -r '
 
 USERNAME="$(echo "$RESPONSE" | jq -r '.data.viewer.login // empty')"
 if [[ -z "$USERNAME" ]]; then
-  json_error " Auth Err" "GitHub token did not return a viewer login."
-  exit 1
+  emit_stale_or_error " Auth Err" "GitHub token did not return a viewer login."
 fi
 
 LOCAL_TODAY_ISO=$(date +'%Y-%m-%d')
