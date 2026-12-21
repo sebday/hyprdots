@@ -34,7 +34,8 @@ Item {
   property var repoSetupCandidates: []
   property string repoSetupError: ""
   property bool repoSetupSaving: false
-  property string committingRepoPath: ""
+  property var committingRepos: ({})
+  property bool repoRefreshQueued: false
 
   readonly property var repoList: (repoData && repoData.ok === true && repoData.repos instanceof Array)
     ? repoData.repos : []
@@ -59,7 +60,13 @@ Item {
   }
 
   function refresh(forceRefresh) {
-    if (!repoScript || repoProc.running) return
+    if (!repoScript) return
+    if (repoProc.running) {
+      if (forceRefresh === true || repoLoaded)
+        repoRefreshQueued = true
+      return
+    }
+    repoRefreshQueued = false
     if (!repoLoaded) repoLoading = true
     var cmd = ["bash", repoScript]
     if (forceRefresh === true) cmd.push("--refresh")
@@ -67,6 +74,11 @@ Item {
     var roots = setting("repoRoots", savedRepoRoots)
     if (roots !== undefined && roots !== null) cmd.push("--roots", JSON.stringify(roots))
     repoProc.run(cmd)
+  }
+
+  function drainRepoRefresh() {
+    if (!repoRefreshQueued) return
+    refresh(true)
   }
 
   function refreshIfLoaded() {
@@ -140,11 +152,40 @@ Item {
     return "EVO_GITHUB_AGENT=" + String(setting("agent", "grok"))
   }
 
+  function repoIsCommitting(path) {
+    var dir = path ? String(path) : ""
+    return dir !== "" && committingRepos && committingRepos[dir] === true
+  }
+
+  function setRepoCommitting(path, active) {
+    var dir = path ? String(path) : ""
+    if (!dir) return
+    var next = {}
+    var key
+    for (key in committingRepos) {
+      if (committingRepos[key] === true)
+        next[key] = true
+    }
+    if (active === true)
+      next[dir] = true
+    else
+      delete next[dir]
+    committingRepos = next
+  }
+
   function commitRepo(path) {
     var dir = path ? String(path) : ""
-    if (!dir || !repoCommitScript || repoCommitProc.running) return
-    committingRepoPath = dir
-    repoCommitProc.run(["env", agentEnv(), "bash", repoCommitScript, dir])
+    if (!dir || !repoCommitScript || committingAll || repoIsCommitting(dir)) return
+    setRepoCommitting(dir, true)
+    var runner = repoCommitRunner.createObject(root, { repoPath: dir })
+    if (!runner) {
+      setRepoCommitting(dir, false)
+      return
+    }
+    if (!runner.run(["env", agentEnv(), "bash", repoCommitScript, dir])) {
+      setRepoCommitting(dir, false)
+      runner.destroy()
+    }
   }
 
   function commitAll() {
@@ -155,10 +196,9 @@ Item {
       var repo = repoList[i]
       if (!repo || repo.unstaged !== true) continue
       var dir = String(repo.path || "")
-      if (dir) {
-        command.push(dir)
-        count++
-      }
+      if (!dir || repoIsCommitting(dir)) continue
+      command.push(dir)
+      count++
     }
     if (count <= 0) return
     repoCommitAllProc.timeoutSec = count * 900
@@ -198,9 +238,11 @@ Item {
           repos: [],
           unconfigured: false
         }))
+        root.drainRepoRefresh()
         return
       }
       root.applyRepoPayload(raw)
+      root.drainRepoRefresh()
     }
   }
 
@@ -222,12 +264,18 @@ Item {
     }
   }
 
-  CommandRunner {
-    id: repoCommitProc
-    timeoutSec: 900
-    onFinished: {
-      root.committingRepoPath = ""
-      root.refresh(true)
+  Component {
+    id: repoCommitRunner
+    CommandRunner {
+      id: runner
+      property string repoPath: ""
+      timeoutSec: 900
+      onFinished: {
+        var path = runner.repoPath
+        root.setRepoCommitting(path, false)
+        root.refresh(true)
+        Qt.callLater(function() { runner.destroy() })
+      }
     }
   }
 
@@ -450,7 +498,7 @@ Item {
                   RepoIconButton {
                     Layout.alignment: Qt.AlignVCenter
                     icon: "󰜘"
-                    spinning: root.committingRepoPath === modelData.path
+                    spinning: (root.committingRepos && root.committingRepos[modelData.path] === true)
                       || (root.committingAll && modelData.unstaged === true)
                     tooltip: spinning ? "Committing…" : "Commit with agent"
                     visible: modelData.unstaged === true
