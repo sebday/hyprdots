@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Clone, build, and install the CloudSync daemon used by the bar panel.
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+projects_dir="${PROJECTS_DIR:-$(dirname "$repo")}"
+CLOUDSYNC_ROOT="${CLOUDSYNC_ROOT:-${projects_dir}/cloudsync}"
+UNIT_DIR="${HOME}/.config/systemd/user/cloudsync.service.d"
+
+if [[ ! -d "${CLOUDSYNC_ROOT}/.git" ]]; then
+  echo "Cloning cloudsync into ${CLOUDSYNC_ROOT}..."
+  mkdir -p "$(dirname "$CLOUDSYNC_ROOT")"
+  git clone https://github.com/sebday/cloudsync.git "$CLOUDSYNC_ROOT"
+fi
+
+if [[ ! -f "${CLOUDSYNC_ROOT}/Makefile" ]]; then
+  echo "WARNING: cloudsync repo missing at ${CLOUDSYNC_ROOT}" >&2
+  exit 0
+fi
+
+make -C "$CLOUDSYNC_ROOT" install
+
+# Upstream unit starts ~/Projects/cloudsync. Point it at this checkout.
+mkdir -p "$UNIT_DIR"
+cat >"${UNIT_DIR}/override.conf" <<EOF
+[Service]
+ExecStart=
+ExecStart=${CLOUDSYNC_ROOT}/bin/cloudsync daemon
+EOF
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --user daemon-reload 2>/dev/null || true
+  systemctl --user enable cloudsync.service 2>/dev/null || true
+fi
+
+echo "installed cloudsync from ${CLOUDSYNC_ROOT}"

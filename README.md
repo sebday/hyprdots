@@ -28,7 +28,7 @@ That clones this repo to `$HOME/Projects/hyprdots` and runs `scripts/install`. F
 bash scripts/install
 ```
 
-Evoshell needs Hyprland, quickshell, jq, and pass. Desktop packages are in [`.install/packages.txt`](.install/packages.txt). `gh` is installed with mise, not pacman.
+Evoshell needs Hyprland, quickshell, jq, and pass. Desktop packages are in [`.install/packages.txt`](.install/packages.txt). `gh` is installed with mise, not pacman. Install also clones and builds [cloudsync](https://github.com/sebday/cloudsync) next to this repo.
 
 ## Brave
 

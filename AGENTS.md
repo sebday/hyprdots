@@ -80,6 +80,10 @@ After a visual change: `evo system restart`, confirm `journalctl --user -t evosh
 
 Player source is the separate evoplayer repo (`evoshell/vendor/evoplayer` symlink). After clone or pull, `bash evoshell/vendor/evoplayer/scripts/install` (or `bash ~/Projects/evoplayer/scripts/install`). Dashboard ids: `evo.panels.player`, `evo.panels.player.monitor`.
 
+## CloudSync
+
+Daemon source is the separate cloudsync repo next to hyprdots. After clone or pull, `bash scripts/link-cloudsync`. The bar panel calls `~/.local/bin/cloudsync`. Watch reads Drive through rclone and `~/.config/cloudsync/rclone.conf`.
+
 ## Testing and commits
 
 ```bash

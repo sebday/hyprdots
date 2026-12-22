@@ -2,7 +2,26 @@
 # Status helper for the evo.cloudsync bar widget.
 set -euo pipefail
 
-CLOUDSYNC_BIN="${CLOUDSYNC_BIN:-${XDG_PROJECTS_DIR:-$HOME/Projects}/cloudsync/bin/cloudsync}"
+find_cloudsync_bin() {
+  local candidate
+  if [[ -n "${CLOUDSYNC_BIN:-}" && -x "$CLOUDSYNC_BIN" ]]; then
+    printf '%s\n' "$CLOUDSYNC_BIN"
+    return 0
+  fi
+  for candidate in \
+    "${HOME}/.local/bin/cloudsync" \
+    "${XDG_PROJECTS_DIR:+${XDG_PROJECTS_DIR}/cloudsync/bin/cloudsync}" \
+    "${HOME}/Projects/cloudsync/bin/cloudsync" \
+    "${HOME}/projects/cloudsync/bin/cloudsync"
+  do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    printf '%s\n' "$candidate"
+    return 0
+  done
+  return 1
+}
+
+CLOUDSYNC_BIN="$(find_cloudsync_bin || true)"
 
 if [[ ! -x "$CLOUDSYNC_BIN" ]]; then
   printf '%s\n' '{"ok":false,"error":"cloudsync not found","status":"","paused":false,"accounts":[],"files":[],"errors":[],"recent":[],"syncedFiles":0,"syncedBytes":0}'
@@ -27,6 +46,20 @@ resume)
   ;;
 sync)
   exec "$CLOUDSYNC_BIN" start
+  ;;
+add)
+  name="${2:-}"
+  local_dir="${3:-}"
+  [[ -n "$name" ]] || { echo "usage: $0 add <name> [local-folder]" >&2; exit 1; }
+  if [[ -n "$local_dir" ]]; then
+    exec "$CLOUDSYNC_BIN" add "$name" "$local_dir"
+  fi
+  exec "$CLOUDSYNC_BIN" add "$name"
+  ;;
+remove)
+  pair="${2:-}"
+  [[ -n "$pair" ]] || { echo "usage: $0 remove <pair>" >&2; exit 1; }
+  exec "$CLOUDSYNC_BIN" remove "$pair"
   ;;
 connect)
   pair="${2:-}"
@@ -60,7 +93,7 @@ set-root)
   exec "$CLOUDSYNC_BIN" set-root "$pair" "$dest"
   ;;
 *)
-  echo "usage: $0 popup|account-cache|pause|resume|sync|connect|open|folders|set-folder|set-root" >&2
+  echo "usage: $0 popup|account-cache|pause|resume|sync|add|remove|connect|open|folders|set-folder|set-root" >&2
   exit 1
   ;;
 esac

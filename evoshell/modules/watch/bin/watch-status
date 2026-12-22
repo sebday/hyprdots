@@ -2,7 +2,15 @@
 # Library and playback helper for the evo.watch bar widget.
 set -euo pipefail
 
-RCLONE_BIN="${WATCH_RCLONE:-$HOME/.local/bin/rclone}"
+if [[ -n "${WATCH_RCLONE:-}" ]]; then
+  RCLONE_BIN="$WATCH_RCLONE"
+elif [[ -x "${HOME}/.local/bin/rclone" ]]; then
+  RCLONE_BIN="${HOME}/.local/bin/rclone"
+elif command -v rclone >/dev/null 2>&1; then
+  RCLONE_BIN="$(command -v rclone)"
+else
+  RCLONE_BIN="${HOME}/.local/bin/rclone"
+fi
 RCLONE_CONFIG="${WATCH_RCLONE_CONFIG:-$HOME/.config/cloudsync/rclone.conf}"
 REMOTE="${WATCH_REMOTE:-gdrive-home}"
 STATE_DIR="${WATCH_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/evo-watch}"
@@ -50,6 +58,10 @@ cmd_list() {
   fi
   if [[ ! -f "$RCLONE_CONFIG" ]]; then
     json_error "Drive config missing"
+    return 0
+  fi
+  if ! "$RCLONE_BIN" --config "$RCLONE_CONFIG" listremotes 2>/dev/null | grep -qx "${REMOTE}:"; then
+    json_error "Drive not signed in"
     return 0
   fi
 

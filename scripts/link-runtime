@@ -139,8 +139,18 @@ migrate_themes_dir
 link_path "${HOME}/.themes" "${EVOSHELL_ROOT}/themes"
 link_path "${SYSTEMD_USER}/evoshell.service" "${EVOSHELL_ROOT}/systemd/evoshell.service"
 link_path "${SYSTEMD_USER}/darkhttpd.service" "${EVOSHELL_ROOT}/systemd/darkhttpd.service"
-cloudsync_unit="${CLOUDSYNC_ROOT:-${XDG_PROJECTS_DIR:-${HOME}/Projects}/cloudsync}/share/cloudsync.service"
-if [[ -f "$cloudsync_unit" ]]; then
+cloudsync_unit=""
+for candidate in \
+  "${CLOUDSYNC_ROOT:+${CLOUDSYNC_ROOT}/share/cloudsync.service}" \
+  "${XDG_PROJECTS_DIR:+${XDG_PROJECTS_DIR}/cloudsync/share/cloudsync.service}" \
+  "${HOME}/Projects/cloudsync/share/cloudsync.service" \
+  "${HOME}/projects/cloudsync/share/cloudsync.service"
+do
+  [[ -n "$candidate" && -f "$candidate" ]] || continue
+  cloudsync_unit="$candidate"
+  break
+done
+if [[ -n "$cloudsync_unit" ]]; then
   link_path "${SYSTEMD_USER}/cloudsync.service" "$cloudsync_unit"
 fi
 link_plugin_overlays

@@ -5,5 +5,6 @@ export EVOSHELL_ROOT="${repo}/evoshell"
 bash "${repo}/scripts/link-runtime"
 bash "${repo}/scripts/link-dotfiles"
 bash "${repo}/scripts/link-evoplayer"
+bash "${repo}/scripts/link-cloudsync"
 bash "${repo}/scripts/link-trading"
 "${EVOSHELL_ROOT}/bin/evo-font" apply

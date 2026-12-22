@@ -39,6 +39,11 @@ Panel {
   property bool editingRoot: false
   property string editingFolder: ""
   property string pathDraft: ""
+  property string addName: ""
+  property string addLocal: ""
+  property string addError: ""
+  property bool addingAccount: false
+  property bool addingOpen: false
 
   Behavior on shownSynced {
     NumberAnimation { duration: 450; easing.type: Easing.OutCubic }
@@ -130,6 +135,54 @@ Panel {
   function connectAccount(pairId) {
     if (!pairId) return
     Quickshell.execDetached(["bash", statusScript, "connect", String(pairId)])
+  }
+
+  function openAddAccount() {
+    addingOpen = true
+    addError = ""
+    Qt.callLater(function() {
+      if (addNameField.visible) addNameField.forceActiveFocus()
+    })
+  }
+
+  function closeAddAccount() {
+    addingOpen = false
+    addName = ""
+    addLocal = ""
+    addError = ""
+    if (root.opened)
+      Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  }
+
+  function toggleAddAccount() {
+    if (addingOpen) closeAddAccount()
+    else openAddAccount()
+  }
+
+  function addAccount() {
+    if (!statusScript || addProc.running) return
+    var name = String(addName || "").trim()
+    var local = String(addLocal || "").trim()
+    if (!name) {
+      addError = "Enter an account name"
+      return
+    }
+    addError = ""
+    addingAccount = true
+    var cmd = ["bash", statusScript, "add", name]
+    if (local) cmd.push(local)
+    addProc.command = cmd
+    addProc.running = true
+  }
+
+  function addedPairId(raw) {
+    var lines = String(raw || "").split("\n")
+    for (var i = 0; i < lines.length; i++) {
+      var line = String(lines[i] || "").trim()
+      if (line.indexOf("added ") === 0)
+        return line.substring(6).trim()
+    }
+    return ""
   }
 
   function toggleSettings(pairId) {
@@ -246,6 +299,8 @@ Panel {
   onOpenedChanged: {
     if (opened)
       Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+    else
+      root.closeAddAccount()
   }
 
   JsonPollRunner {
@@ -267,6 +322,25 @@ Panel {
   Process {
     id: actionProc
     onExited: root.refresh()
+  }
+
+  Process {
+    id: addProc
+    stdout: StdioCollector { id: addOut }
+    stderr: StdioCollector { id: addErr }
+    onExited: function(exitCode) {
+      root.addingAccount = false
+      if (exitCode !== 0) {
+        var err = String(addErr.text || addOut.text || "").trim()
+        root.addError = err || "Could not add account"
+        return
+      }
+      var pairId = root.addedPairId(addOut.text)
+      root.closeAddAccount()
+      root.refresh()
+      if (pairId)
+        root.connectAccount(pairId)
+    }
   }
 
   Process {
@@ -329,7 +403,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: folderPathField.activeFocus
+      blocked: folderPathField.activeFocus || addNameField.activeFocus || addLocalField.activeFocus
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
@@ -370,18 +444,49 @@ Panel {
             }
 
             trailingControl: Component {
-              ToggleSwitch {
-                id: pauseSwitch
-                checked: !root.data.paused
-                busy: actionProc.running
-                foreground: hero.foreground
-                onColor: Theme.green
-                onToggled: root.togglePaused()
+              Row {
+                spacing: Theme.space(8)
 
-                PanelToolTip {
-                  visible: pauseSwitch.containsMouse
-                  text: root.toggleHint
-                  fontFamily: hero.fontFamily
+                MouseArea {
+                  id: addAccountButton
+                  width: Theme.space(28)
+                  height: Theme.space(28)
+                  anchors.verticalCenter: parent.verticalCenter
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.toggleAddAccount()
+
+                  Text {
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: "+"
+                    color: addAccountButton.containsMouse || root.addingOpen ? root.accent : root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Theme.font.title
+                    font.bold: true
+                  }
+
+                  PanelToolTip {
+                    visible: addAccountButton.containsMouse
+                    text: root.addingOpen ? "Close" : "Add account"
+                    fontFamily: hero.fontFamily
+                  }
+                }
+
+                ToggleSwitch {
+                  id: pauseSwitch
+                  anchors.verticalCenter: parent.verticalCenter
+                  checked: !root.data.paused
+                  busy: actionProc.running
+                  foreground: hero.foreground
+                  onColor: Theme.green
+                  onToggled: root.togglePaused()
+
+                  PanelToolTip {
+                    visible: pauseSwitch.containsMouse
+                    text: root.toggleHint
+                    fontFamily: hero.fontFamily
+                  }
                 }
               }
             }
@@ -528,7 +633,7 @@ Panel {
 
           Item {
             id: accountsBox
-            visible: root.displayAccounts.length > 0
+            visible: true
             width: parent.width
             implicitHeight: accountsFrame.height + (accountsLegend.visible ? accountsLegend.height / 2 : 0)
 
@@ -581,6 +686,17 @@ Panel {
               anchors.leftMargin: Theme.space(12)
               anchors.rightMargin: Theme.space(12)
               spacing: Theme.space(8)
+
+              Text {
+                visible: root.displayAccounts.length === 0
+                width: parent.width
+                textFormat: Text.PlainText
+                text: "Click + to add a Google Drive account."
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Theme.font.caption
+                wrapMode: Text.WordWrap
+              }
 
               Repeater {
                 model: root.displayAccounts
@@ -669,6 +785,78 @@ Panel {
                   }
                 }
               }
+            }
+          }
+
+          Column {
+            id: addAccountBox
+            visible: root.addingOpen
+            width: parent.width
+            spacing: Theme.space(6)
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: "Add account"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Theme.font.caption
+              font.bold: true
+            }
+
+            TextField {
+              id: addNameField
+              width: parent.width
+              text: root.addName
+              placeholderText: "Account name"
+              foreground: root.foreground
+              accent: root.accent
+              font.family: root.fontFamily
+              verticalPadding: Theme.space(4)
+              onTextEdited: root.addName = text
+              onAccepted: root.addAccount()
+              Keys.onEscapePressed: function(event) {
+                root.closeAddAccount()
+                event.accepted = true
+              }
+            }
+
+            TextField {
+              id: addLocalField
+              width: parent.width
+              text: root.addLocal
+              placeholderText: "Local folder"
+              foreground: root.foreground
+              accent: root.accent
+              font.family: root.fontFamily
+              verticalPadding: Theme.space(4)
+              onTextEdited: root.addLocal = text
+              onAccepted: root.addAccount()
+              Keys.onEscapePressed: function(event) {
+                root.closeAddAccount()
+                event.accepted = true
+              }
+            }
+
+            Button {
+              text: root.addingAccount ? "Adding…" : "Add and sign in"
+              enabled: !root.addingAccount
+              bordered: true
+              foreground: root.foreground
+              accent: root.accent
+              fontFamily: root.fontFamily
+              onClicked: root.addAccount()
+            }
+
+            Text {
+              visible: root.addError !== ""
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.addError
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Theme.font.caption
+              wrapMode: Text.WordWrap
             }
           }
 
