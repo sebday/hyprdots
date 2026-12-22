@@ -37,13 +37,17 @@ In `brave://settings/appearance` set the theme to *GTK*.
 
 The [webtheme](evoshell/modules/webtheme/README.md) extension themes websites in Brave to the system colours.
 
+## Themed websites, X, Obsidian & more
+
+[![Themed websites, X, Obsidian & more](evoshell/themes/shared/screenshots/themed-apps.jpg)](evoshell/themes/shared/screenshots/themed-apps.jpg)
+
 ## Themes
 
 ### Catppuccin
 [![screenshot](evoshell/themes/catppuccin/preview.png)](evoshell/themes/catppuccin/preview.png)
 
-### Dracula
-[![screenshot](evoshell/themes/dracula/preview.png)](evoshell/themes/dracula/preview.png)
+### Darkula
+[![screenshot](evoshell/themes/darkula/preview.png)](evoshell/themes/darkula/preview.png)
 
 ### Everforest
 [![screenshot](evoshell/themes/everforest/preview.png)](evoshell/themes/everforest/preview.png)
@@ -51,8 +55,8 @@ The [webtheme](evoshell/modules/webtheme/README.md) extension themes websites in
 ### Gruvbox
 [![screenshot](evoshell/themes/gruvbox/preview.png)](evoshell/themes/gruvbox/preview.png)
 
-### Hackerman
-[![screenshot](evoshell/themes/hackerman/preview.png)](evoshell/themes/hackerman/preview.png)
+### Lumon
+[![screenshot](evoshell/themes/lumon/preview.png)](evoshell/themes/lumon/preview.png)
 
 ### Matte Black
 [![screenshot](evoshell/themes/matte-black/preview.png)](evoshell/themes/matte-black/preview.png)
@@ -63,17 +67,17 @@ The [webtheme](evoshell/modules/webtheme/README.md) extension themes websites in
 ### Nord
 [![screenshot](evoshell/themes/nord/preview.png)](evoshell/themes/nord/preview.png)
 
-### Lumon
-[![screenshot](evoshell/themes/lumon/preview.png)](evoshell/themes/lumon/preview.png)
-
 ### Osaka Jade
 [![screenshot](evoshell/themes/osaka-jade/preview.png)](evoshell/themes/osaka-jade/preview.png)
 
-### Tokyo Night
-[![screenshot](evoshell/themes/tokyo-night/preview.png)](evoshell/themes/tokyo-night/preview.png)
+### Rosé Pine
+[![screenshot](evoshell/themes/rose-pine/preview.png)](evoshell/themes/rose-pine/preview.png)
 
-### Vanta Black
-[![screenshot](evoshell/themes/vantablack/preview.png)](evoshell/themes/vantablack/preview.png)
+### Rose Pink
+[![screenshot](evoshell/themes/rose-pink/preview.png)](evoshell/themes/rose-pink/preview.png)
+
+## Windows mode
+[![screenshot](evoshell/themes/shared/screenshots/windows-mode.png)](evoshell/themes/shared/screenshots/windows-mode.png)
 
 ## Configuration
 
