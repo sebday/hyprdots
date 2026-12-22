@@ -53,8 +53,14 @@ set-folder)
   fi
   exec "$CLOUDSYNC_BIN" set-folder "$pair" "$folder" "$mode"
   ;;
+set-root)
+  pair="${2:-}"
+  dest="${3:-}"
+  [[ -n "$pair" && -n "$dest" ]] || { echo "usage: $0 set-root <pair> <dir>" >&2; exit 1; }
+  exec "$CLOUDSYNC_BIN" set-root "$pair" "$dest"
+  ;;
 *)
-  echo "usage: $0 popup|account-cache|pause|resume|sync|connect|open|folders|set-folder" >&2
+  echo "usage: $0 popup|account-cache|pause|resume|sync|connect|open|folders|set-folder|set-root" >&2
   exit 1
   ;;
 esac

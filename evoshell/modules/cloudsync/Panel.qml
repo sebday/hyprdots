@@ -36,6 +36,7 @@ Panel {
   property var folderRows: []
   property string folderError: ""
   property bool foldersLoading: false
+  property bool editingRoot: false
   property string editingFolder: ""
   property string pathDraft: ""
 
@@ -138,6 +139,7 @@ Panel {
       settingsPair = ""
       folderRows = []
       folderError = ""
+      editingRoot = false
       editingFolder = ""
       pathDraft = ""
       return
@@ -145,6 +147,7 @@ Panel {
     settingsPair = pairId
     folderRows = []
     folderError = ""
+    editingRoot = false
     editingFolder = ""
     pathDraft = ""
     loadFolders()
@@ -163,7 +166,25 @@ Panel {
     folderProc.running = true
   }
 
+  function beginRootPath(path) {
+    editingRoot = true
+    editingFolder = ""
+    pathDraft = String(path || "")
+    Qt.callLater(function() {
+      if (folderPathField.visible) folderPathField.forceActiveFocus()
+    })
+  }
+
+  function saveRootPath() {
+    if (!settingsPair || !editingRoot || folderProc.running) return
+    var dest = String(pathDraft || "").trim()
+    if (!dest) return
+    folderProc.command = ["bash", statusScript, "set-root", settingsPair, dest]
+    folderProc.running = true
+  }
+
   function beginFolderPath(folder, path) {
+    editingRoot = false
     editingFolder = String(folder || "")
     pathDraft = String(path || "")
     Qt.callLater(function() {
@@ -181,6 +202,7 @@ Panel {
 
   function moveFolderToRoot(folder) {
     if (!settingsPair || !folder || folderProc.running) return
+    editingRoot = false
     editingFolder = ""
     pathDraft = ""
     folderProc.command = ["bash", statusScript, "set-folder", settingsPair, String(folder), "path", "default"]
@@ -279,6 +301,7 @@ Panel {
       }
       root.applyFolders(raw)
       if (root.folderError === "") {
+        root.editingRoot = false
         root.editingFolder = ""
         root.pathDraft = ""
       }
@@ -572,15 +595,33 @@ Panel {
                     account: modelData
                   }
 
-                  Text {
+                  Item {
                     visible: root.settingsPair === String(modelData.id || "") && String(modelData.local || "") !== ""
                     width: parent.width
-                    textFormat: Text.PlainText
-                    text: String(modelData.local || "")
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Theme.font.caption
-                    elide: Text.ElideMiddle
+                    height: Theme.space(22)
+
+                    Text {
+                      anchors.left: parent.left
+                      anchors.right: rootMoveBtn.left
+                      anchors.rightMargin: Theme.space(8)
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: String(modelData.local || "")
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Theme.font.caption
+                      elide: Text.ElideMiddle
+                    }
+
+                    AccountIconButton {
+                      id: rootMoveBtn
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      icon: "󰉒"
+                      tooltip: "Set account root location"
+                      enabled: !folderProc.running
+                      onClicked: root.beginRootPath(String(modelData.local || ""))
+                    }
                   }
 
                   Text {
@@ -634,16 +675,17 @@ Panel {
           TextField {
             id: folderPathField
             width: parent.width
-            visible: root.settingsPair !== "" && root.editingFolder !== ""
+            visible: root.settingsPair !== "" && (root.editingRoot || root.editingFolder !== "")
             text: root.pathDraft
-            placeholderText: root.editingFolder ? ("Path for " + root.editingFolder) : "Folder path"
+            placeholderText: root.editingRoot ? "Account root path" : (root.editingFolder ? ("Path for " + root.editingFolder) : "Folder path")
             foreground: root.foreground
             accent: root.accent
             font.family: root.fontFamily
             verticalPadding: Theme.space(4)
             onTextEdited: root.pathDraft = text
-            onAccepted: root.saveFolderPath()
+            onAccepted: root.editingRoot ? root.saveRootPath() : root.saveFolderPath()
             Keys.onEscapePressed: function(event) {
+              root.editingRoot = false
               root.editingFolder = ""
               root.pathDraft = ""
               event.accepted = true
