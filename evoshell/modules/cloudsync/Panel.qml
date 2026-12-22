@@ -419,7 +419,7 @@ Panel {
         id: panelFlick
         anchors.fill: parent
         contentWidth: width
-        contentHeight: column.implicitHeight
+        contentHeight: root.detached ? Math.max(height, column.implicitHeight) : column.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
@@ -429,6 +429,7 @@ Panel {
         Column {
           id: column
           width: panelFlick.width
+          height: root.detached ? Math.max(implicitHeight, panelFlick.height) : implicitHeight
           spacing: Theme.space(12)
 
           PanelHero {
@@ -931,7 +932,10 @@ Panel {
             id: filesBox
             visible: root.displayFiles.length > 0
             width: parent.width
-            implicitHeight: filesFrame.height + (filesLegend.visible ? filesLegend.height / 2 : 0)
+            readonly property real naturalHeight: filesFlick.naturalHeight + Theme.space(32) + (filesLegend.visible ? filesLegend.height / 2 : 0)
+            implicitHeight: naturalHeight
+            // In a detached window the list takes whatever height is left under the header.
+            height: root.detached ? Math.max(naturalHeight, panelFlick.height - y) : implicitHeight
 
             Rectangle {
               id: filesFrame
@@ -939,7 +943,7 @@ Panel {
               anchors.right: parent.right
               anchors.top: parent.top
               anchors.topMargin: filesLegend.visible ? filesLegend.height / 2 : 0
-              height: filesFlick.height + Theme.space(32)
+              height: Math.max(0, filesBox.height - (filesLegend.visible ? filesLegend.height / 2 : 0))
               color: "transparent"
               radius: Theme.space(8)
               border.width: 1
@@ -997,7 +1001,8 @@ Panel {
                   total += rows[j].height
                 return total + filesColumn.spacing * Math.max(0, n - 1)
               }
-              height: Math.min(filesColumn.implicitHeight, maxHeight)
+              readonly property real naturalHeight: Math.min(filesColumn.implicitHeight, maxHeight)
+              height: root.detached ? Math.max(0, filesFrame.height - Theme.space(32)) : naturalHeight
               contentWidth: width
               contentHeight: filesColumn.implicitHeight
               clip: true
