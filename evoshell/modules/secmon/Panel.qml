@@ -46,8 +46,10 @@ Panel {
   readonly property string findingsFooter: Model.findingsFooter(data, displayFindings.length)
   readonly property int openCount: Model.openCount(data)
   readonly property int issueCount: Model.issueCount(data)
-  readonly property var displayTargets: Model.statTargets(data)
-  readonly property int statCount: displayTargets.length
+  readonly property var displayHosts: Model.hostTargets(data)
+  readonly property var cfTarget: Model.cloudflareTarget(data)
+  readonly property var auditStat: Model.auditTarget(data)
+  readonly property int bottomRowCount: (cfTarget ? 1 : 0) + (data && data.network ? 1 : 0) + (auditStat ? 1 : 0)
   readonly property string glyphAgent: String.fromCodePoint(0xF06A9)
   readonly property string glyphHide: String.fromCodePoint(0xF0208)
   property string hideError: ""
@@ -295,27 +297,49 @@ Panel {
             wrapMode: Text.WordWrap
           }
 
-          Grid {
-            visible: root.displayTargets.length > 0 || !!(root.data && root.data.network)
+          Column {
+            visible: root.displayHosts.length > 0 || root.bottomRowCount > 0
             width: parent.width
-            columns: 3
-            columnSpacing: Theme.space(12)
-            rowSpacing: Theme.space(10)
+            spacing: Theme.space(10)
 
-            Repeater {
-              model: root.displayTargets
+            Row {
+              visible: root.displayHosts.length > 0
+              width: parent.width
+              spacing: Theme.space(10)
 
-              TargetTile {
-                required property var modelData
-                width: (column.width - Theme.space(12) * 2) / 3
-                target: modelData
+              Repeater {
+                model: root.displayHosts
+
+                TargetTile {
+                  required property var modelData
+                  width: (column.width - Theme.space(10) * (root.displayHosts.length - 1)) / Math.max(1, root.displayHosts.length)
+                  target: modelData
+                }
               }
             }
 
-            NetworkTile {
-              visible: !!(root.data && root.data.network)
-              width: (column.width - Theme.space(12) * 2) / 3
-              network: root.data ? root.data.network : null
+            Row {
+              visible: root.bottomRowCount > 0
+              width: parent.width
+              spacing: Theme.space(10)
+
+              TargetTile {
+                visible: !!root.cfTarget
+                width: (column.width - Theme.space(10) * (root.bottomRowCount - 1)) / Math.max(1, root.bottomRowCount)
+                target: root.cfTarget
+              }
+
+              NetworkTile {
+                visible: !!(root.data && root.data.network)
+                width: (column.width - Theme.space(10) * (root.bottomRowCount - 1)) / Math.max(1, root.bottomRowCount)
+                network: root.data ? root.data.network : null
+              }
+
+              AuditTile {
+                visible: !!root.auditStat
+                width: (column.width - Theme.space(10) * (root.bottomRowCount - 1)) / Math.max(1, root.bottomRowCount)
+                audit: root.auditStat
+              }
             }
           }
 
@@ -653,6 +677,105 @@ Panel {
     PanelToolTip {
       visible: netMouse.containsMouse
       text: Model.networkTooltip(netTile.network)
+      fontFamily: root.fontFamily
+    }
+  }
+
+  component AuditTile: Item {
+    id: auditTile
+    property var audit: null
+    readonly property bool failed: !!audit && !audit.ok
+    readonly property int openCount: audit ? (Number(audit.open) || 0) : 0
+    readonly property color valueColor: failed
+      ? root.urgent
+      : (openCount > 0 ? root.severityColor(audit.worst) : root.accent)
+
+    implicitHeight: Theme.font.heading + Theme.space(56)
+
+    Rectangle {
+      id: auditFrame
+      anchors.fill: parent
+      anchors.topMargin: auditLegend.height / 2
+      color: auditMouse.containsMouse ? Theme.withOpacity(root.foreground, 0.06) : "transparent"
+      radius: Theme.space(8)
+      border.width: 1
+      border.color: auditTile.failed
+        ? Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.9)
+        : Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
+      antialiasing: true
+    }
+
+    Item {
+      id: auditLegend
+      x: Theme.space(10)
+      width: auditLegendText.implicitWidth + Theme.space(8)
+      height: Math.max(1, auditLegendText.implicitHeight)
+
+      Rectangle {
+        anchors.fill: parent
+        color: Theme.popups.background
+      }
+
+      Text {
+        id: auditLegendText
+        x: Theme.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: "audit"
+        color: auditTile.failed ? root.urgent : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.caption
+        font.bold: true
+      }
+    }
+
+    Column {
+      anchors.centerIn: auditFrame
+      width: auditFrame.width - Theme.space(12)
+      spacing: Theme.space(1)
+
+      Text {
+        width: parent.width
+        textFormat: Text.PlainText
+        text: auditTile.failed ? "!" : String(auditTile.openCount)
+        color: auditTile.valueColor
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.display
+        font.bold: true
+        horizontalAlignment: Text.AlignHCenter
+        elide: Text.ElideRight
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: Theme.font.body
+      }
+
+      Text {
+        width: parent.width
+        visible: text !== ""
+        textFormat: Text.PlainText
+        text: auditTile.failed
+          ? "failed"
+          : (auditTile.audit && auditTile.audit.auditedAt
+            ? Model.formatAgo(auditTile.audit.auditedAt)
+            : "grok")
+        color: auditTile.failed ? root.urgent : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.caption
+        horizontalAlignment: Text.AlignHCenter
+        elide: Text.ElideRight
+      }
+    }
+
+    MouseArea {
+      id: auditMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: root.openReport("audit")
+    }
+
+    PanelToolTip {
+      visible: auditMouse.containsMouse
+      text: Model.auditTooltip(auditTile.audit)
       fontFamily: root.fontFamily
     }
   }

@@ -28,6 +28,7 @@ function emptyData() {
     targets: [],
     apps: null,
     network: null,
+    audit: null,
     findings: []
   }
 }
@@ -57,7 +58,21 @@ function parsePayload(raw) {
     targets: Array.isArray(json.targets) ? json.targets : [],
     apps: parseApps(json.apps),
     network: parseNetwork(json.network),
+    audit: parseAudit(json.audit),
     findings: Array.isArray(json.findings) ? json.findings : []
+  }
+}
+
+function parseAudit(a) {
+  if (!a || typeof a !== "object" || !a.auditedAt) return null
+  return {
+    auditedAt: String(a.auditedAt || ""),
+    model: plain(a.model || "grok-4.7", 40),
+    ok: a.ok === true,
+    error: plain(a.error || "", 200),
+    summary: plain(a.summary || "", 320),
+    findingCount: Number(a.findingCount) || 0,
+    durationMs: Number(a.durationMs) || 0
   }
 }
 
@@ -244,6 +259,7 @@ function withoutFinding(data, fingerprint, firstSeen) {
     targets: targets,
     apps: apps,
     network: data.network || null,
+    audit: data.audit || null,
     findings: findings
   }
 }
@@ -291,21 +307,67 @@ function targetRank(name) {
   return i < 0 ? TARGET_ORDER.length : i
 }
 
-// Host tiles. Shopify, apps, network, and audit are rendered outside the host tile row.
-// Cloudflare ignores low (and info): the box is the medium-and-above findings.
-function statTargets(data) {
+// Top row: Linux hosts (shed, laptop, zotac, pie).
+function hostTargets(data) {
   var rows = data && Array.isArray(data.targets) ? data.targets : []
   var out = []
   for (var i = 0; i < rows.length; i++) {
     var t = rows[i]
-    if (!t || t.name === "shopify" || t.name === "apps" || t.name === "network" || t.name === "audit") continue
-    if (t.name === "cloudflare") out.push(cloudflareStat(data, t))
-    else out.push(t)
+    if (!t || t.name === "shopify" || t.name === "apps" || t.name === "cloudflare" || t.name === "network" || t.name === "audit") continue
+    out.push(t)
   }
   out.sort(function (a, b) {
     var d = targetRank(a && a.name) - targetRank(b && b.name)
     return d !== 0 ? d : String(a && a.name || "").localeCompare(String(b && b.name || ""))
   })
+  return out
+}
+
+function cloudflareTarget(data) {
+  var rows = data && Array.isArray(data.targets) ? data.targets : []
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i] && rows[i].name === "cloudflare") return cloudflareStat(data, rows[i])
+  }
+  return null
+}
+
+function auditTarget(data) {
+  var rows = data && Array.isArray(data.targets) ? data.targets : []
+  var target = null
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i] && rows[i].name === "audit") { target = rows[i]; break }
+  }
+  var snap = data && data.audit ? data.audit : null
+  if (!target && !snap) return null
+  var open = target ? (Number(target.open) || 0) : (snap ? (Number(snap.findingCount) || 0) : 0)
+  return {
+    open: open,
+    worst: target ? String(target.worst || "info") : (open > 0 ? "medium" : "info"),
+    ok: snap ? snap.ok : !(target && Number(target.failures) > 0),
+    error: (snap && snap.error) || (target && target.error) || "",
+    summary: snap ? snap.summary : "",
+    model: snap ? snap.model : "grok-4.7",
+    auditedAt: (snap && snap.auditedAt) || (target && target.lastSuccess) || ""
+  }
+}
+
+function auditTooltip(a) {
+  if (!a) return "AI security audit"
+  var parts = []
+  if (!a.ok) parts.push("Audit failed: " + (a.error || "error"))
+  else if (a.summary) parts.push(a.summary)
+  else parts.push(a.open === 0 ? "No novel findings" : a.open + " open finding(s)")
+  var when = formatAgo(a.auditedAt)
+  if (when) parts.push(a.model + " · " + when)
+  parts.push("click for audit report")
+  return parts.join(" · ")
+}
+
+// Host tiles (legacy helper).
+function statTargets(data) {
+  var out = hostTargets(data)
+  var cf = cloudflareTarget(data)
+  if (cf) out.push(cf)
   return out
 }
 
@@ -417,6 +479,7 @@ function targetAnchor(reportUrl, target) {
   var t = String(target || "").replace(/[^A-Za-z0-9_-]/g, "")
   if (!t) return base
   if (t === "network") return base + "#network"
+  if (t === "audit") return base + "#audit"
   return base + "/t/" + t
 }
 
