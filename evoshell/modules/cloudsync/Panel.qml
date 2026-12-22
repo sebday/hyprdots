@@ -215,6 +215,7 @@ Panel {
 
   function setFolderIncluded(folder, included) {
     if (!settingsPair || !folder || folderProc.running) return
+    folderError = ""
     folderProc.command = ["bash", statusScript, "set-folder", settingsPair, String(folder), included ? "include" : "exclude"]
     folderProc.running = true
   }
@@ -1203,7 +1204,7 @@ Panel {
       verticalAlignment: Text.AlignVCenter
       textFormat: Text.PlainText
       text: folderRow.name
-      color: folderMouse.containsMouse ? root.accent : root.foreground
+      color: (folderMouse.containsMouse || folderSwitch.containsMouse) ? root.accent : root.foreground
       font.family: root.fontFamily
       font.pixelSize: Theme.font.body
       elide: Text.ElideRight
@@ -1250,11 +1251,13 @@ Panel {
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
       checked: folderRow.included
-      interactive: false
+      busy: !folderRow.enabled
+      interactive: folderRow.enabled
       cursorRing: false
       foreground: root.foreground
       accent: root.accent
       trackHeight: Theme.space(16)
+      onToggled: folderRow.clicked()
     }
 
     MouseArea {
