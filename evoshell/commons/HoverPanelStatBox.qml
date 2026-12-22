@@ -86,7 +86,7 @@ Item {
                         Text {
                             text: root.icon
                             color: root.iconColor
-                            font.family: Theme.fontFamily
+                            font.family: Theme.iconFontFamily
                             font.pixelSize: root.iconFontSize
                             Layout.alignment: Qt.AlignVCenter
                             Layout.topMargin: 1

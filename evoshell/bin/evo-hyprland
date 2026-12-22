@@ -46,6 +46,7 @@ looks_json() {
     local active_opacity="$4"
     local inactive_opacity="$5"
     local wallpaper_on="$6"
+    local window_mode="${7:-false}"
     local rounding=0
     if [[ "$rounding_on" == "true" ]]; then
         rounding=$ROUNDING_ON
@@ -56,6 +57,7 @@ looks_json() {
         --argjson gapsOn "$([[ "$gaps_on" == true ]] && echo true || echo false)" \
         --argjson animationsOn "$([[ "$animations_on" == true ]] && echo true || echo false)" \
         --argjson wallpaperAnimationsOn "$([[ "$wallpaper_on" == true ]] && echo true || echo false)" \
+        --argjson windowMode "$([[ "$window_mode" == true ]] && echo true || echo false)" \
         --arg activeOpacity "$active_opacity" \
         --arg inactiveOpacity "$inactive_opacity" \
         '{
@@ -64,6 +66,7 @@ looks_json() {
             gapsOn: $gapsOn,
             animationsOn: $animationsOn,
             wallpaperAnimationsOn: $wallpaperAnimationsOn,
+            windowMode: $windowMode,
             activeOpacity: ($activeOpacity | tonumber),
             inactiveOpacity: ($inactiveOpacity | tonumber)
         }'
@@ -100,7 +103,8 @@ write_state() {
     local active_opacity="$4"
     local inactive_opacity="$5"
     local wallpaper_on="$6"
-    looks_json "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$wallpaper_on" >"$LOOKS_JSON"
+    local window_mode="${7:-false}"
+    looks_json "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$wallpaper_on" "$window_mode" >"$LOOKS_JSON"
 }
 
 wallpaper_from_json() {
@@ -144,11 +148,13 @@ apply_live() {
     local animations_on="$3"
     local active_opacity="$4"
     local inactive_opacity="$5"
+    local window_mode="${6:-false}"
     local rounding=0
     local gaps_in=0
     local gaps_out=0
     local animations=false
-    if [[ "$rounding_on" == "true" ]]; then
+    # Window mode keeps compositor corners square. roundingOn still drives the shell UI.
+    if [[ "$rounding_on" == "true" && "$window_mode" != "true" ]]; then
         rounding=$ROUNDING_ON
     fi
     if [[ "$gaps_on" == "true" ]]; then
@@ -202,7 +208,8 @@ apply-saved)
         "$(bool_from_json gapsOn "$current")" \
         "$(bool_from_json animationsOn "$current")" \
         "$(jq -r '.activeOpacity' <<<"$current")" \
-        "$(jq -r '.inactiveOpacity' <<<"$current")"
+        "$(jq -r '.inactiveOpacity' <<<"$current")" \
+        "$(bool_from_json windowMode "$current")"
     apply_wallpaper "$(wallpaper_from_json "$current")"
     ;;
 apply-wallpaper)
@@ -229,6 +236,7 @@ set)
     gaps_on="$(bool_from_json gapsOn "$current")"
     animations_on="$(bool_from_json animationsOn "$current")"
     wallpaper_on="$(wallpaper_from_json "$current")"
+    window_mode="$(bool_from_json windowMode "$current")"
     active_opacity="$(jq -r '.activeOpacity' <<<"$current")"
     inactive_opacity="$(jq -r '.inactiveOpacity' <<<"$current")"
     if [[ "$key" == "active" ]]; then
@@ -236,13 +244,13 @@ set)
     else
         inactive_opacity="$(percent_to_opacity "$value")"
     fi
-    write_state "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$wallpaper_on"
-    apply_live "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity"
+    write_state "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$wallpaper_on" "$window_mode"
+    apply_live "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$window_mode"
     read_state
     ;;
 toggle)
     key="${2:-}"
-    [[ "$key" =~ ^(rounding|gaps|animations|wallpaper)$ ]] || {
+    [[ "$key" =~ ^(rounding|gaps|animations|wallpaper|window-mode|windowMode)$ ]] || {
         echo "unknown key: $key" >&2
         exit 1
     }
@@ -251,6 +259,7 @@ toggle)
     gaps_on="$(bool_from_json gapsOn "$current")"
     animations_on="$(bool_from_json animationsOn "$current")"
     wallpaper_on="$(wallpaper_from_json "$current")"
+    window_mode="$(bool_from_json windowMode "$current")"
     active_opacity="$(jq -r '.activeOpacity' <<<"$current")"
     inactive_opacity="$(jq -r '.inactiveOpacity' <<<"$current")"
     case "$key" in
@@ -266,17 +275,32 @@ toggle)
     wallpaper)
         if [[ "$wallpaper_on" == "true" ]]; then wallpaper_on="false"; else wallpaper_on="true"; fi
         ;;
+    window-mode|windowMode)
+        if [[ "$window_mode" == "true" ]]; then
+            window_mode="false"
+        else
+            window_mode="true"
+            rounding_on="true"
+            gaps_on="true"
+            active_opacity="1.00"
+            inactive_opacity="1.00"
+        fi
+        ;;
     esac
-    write_state "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$wallpaper_on"
-    apply_live "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity"
+    write_state "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$wallpaper_on" "$window_mode"
+    if [[ "$key" == "window-mode" || "$key" == "windowMode" ]]; then
+        hyprctl reload >/dev/null 2>&1 || true
+    else
+        apply_live "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$window_mode"
+    fi
     if [[ "$key" == "wallpaper" || ( "$key" == "animations" && "$animations_on" == "true" ) ]]; then
         apply_wallpaper "$wallpaper_on"
     fi
     read_state
     ;;
 reset)
-    write_state "false" "false" "true" "$DEFAULT_ACTIVE_OPACITY" "$DEFAULT_INACTIVE_OPACITY" "true"
-    apply_live "false" "false" "true" "$DEFAULT_ACTIVE_OPACITY" "$DEFAULT_INACTIVE_OPACITY"
+    write_state "false" "false" "true" "$DEFAULT_ACTIVE_OPACITY" "$DEFAULT_INACTIVE_OPACITY" "true" "false"
+    apply_live "false" "false" "true" "$DEFAULT_ACTIVE_OPACITY" "$DEFAULT_INACTIVE_OPACITY" "false"
     apply_wallpaper "true"
     read_state
     ;;

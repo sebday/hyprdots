@@ -473,7 +473,7 @@ Item {
           return true
         return hyprWorkspace.id === root.summonedWorkspaceId
       }
-      readonly property bool wantShown: emptyHere || summonedHere
+      readonly property bool wantShown: !Theme.windowMode && (emptyHere || summonedHere)
       // Glass only while the dock is covering windows. An empty workspace
       // leaves the icons on the wallpaper.
       readonly property bool frosted: summonedHere && !workspaceEmpty

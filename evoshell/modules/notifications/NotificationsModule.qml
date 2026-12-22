@@ -170,7 +170,7 @@ Item {
                     textFormat: Text.PlainText
                     text: "󰂚"
                     color: Theme.foreground
-                    font.family: Theme.fontFamily
+                    font.family: Theme.iconFontFamily
                     font.pixelSize: Theme.font.display
                     opacity: 0.92
                 }

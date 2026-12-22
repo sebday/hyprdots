@@ -70,6 +70,17 @@ Item {
         Toggle {
             Layout.fillWidth: true
             compact: true
+            label: "Window mode"
+            titleSize: Theme.fontSizeS
+            visible: root.rowVisible(["Window mode", "Floating", "Taskbar", "Window"])
+            checked: module.windowMode
+            enabled: module.hyprReady && !module.settingsBusy
+            onClicked: module.toggleHypr("window-mode")
+        }
+
+        Toggle {
+            Layout.fillWidth: true
+            compact: true
             label: "Border radius"
             titleSize: Theme.fontSizeS
             visible: root.rowVisible(["Border radius", "Window"])
@@ -125,6 +136,73 @@ Item {
         Text {
             Layout.fillWidth: true
             Layout.topMargin: Theme.spacingS
+            visible: root.fontSectionVisible()
+            text: "Font"
+            color: Theme.foreground
+            opacity: Theme.opacityMuted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.font.caption
+            font.bold: true
+        }
+
+        Column {
+            Layout.fillWidth: true
+            spacing: Theme.space(2)
+            visible: root.fontSectionVisible()
+
+            Repeater {
+                model: module && module.fontFamilies ? module.fontFamilies : []
+                delegate: Rectangle {
+                    id: fontRow
+                    required property string modelData
+                    property bool keyboardSelected: false
+                    readonly property bool settingsNavActivate: true
+                    readonly property bool selected: module && String(module.fontFamily || "") === modelData
+                    width: parent.width
+                    height: Theme.space(26)
+                    radius: Theme.radiusM
+                    visible: root.rowVisible(["Font", modelData])
+                    color: selected || keyboardSelected || fontMouse.containsMouse
+                        ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, selected ? 0.22 : 0.12)
+                        : "transparent"
+                    opacity: module && module.fontReady && !module.settingsBusy ? 1 : Theme.opacityDisabled
+
+                    signal clicked()
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: Theme.space(6)
+                        anchors.rightMargin: Theme.space(6)
+                        text: fontRow.modelData
+                        color: fontRow.selected ? Theme.accent : Theme.foreground
+                        font.family: fontRow.modelData
+                        font.pixelSize: Theme.font.caption
+                        font.bold: fontRow.selected
+                        elide: Text.ElideRight
+                    }
+
+                    MouseArea {
+                        id: fontMouse
+                        anchors.fill: parent
+                        enabled: module && module.fontReady && !module.settingsBusy
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: fontRow.clicked()
+                    }
+
+                    onClicked: {
+                        if (module)
+                            module.setFontFamily(modelData)
+                    }
+                }
+            }
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spacingS
             visible: root.barSectionVisible()
             text: "Bar"
             color: Theme.foreground
@@ -155,6 +233,17 @@ Item {
                 }
             }
         }
+    }
+
+    function fontSectionVisible() {
+        if (root.rowVisible(["Font"]))
+            return true
+        var rows = module && module.fontFamilies ? module.fontFamilies : []
+        for (var i = 0; i < rows.length; i++) {
+            if (root.rowVisible([String(rows[i] || "")]))
+                return true
+        }
+        return false
     }
 
     function barSectionVisible() {

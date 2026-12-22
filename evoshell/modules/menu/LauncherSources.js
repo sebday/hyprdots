@@ -79,6 +79,17 @@ function settingsActions(state) {
     return [
         {
             kind: "setting",
+            id: "toggle-window-mode",
+            name: "Toggle window mode",
+            icon: "󰖯",
+            keywords: ["window", "mode", "floating", "tiling", "taskbar", "looks"],
+            accessory: onOff(state.windowMode === true),
+            action: "toggleHypr",
+            arg: "window-mode",
+            section: "Settings"
+        },
+        {
+            kind: "setting",
             id: "toggle-gaps",
             name: "Toggle gaps",
             icon: "󰩌",

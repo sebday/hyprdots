@@ -51,6 +51,9 @@ local function evoshell_looks()
 	return looks
 end
 
+local mode = require("mode")
+local window_mode = mode.window_mode
+
 local looks = evoshell_looks()
 
 hl.config({
@@ -62,26 +65,32 @@ hl.config({
         gaps_in = looks.gaps_in,
         gaps_out = looks.gaps_out,
         border_size = 2,
-        resize_on_border = false,
+        resize_on_border = window_mode,
+        extend_border_grab_area = window_mode and 12 or 15,
+        hover_icon_on_border = window_mode,
         allow_tearing = false,
         layout = "dwindle",
     },
 
     decoration = {
-        rounding = looks.rounding,
-        active_opacity = looks.active_opacity,
-        inactive_opacity = looks.inactive_opacity,
+        rounding = window_mode and 0 or looks.rounding,
+        active_opacity = window_mode and 1.0 or looks.active_opacity,
+        inactive_opacity = window_mode and 1.0 or looks.inactive_opacity,
         fullscreen_opacity = 1,
         shadow = {
-            enabled = false,
-            range = 4,
+            enabled = window_mode,
+            range = window_mode and 12 or 4,
             render_power = 3,
-            color = 0xee1a1a1a,
+            color = window_mode and 0x66000000 or 0xee1a1a1a,
         },
         blur = {
-            enabled = true,
+            enabled = not window_mode,
             passes = 2,
         },
+    },
+
+    cursor = {
+        no_warps = window_mode,
     },
 
     animations = {
@@ -101,6 +110,7 @@ hl.config({
         disable_hyprland_logo = true,
         disable_splash_rendering = true,
         background_color = 0x0a0e19,
+        on_focus_under_fullscreen = window_mode and 2 or 0,
     },
 
     binds = {

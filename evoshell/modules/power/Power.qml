@@ -33,6 +33,8 @@ Item {
 
   readonly property var actions: [
     { name: "Lock", icon: "󰌾", command: [evo, "system", "lock"] },
+    { name: "Sleep", icon: "󰤄", command: ["systemctl", "suspend"] },
+    { name: "Log out", icon: "󰍃", command: ["hyprctl", "dispatch", "hl.dsp.exit()"] },
     { name: "Reboot", icon: "󰜉", command: [evo, "system", "reboot"] },
     { name: "Shutdown", icon: "󰐥", command: [evo, "system", "shutdown"] }
   ]
@@ -179,7 +181,7 @@ Item {
                     anchors.centerIn: parent
                     text: cell.modelData.icon
                     color: cell.hot ? Theme.accent : Theme.foreground
-                    font.family: Theme.fontFamily
+                    font.family: Theme.iconFontFamily
                     font.pixelSize: Theme.space(36)
                   }
                 }

@@ -78,7 +78,7 @@ Item {
 
   TextMetrics {
     id: iconMetrics
-    font.family: root.fontFamily
+    font.family: Theme.iconFontFamily
     font.pixelSize: root.fontSize
     text: root.leadingIcon
   }
@@ -102,7 +102,7 @@ Item {
         textFormat: Text.PlainText
         text: root.leadingIcon
         color: root.labelColor
-        font.family: root.fontFamily
+        font.family: Theme.iconFontFamily
         font.pixelSize: root.fontSize
         renderType: Text.NativeRendering
 

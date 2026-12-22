@@ -17,19 +17,24 @@ Item {
 
     readonly property string hyprScript: Util.evoshellScript(Quickshell.env("HOME"), shell, "evo-hyprland")
     readonly property string barScript: Util.evoshellScript(Quickshell.env("HOME"), shell, "evo-layout")
+    readonly property string fontScript: Util.evoshellScript(Quickshell.env("HOME"), shell, "evo-font")
 
     property bool roundingOn: false
     property bool gapsOn: false
     property bool animationsOn: false
     property bool wallpaperAnimationsOn: true
+    property bool windowMode: false
     property int activeOpacityPercent: 97
     property int inactiveOpacityPercent: 88
     property bool fieldsetRoundingOn: true
     property bool hyprReady: false
     property bool uiReady: false
+    property bool fontReady: false
+    property string fontFamily: Theme.fontFamily
+    property var fontFamilies: []
     property var barModuleRows: []
     readonly property bool settingsBusy: hyprToggleProc.running || hyprSetProc.running
-        || uiToggleProc.running
+        || uiToggleProc.running || fontSetProc.running
     readonly property bool active: host && host.opened
         && (host.activeModule === "settings" || host.settingsEmbedded === true)
 
@@ -245,6 +250,16 @@ Item {
             Theme.reloadLooks()
         })
         runJsonScript(["bash", barScript, "ui", "get"], function(text) { root.parseUiState(text) })
+        runJsonScript(["bash", fontScript, "get"], function(text) { root.parseFontState(text) })
+        runJsonScript(["bash", fontScript, "list"], function(text) { root.parseFontList(text) })
+    }
+
+    function setFontFamily(family) {
+        var next = String(family || "").trim()
+        if (!fontReady || settingsBusy || next === "" || next === root.fontFamily)
+            return
+        fontSetProc.family = next
+        fontSetProc.running = true
     }
 
     function toggleHypr(key) {
@@ -279,6 +294,8 @@ Item {
         var market = entry && entry.market ? String(entry.market).toUpperCase() : ""
         if (id === "evo.stocks" && market)
             return market
+        if (id === "evo.notifications" || id === "evo.notification" || id === "evo.panels.notifications")
+            return "Notifications"
         var meta = shell && shell.pluginTable ? shell.pluginTable[id] : null
         var manifest = meta && meta.manifest ? meta.manifest : null
         var widget = manifest && manifest.barWidget ? manifest.barWidget : null
@@ -387,6 +404,7 @@ Item {
             root.gapsOn = data.gapsOn === true
             root.animationsOn = data.animationsOn === true
             root.wallpaperAnimationsOn = data.wallpaperAnimationsOn !== false
+            root.windowMode = data.windowMode === true
             root.activeOpacityPercent = Math.round(Number(data.activeOpacity || 0.97) * 100)
             root.inactiveOpacityPercent = Math.round(Number(data.inactiveOpacity || 0.88) * 100)
             root.hyprReady = true
@@ -402,6 +420,34 @@ Item {
             root.uiReady = true
         } catch (e) {
             root.uiReady = false
+        }
+    }
+
+    function parseFontState(raw) {
+        try {
+            var data = JSON.parse(String(raw || "{}"))
+            var family = String(data.family || "").trim()
+            if (family !== "")
+                root.fontFamily = family
+            root.fontReady = family !== ""
+        } catch (e) {
+            root.fontReady = false
+        }
+    }
+
+    function parseFontList(raw) {
+        try {
+            var data = JSON.parse(String(raw || "{}"))
+            var families = Array.isArray(data.families) ? data.families : []
+            var out = []
+            for (var i = 0; i < families.length; i++) {
+                var name = String(families[i] || "").trim()
+                if (name !== "")
+                    out.push(name)
+            }
+            root.fontFamilies = out
+        } catch (e) {
+            root.fontFamilies = []
         }
     }
 
@@ -439,6 +485,15 @@ Item {
             onStreamFinished: root.parseUiState(text)
         }
         onExited: Theme.reloadUi()
+    }
+
+    Process {
+        id: fontSetProc
+        property string family: ""
+        command: ["bash", root.fontScript, "set", "family", fontSetProc.family]
+        stdout: StdioCollector {
+            onStreamFinished: root.parseFontState(text)
+        }
     }
 
     implicitHeight: parent && parent.height > 0 ? parent.height : looksTabScroll.implicitHeight

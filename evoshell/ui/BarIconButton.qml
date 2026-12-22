@@ -35,7 +35,7 @@ WidgetButton {
       anchors.fill: parent
       visible: root.iconComponent === null
       text: root.text
-      fontFamily: root.fontFamily
+      fontFamily: Theme.iconFontFamily
       fontSize: root.fontSize
       color: root.active && root.useActiveColor ? root.activeColor : root.foreground
       rotation: root.textRotation

@@ -546,7 +546,7 @@ Item {
                     textFormat: Text.PlainText
                     text: root.isWifi ? "󰖩" : "󰈀"
                     color: root.downloadHot ? Theme.green : Theme.foreground
-                    font.family: Theme.fontFamily
+                    font.family: Theme.iconFontFamily
                     font.pixelSize: Theme.font.display
                     opacity: root.downloadHot ? root.heroFlash : 0.92
                 }

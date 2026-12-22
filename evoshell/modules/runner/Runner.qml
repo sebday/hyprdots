@@ -42,10 +42,103 @@ Item {
     property bool animationsOn: false
     property bool wallpaperAnimationsOn: true
     property bool roundingOn: false
+    property bool windowMode: false
     property bool fieldsetRoundingOn: true
 
     readonly property string home: Quickshell.env("HOME")
+    readonly property string userName: Quickshell.env("USER") || "user"
+    readonly property string evo: home + "/.local/bin/evo"
     readonly property string terminal: Quickshell.env("EVOSHELL_TERMINAL") || "ghostty"
+    readonly property bool isStartMenu: Theme.windowMode
+    readonly property bool showAppGrid: isStartMenu && String(query || "").trim() === ""
+    readonly property int startPinCount: {
+        var _rev = DockPins.entriesRevision
+        var pins = Array.isArray(DockPins.pins) ? DockPins.pins : []
+        var count = 0
+        var seen = ({})
+        for (var i = 0; i < pins.length; i++) {
+            var entry = DockPins.lookupEntry(pins[i])
+            var key = entry ? DockPins.pinKey(entry.id) : ""
+            if (!key || seen[key])
+                continue
+            seen[key] = true
+            count++
+        }
+        return count
+    }
+    readonly property var startGridApps: {
+        var _rev = DockPins.entriesRevision
+        var list = Array.isArray(cachedApps) ? cachedApps : []
+        var byId = ({})
+        for (var n = 0; n < list.length; n++) {
+            var cached = list[n]
+            if (cached && cached.id)
+                byId[DockPins.pinKey(cached.id)] = cached
+        }
+        var priority = ["brave-browser", "thunar", "ghostty", "libreoffice", "vlc", "mpv", "spotify", "gimp", "imv"]
+        var picked = []
+        var seen = ({})
+        var pins = Array.isArray(DockPins.pins) ? DockPins.pins : []
+        for (var p = 0; p < pins.length; p++) {
+            var pinEntry = DockPins.lookupEntry(pins[p])
+            if (!pinEntry || !pinEntry.id)
+                continue
+            if (hiddenStartMenuApp(pinEntry.id, pinEntry.name))
+                continue
+            var pinKey = DockPins.pinKey(pinEntry.id)
+            if (!pinKey || seen[pinKey])
+                continue
+            var pinnedApp = byId[pinKey]
+            if (!pinnedApp) {
+                pinnedApp = {
+                    kind: "app",
+                    name: String(pinEntry.name || pinEntry.id),
+                    id: pinEntry.id,
+                    entryRef: pinEntry,
+                    iconSource: appIconMap[pinEntry.id] || Util.iconSourceForName(String(pinEntry.icon || "")) || ""
+                }
+            }
+            seen[pinKey] = true
+            picked.push(pinnedApp)
+        }
+        var pinCount = picked.length
+        function score(app) {
+            var id = String(app && app.id || "").toLowerCase()
+            var name = String(app && app.name || "").toLowerCase()
+            for (var s = 0; s < priority.length; s++) {
+                if (id.indexOf(priority[s]) >= 0 || name.indexOf(priority[s]) >= 0)
+                    return 1000 - s * 10
+            }
+            var runs = Number(programRunCounts[app.id] || 0)
+            return runs > 0 ? 500 + runs : 0
+        }
+        var copy = list.slice().sort(function(a, b) {
+            var sa = score(a), sb = score(b)
+            if (sa !== sb) return sb - sa
+            return String(a.name || "").localeCompare(String(b.name || ""))
+        })
+        var limit = Math.max(24, pinCount)
+        for (var i = 0; i < copy.length && picked.length < limit; i++) {
+            var app = copy[i]
+            if (!app || !app.id)
+                continue
+            if (hiddenStartMenuApp(app.id, app.name))
+                continue
+            var key = DockPins.pinKey(app.id)
+            if (!key || seen[key])
+                continue
+            seen[key] = true
+            picked.push(app)
+        }
+        return picked
+    }
+    readonly property var startPowerActions: [
+        { label: "Lock", icon: "󰌾", cmd: [evo, "system", "lock"] },
+        { label: "Sleep", icon: "󰤄", cmd: ["systemctl", "suspend"] },
+        { label: "Log out", icon: "󰍃", cmd: ["hyprctl", "dispatch", "hl.dsp.exit()"] },
+        { label: "Restart", icon: "󰜉", cmd: [evo, "system", "reboot"] },
+        { label: "Shut down", icon: "󰐥", cmd: [evo, "system", "shutdown"] }
+    ]
     readonly property string hyprScript: Util.evoshellScript(home, shell, "evo-hyprland")
     readonly property string barScript: Util.evoshellScript(home, shell, "evo-layout")
     readonly property string programRunsPath: Util.statePath(home, "menu-program-runs.json")
@@ -58,6 +151,7 @@ Item {
         animationsOn: animationsOn,
         wallpaperAnimationsOn: wallpaperAnimationsOn,
         roundingOn: roundingOn,
+        windowMode: windowMode,
         fieldsetRoundingOn: fieldsetRoundingOn
     })
     readonly property var results: LauncherSources.buildRoot(
@@ -75,6 +169,24 @@ Item {
         if (count <= 0)
             return 0
         return count * Theme.launcherRowHeight + (count - 1) * 2
+    }
+
+    function hiddenStartMenuApp(id, name) {
+        var key = String(id || "").trim().toLowerCase().replace(/\.desktop$/, "")
+        var label = String(name || "").trim().toLowerCase()
+        if (key === "thunar-bulk-rename" || label === "bulk rename")
+            return true
+        if (key === "thunar-settings" || label === "thunar preferences")
+            return true
+        if (key === "xfce4-about" || label === "about xfce")
+            return true
+        if (key === "btop" || label === "btop" || label === "btop++")
+            return true
+        if (key === "nvtop" || label === "nvtop")
+            return true
+        if (key === "qv4l2" || label === "qt v4l2 test utility" || label === "qt test utility")
+            return true
+        return false
     }
 
     // Snapshot the pointer once the card has landed. Hover stays off until
@@ -450,6 +562,7 @@ Item {
             animationsOn = data.animationsOn === true
             wallpaperAnimationsOn = data.wallpaperAnimationsOn !== false
             roundingOn = data.roundingOn === true
+            windowMode = data.windowMode === true
         } catch (e) {
         }
     }
@@ -611,11 +724,18 @@ Item {
         Rectangle {
             id: card
             z: 1
-            width: Theme.hoverPanelWidthWide
-            anchors.centerIn: parent
+            width: root.isStartMenu
+                ? Math.min(panel.width - Theme.space(24), Math.max(Theme.hoverPanelWidthWide, Theme.space(560)))
+                : Theme.hoverPanelWidthWide
+            x: root.isStartMenu ? Theme.space(10) : Math.round((panel.width - width) / 2)
+            y: root.isStartMenu
+                ? Math.max(Theme.space(10), panel.height - height - Theme.barHeight - Theme.space(10))
+                : Math.round((panel.height - height) / 2)
             height: cardColumn.implicitHeight + Theme.launcherPad * 2
             transform: Translate {
-                y: -root.slide * (card.parent.height / 2 + card.height / 2)
+                y: root.isStartMenu
+                    ? root.slide * (card.height + Theme.barHeight + Theme.space(24))
+                    : -root.slide * (card.parent.height / 2 + card.height / 2)
             }
             radius: Theme.cornerRadius
             color: Theme.background
@@ -651,7 +771,7 @@ Item {
                             width: parent.width
                             elide: Text.ElideRight
                             visible: searchField.text.length === 0
-                            text: "Run…"
+                            text: root.isStartMenu ? "Search apps, files, or calculate…" : "Run…"
                             color: Theme.foreground
                             opacity: Theme.opacityMuted
                             font.family: Theme.fontFamily
@@ -720,11 +840,112 @@ Item {
                     }
                 }
 
+                // Start Menu App Grid (shown in Window mode when query is empty)
+                Text {
+                    visible: root.showAppGrid && root.startPinCount > 0
+                    width: cardColumn.width
+                    textFormat: Text.PlainText
+                    text: "Pinned"
+                    color: Theme.foreground
+                    opacity: Theme.opacityMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font.caption
+                    font.bold: true
+                }
+
+                Flickable {
+                    id: appGridFlick
+                    visible: root.showAppGrid && root.startGridApps.length > 0
+                    width: cardColumn.width
+                    height: Math.min(Theme.space(340), appGrid.implicitHeight + Theme.space(4))
+                    contentWidth: width
+                    contentHeight: appGrid.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    Grid {
+                        id: appGrid
+                        width: appGridFlick.width
+                        columns: 4
+                        spacing: Theme.space(8)
+                        readonly property real tileWidth: Math.floor((width - spacing * (columns - 1)) / columns)
+
+                        Repeater {
+                            model: root.startGridApps
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: appGrid.tileWidth
+                                height: Theme.space(78)
+                                radius: Theme.cornerRadius
+                                color: tileMouse.containsMouse
+                                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.20)
+                                    : Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.05)
+                                border.width: 1
+                                border.color: tileMouse.containsMouse
+                                    ? Theme.accent
+                                    : Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08)
+
+                                Column {
+                                    anchors.centerIn: parent
+                                    width: parent.width - Theme.space(10)
+                                    spacing: Theme.space(5)
+
+                                    Item {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: Theme.space(32)
+                                        height: Theme.space(32)
+
+                                        Image {
+                                            id: tileIcon
+                                            anchors.fill: parent
+                                            visible: status === Image.Ready && String(modelData.iconSource || "") !== ""
+                                            source: String(modelData.iconSource || "")
+                                            sourceSize.width: Theme.space(64)
+                                            sourceSize.height: Theme.space(64)
+                                            smooth: true
+                                        }
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            visible: !tileIcon.visible
+                                            textFormat: Text.PlainText
+                                            text: "󰣆"
+                                            color: Theme.accent
+                                            font.family: Theme.iconFontFamily
+                                            font.pixelSize: Theme.space(22)
+                                        }
+                                    }
+
+                                    Text {
+                                        width: parent.width
+                                        horizontalAlignment: Text.AlignHCenter
+                                        textFormat: Text.PlainText
+                                        text: String(modelData.name || modelData.id || "")
+                                        color: Theme.foreground
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font.caption
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: tileMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.runAction(modelData, "run")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 ResultList {
                     id: resultList
                     width: cardColumn.width
-                    height: root.listHeight
-                    visible: root.results.length > 0
+                    height: root.isStartMenu ? Math.min(Theme.space(340), root.listHeight) : root.listHeight
+                    visible: !root.showAppGrid && root.results.length > 0
                     entries: root.results
                     selectedIndex: root.selectedIndex
                     onIndexMoved: function(index) { root.selectedIndex = index }
@@ -734,7 +955,7 @@ Item {
                 Item {
                     width: cardColumn.width
                     height: hintRow.implicitHeight
-                    visible: root.results.length > 0 && root.actionItems.length > 0
+                    visible: !root.showAppGrid && root.results.length > 0 && root.actionItems.length > 0
 
                     ActionHintsBar {
                         id: hintRow
@@ -744,8 +965,107 @@ Item {
                         actionIndex: root.actionIndex
                         onTriggered: function(index) { root.runVisibleAction(index) }
                     }
+                }
+
+                // Session & Power footer (shown in Window mode)
+                Rectangle {
+                    visible: root.isStartMenu
+                    width: cardColumn.width
+                    height: 1
+                    color: Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.12)
+                }
+
+                Item {
+                    visible: root.isStartMenu
+                    width: cardColumn.width
+                    height: Theme.space(32)
+
+                    Row {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.space(6)
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: "󰀄"
+                            color: Theme.accent
+                            font.family: Theme.iconFontFamily
+                            font.pixelSize: Theme.font.body
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: root.userName
+                            color: Theme.foreground
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.font.bodySmall
+                            font.bold: true
+                        }
+                    }
+
+                    Row {
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.space(4)
+
+                        Repeater {
+                            model: root.startPowerActions
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                height: Theme.space(26)
+                                width: pwrRow.implicitWidth + Theme.space(12)
+                                radius: Theme.cornerRadius
+                                color: pwrMouse.containsMouse
+                                    ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
+                                    : Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.06)
+                                border.width: 1
+                                border.color: pwrMouse.containsMouse
+                                    ? Theme.accent
+                                    : Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.10)
+
+                                Row {
+                                    id: pwrRow
+                                    anchors.centerIn: parent
+                                    spacing: Theme.space(4)
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
+                                        text: modelData.icon
+                                        color: pwrMouse.containsMouse ? Theme.accent : Theme.foreground
+                                        font.family: Theme.iconFontFamily
+                                        font.pixelSize: Theme.font.caption
+                                    }
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
+                                        text: modelData.label
+                                        color: Theme.foreground
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.font.caption
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: pwrMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        var cmd = modelData.cmd
+                                        root.dismiss()
+                                        Quickshell.execDetached(cmd)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-}
 }

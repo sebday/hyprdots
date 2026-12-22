@@ -89,7 +89,7 @@ ShellRoot {
     function openDashboardOnly(id) { return router.openDashboardOnly(id) }
 
     function reloadBar() {
-        if (!registry.pluginsDiscovered)
+        if (!registry.pluginsDiscovered || !configStore.defaultConfigReady || !configStore.userConfigReady)
             return
         var key = JSON.stringify({
             id: activeBarId,

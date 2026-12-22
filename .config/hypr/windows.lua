@@ -1,3 +1,38 @@
+local window_mode = require("mode").window_mode
+
+if window_mode then
+	-- Float ordinary windows; hybrid placement then maximizes or half-tiles them.
+	hl.window_rule({
+		name = "elena-default-float",
+		match = {
+			class = "^.+$",
+		},
+		float = true,
+		center = true,
+		size = { "monitor_w * 0.78", "monitor_h * 0.80" },
+	})
+
+	-- Suppress hyprbars only on Evoshell/Quickshell windows so Brave and all normal
+	-- apps get working hyprbars minimize / maximize / close controls.
+	hl.window_rule({
+		name = "elena-no-bar-csd",
+		match = {
+			class = "^org\\.quickshell$",
+		},
+		["hyprbars:no_bar"] = true,
+	})
+
+	hl.window_rule({
+		name = "elena-brave-size",
+		match = {
+			class = "^brave-browser$",
+		},
+		float = true,
+		center = true,
+		size = { "monitor_w * 0.90", "monitor_h * 0.86" },
+	})
+end
+
 hl.window_rule({
 	name = "tag-floating-window-class",
 	match = {
@@ -237,9 +272,17 @@ local function pin_dashboard(win)
 end
 
 hl.on("window.open", function(win)
+	if window_mode then
+		if hl_elena_on_open then
+			hl_elena_on_open(win)
+		end
+		return
+	end
 	brave_app_to_floating(win)
 	pin_dashboard(win)
 end)
 
-hl.on("window.open_early", pin_dashboard)
-hl.on("window.title", pin_dashboard)
+if not window_mode then
+	hl.on("window.open_early", pin_dashboard)
+	hl.on("window.title", pin_dashboard)
+end

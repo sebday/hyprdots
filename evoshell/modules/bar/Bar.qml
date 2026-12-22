@@ -490,6 +490,7 @@ Scope {
     readonly property var barLayout: barConfig && barConfig.layout ? barConfig.layout : {}
 
     readonly property var barScreenModel: {
+        if (!barConfig || !barConfig.layout) return []
         var screens = Quickshell.screens
         if (!screens || screens.length === 0) return []
         var output = barOutput
@@ -537,6 +538,7 @@ Scope {
             }
 
             BarSection {
+                id: leftSection
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
                 sectionMargin: Theme.barGap
@@ -547,9 +549,13 @@ Scope {
                 barConfig: root.barConfig
                 widgetRegistry: root.barWidgetRegistry
                 entries: Array.isArray(root.barLayout.left) ? root.barLayout.left : []
+                maxWidth: centerSection.visibleEntries.length === 0
+                    ? Math.max(Theme.space(120), barPanel.width - rightSection.width - Theme.barGap * 3)
+                    : 0
             }
 
             BarSection {
+                id: centerSection
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.verticalCenter: parent.verticalCenter
                 region: "center"
@@ -562,6 +568,7 @@ Scope {
             }
 
             BarSection {
+                id: rightSection
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 sectionMargin: Theme.barGap

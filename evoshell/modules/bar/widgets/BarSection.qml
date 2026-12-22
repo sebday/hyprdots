@@ -14,9 +14,11 @@ Row {
     property var widgetRegistry: null
     property int sectionMargin: 0
     property string region: ""
+    property real maxWidth: 0
 
     spacing: 0
     height: Theme.barHeight
+    clip: maxWidth > 0
     anchors.leftMargin: sectionMargin
     anchors.rightMargin: sectionMargin
 
@@ -32,7 +34,10 @@ Row {
     function widgetComponentFor(entry) {
         if (entry.type === "command" || entry.exec) return commandComp
         if (!widgetRegistry) return null
-        return widgetRegistry.componentFor(String(entry.id || ""))
+        var id = String(entry.id || "")
+        if (id === "evo.notifications" || id === "evo.notification")
+            id = "evo.panels.notifications"
+        return widgetRegistry.componentFor(id)
     }
 
     function moduleHideKey(entry) {
@@ -104,6 +109,7 @@ Row {
                     if ("barPanel" in item) item.barPanel = root.barPanel
                     if ("settings" in item) item.settings = slot.entry
                     if ("shell" in item) item.shell = root.shell
+                    if ("maxWidth" in item) item.maxWidth = Qt.binding(function() { return root.maxWidth })
                     if (typeof item.restartPolling === "function") item.restartPolling()
                     else if (typeof item.runExec === "function") item.runExec()
                 }
@@ -129,6 +135,8 @@ Row {
                 readonly property real dragThreshold: Theme.space(4)
 
                 anchors.fill: parent
+                visible: !slot.entry || slot.entry.id !== "evo.taskbar"
+                enabled: visible
                 z: 2
                 acceptedButtons: Qt.LeftButton
                 hoverEnabled: false

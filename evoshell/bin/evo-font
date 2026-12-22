@@ -65,15 +65,32 @@ write_state() {
     jq -n --arg family "$family" '{family: $family}' >"$STATE_FILE"
 }
 
-list_families() {
-    local raw="" family lower
-    local -a families=()
-    local -A seen=()
+family_is_mono() {
+    local family="$1"
+    local line name
+    [[ -n "$family" ]] || return 1
+    command -v fc-list >/dev/null 2>&1 || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        name="${line%%,*}"
+        name="${name#"${name%%[![:space:]]*}"}"
+        name="${name%"${name##*[![:space:]]}"}"
+        [[ "$name" == "$family" ]] && return 0
+    done < <(fc-list ':mono' family 2>/dev/null || true)
+    return 1
+}
 
-    if command -v fc-list >/dev/null 2>&1; then
-        raw="$(fc-list ':mono' family 2>/dev/null || true)"
+terminal_family() {
+    local family="$1"
+    if family_is_mono "$family"; then
+        printf '%s' "$family"
+    else
+        printf '%s' "$DEFAULT_FAMILY"
     fi
+}
 
+collect_families() {
+    local raw="$1"
+    local family lower
     while IFS= read -r line || [[ -n "$line" ]]; do
         family="${line%%,*}"
         family="${family#"${family%%[![:space:]]*}"}"
@@ -88,6 +105,22 @@ list_families() {
         seen[$family]=1
         families+=("$family")
     done <<<"$raw"
+}
+
+list_families() {
+    local raw=""
+    local -a families=()
+    local -A seen=()
+
+    if command -v fc-list >/dev/null 2>&1; then
+        # Monospace families stay available for the code-style desktop font.
+        # Latin UI families such as Inter are listed too, so the picker can
+        # offer both a terminal face and a proportional desktop face.
+        raw="$(fc-list ':mono' family 2>/dev/null || true)"
+        raw+=$'\n'"$(fc-list ':lang=en' family 2>/dev/null || true)"
+    fi
+
+    collect_families "$raw"
 
     if ((${#families[@]} > 0)); then
         mapfile -t families < <(printf '%s\n' "${families[@]}" | LC_ALL=C sort -f)
@@ -227,7 +260,7 @@ apply_obsidian() {
     local -A seen_appearances=()
     local vault_id vault_path
 
-    mono_family="$(mono_font_family "$family")"
+    mono_family="$(mono_font_family "$(terminal_family "$family")")"
 
     [[ -f "$OBSIDIAN_CONFIG" ]] && jq -e 'type == "object"' "$OBSIDIAN_CONFIG" >/dev/null 2>&1 || return 0
 
@@ -282,10 +315,13 @@ apply_all() {
     cursor_size="${sizes[3]}"
     large_baseline="$obsidian_size"
 
+    local terminal
+    terminal="$(terminal_family "$family")"
+
     apply_gtk "$family" "$small_size"
     apply_evo_shell "$family" "$base_size"
-    apply_ghostty "$family" "$base_size"
-    apply_cursor "$family" "$cursor_size"
+    apply_ghostty "$terminal" "$base_size"
+    apply_cursor "$terminal" "$cursor_size"
     apply_obsidian "$family" "$large_baseline"
 }
 

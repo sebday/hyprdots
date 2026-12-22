@@ -216,7 +216,7 @@ ListView {
                     visible: card.modelData && String(card.modelData.iconSource || "") === ""
                     text: card.modelData && card.modelData.icon ? card.modelData.icon : "󰍉"
                     color: Theme.accent
-                    font.family: Theme.fontFamily
+                    font.family: Theme.iconFontFamily
                     font.pixelSize: Theme.launcherIconSize
                     font.bold: Theme.fontBold
                 }

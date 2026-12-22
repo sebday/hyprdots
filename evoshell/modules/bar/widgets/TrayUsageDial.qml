@@ -72,7 +72,7 @@ Item {
         visible: root.centerIcon !== ""
         text: root.centerIcon
         color: root.color
-        font.family: Theme.fontFamily
+        font.family: Theme.iconFontFamily
         font.pixelSize: root.centerIconSize
         font.bold: Theme.fontBold
         opacity: root.centerIconOpacity

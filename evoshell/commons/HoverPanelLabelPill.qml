@@ -74,7 +74,7 @@ Item {
                     text: root.icon
                     color: root.textColor
                     opacity: root.textOpacity
-                    font.family: Theme.fontFamily
+                    font.family: Theme.iconFontFamily
                     font.pixelSize: root.resolvedIconSize
                     font.bold: Theme.fontBold
                 }

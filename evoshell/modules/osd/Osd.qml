@@ -102,7 +102,7 @@ Item {
 
   TextMetrics {
     id: iconMetrics
-    font.family: Theme.font.family
+    font.family: Theme.iconFontFamily
     font.pixelSize: Theme.font.displayLarge
     text: root.icon
   }

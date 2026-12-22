@@ -247,7 +247,7 @@ Item {
                 verticalAlignment: Text.AlignVCenter
                 text: commandRoot.trayIconText
                 color: commandRoot.trayIconColor
-                font.family: Theme.fontFamily
+                font.family: Theme.iconFontFamily
                 font.pixelSize: commandRoot.trayIconSize
                 font.bold: Theme.fontBold
             }
@@ -269,7 +269,7 @@ Item {
             visible: commandRoot.trayDisplay === "icon"
             text: commandRoot.trayIconText
             color: commandRoot.trayIconColor
-            font.family: Theme.fontFamily
+            font.family: Theme.iconFontFamily
             font.pixelSize: commandRoot.trayIconSize
             font.bold: Theme.fontBold
         }
@@ -293,7 +293,7 @@ Item {
         text: commandRoot.useRichText ? commandRoot.displayRichText : commandRoot.displayText
         textFormat: commandRoot.useRichText ? Text.RichText : Text.PlainText
         color: Theme.foreground
-        font.family: Theme.fontFamily
+        font.family: commandRoot.iconOnly ? Theme.iconFontFamily : Theme.fontFamily
         font.pixelSize: commandRoot.iconOnly ? Theme.fontSize2xl : Theme.fontSizeM
         font.bold: Theme.fontBold && !commandRoot.iconOnly
     }

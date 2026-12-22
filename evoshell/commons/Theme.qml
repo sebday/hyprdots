@@ -191,6 +191,7 @@ Singleton {
     }
     readonly property bool roundingOn: looksData.roundingOn === true
     readonly property bool gapsOn: looksData.gapsOn === true
+    readonly property bool windowMode: looksData.windowMode === true
     readonly property int shellCornerRadiusPx: {
         var value = looksData.rounding
         if (value !== undefined && value !== null && value !== "") {
@@ -294,6 +295,8 @@ Singleton {
     readonly property int radiusM: 3
 
     readonly property string fontFamily: themeColor("fontFamily", "CaskaydiaMono Nerd Font")
+    // Bar, menu, and OSD glyphs stay on the Nerd Font even when the UI face is proportional.
+    readonly property string iconFontFamily: "CaskaydiaMono Nerd Font"
     readonly property bool fontBold: true
     readonly property int fontPixelSize: themeNumber("fontPixelSize", 13)
     readonly property int fontSizeXs: Math.max(9, fontPixelSize - 2)
@@ -340,7 +343,7 @@ Singleton {
     readonly property int launcherPreviewTileHeight: 100
     readonly property int launcherDetailWidth: 248
     readonly property int launcherEmojiCell: 72
-    readonly property int barHeight: 28
+    readonly property int barHeight: windowMode ? 42 : 28
     readonly property int barPaddingX: 16
     readonly property int barGap: 8
     readonly property int sparklineExpandedHeight: 52

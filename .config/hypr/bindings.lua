@@ -9,10 +9,113 @@ local browser = "brave"
 local terminal = "ghostty"
 local editor = terminal .. " -e nano"
 
+local window_mode = require("mode").window_mode
+
 local function bindd(keys, description, dispatcher, flags)
 	flags = flags or {}
 	flags.description = description
 	hl.bind(keys, dispatcher, flags)
+end
+
+-- Hardware, media, and screenshot keys shared by both window and tiling modes.
+bindd("XF86AudioRaiseVolume", "Volume up", hl.dsp.exec_cmd(shell_ipc .. " evo.sys.media.audio stepUp"), { locked = true, repeating = true })
+bindd("XF86AudioLowerVolume", "Volume down", hl.dsp.exec_cmd(shell_ipc .. " evo.sys.media.audio stepDown"), { locked = true, repeating = true })
+bindd("XF86AudioMute", "Mute volume", hl.dsp.exec_cmd(shell_ipc .. " evo.sys.media.audio toggleMute"), { locked = true, repeating = true })
+bindd("XF86AudioPlay", "Play/Pause media", hl.dsp.exec_cmd(lib .. "/evo-media-keys play-pause"), { locked = true })
+bindd("XF86AudioPause", "Pause media", hl.dsp.exec_cmd(lib .. "/evo-media-keys play-pause"), { locked = true })
+bindd("XF86AudioNext", "Next media track", hl.dsp.exec_cmd(lib .. "/evo-media-keys next"), { locked = true })
+bindd("XF86AudioPrev", "Previous media track", hl.dsp.exec_cmd(lib .. "/evo-media-keys prev"), { locked = true })
+bindd("XF86MonBrightnessUp", "Brightness up", hl.dsp.exec_cmd("brightnessctl set +5%"), { locked = true, repeating = true })
+bindd("XF86MonBrightnessDown", "Brightness down", hl.dsp.exec_cmd("brightnessctl set 5%-"), { locked = true, repeating = true })
+bindd("XF86PowerOff", "Power menu", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.power"), { locked = true })
+bindd("PRINT", "Screenshot", hl.dsp.exec_cmd("omasnap"))
+
+if window_mode then
+	local function snap_active(side)
+		if hl_elena_snap then
+			hl_elena_snap(hl.get_active_window(), side)
+		end
+	end
+
+	local function minimize_active()
+		local win = hl.get_active_window()
+		if not win then
+			return
+		end
+		hl.dispatch(hl.dsp.window.move({ workspace = "special:minimized", window = win, follow = false }))
+	end
+
+	local function show_desktop_toggle()
+		local ws = hl.get_active_workspace()
+		if not ws then
+			return
+		end
+		local wins = hl.get_workspace_windows(ws.id) or {}
+		if #wins > 0 then
+			for _, w in ipairs(wins) do
+				if w then
+					hl.dispatch(hl.dsp.window.move({ workspace = "special:minimized", window = w, follow = false }))
+				end
+			end
+			return
+		end
+		local all = hl.get_windows() or {}
+		for _, w in ipairs(all) do
+			if w and w.workspace and w.workspace.name == "special:minimized" then
+				hl.dispatch(hl.dsp.window.move({ workspace = ws.id, window = w, follow = false }))
+			end
+		end
+	end
+
+	bindd("SUPER + Super_L", "Start Menu", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.sys.runner"), { release = true })
+	bindd("SUPER + R", "Start Menu / Run", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.sys.runner"))
+	bindd("SUPER + Escape", "Power", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.power"))
+	bindd("SUPER + L", "Lock Screen", hl.dsp.exec_cmd(evo .. " system lock"))
+	bindd("SUPER + F5", "Restart evoshell", hl.dsp.exec_cmd(evo .. " system restart"))
+	bindd("SUPER + C", "Calculator", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.calculator"))
+	bindd("SUPER + V", "Clipboard", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.sys.clipboard"))
+	bindd("SUPER + Home", "Theme picker", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.sys.menu '{\"view\":\"themes\"}'"))
+
+	bindd("SUPER + SHIFT + S", "Screenshot", hl.dsp.exec_cmd("omasnap"))
+
+	bindd("SUPER + E", "Files (Thunar)", hl.dsp.exec_cmd("thunar"))
+	bindd("SUPER + Return", "Terminal", hl.dsp.exec_cmd(terminal))
+	bindd("SUPER + 1", "Brave Browser", hl.dsp.exec_cmd(browser))
+
+	bindd("ALT + F4", "Close Active Window", hl.dsp.window.close())
+	bindd("SUPER + W", "Close Active Window", hl.dsp.window.close())
+	bindd("SUPER + M", "Minimize Window", minimize_active)
+	bindd("SUPER + D", "Show Desktop", show_desktop_toggle)
+	bindd("SUPER + F", "Fullscreen", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
+	bindd("SUPER + Up", "Maximize Window", function() hl_elena_toggle_max() end)
+	bindd("SUPER + Down", "Minimize Window", minimize_active)
+	bindd("SUPER + Left", "Snap Window Left", function() snap_active("left") end)
+	bindd("SUPER + Right", "Snap Window Right", function() snap_active("right") end)
+
+	bindd("ALT + Tab", "Next Window", function()
+		if hl_elena_cycle_windows then
+			hl_elena_cycle_windows(false)
+		end
+	end)
+	bindd("ALT + SHIFT + Tab", "Previous Window", function()
+		if hl_elena_cycle_windows then
+			hl_elena_cycle_windows(true)
+		end
+	end)
+	bindd("SUPER + Tab", "Next Window", function()
+		if hl_elena_cycle_windows then
+			hl_elena_cycle_windows(false)
+		end
+	end)
+	bindd("SUPER + SHIFT + Tab", "Previous Window", function()
+		if hl_elena_cycle_windows then
+			hl_elena_cycle_windows(true)
+		end
+	end)
+
+	bindd("SUPER + mouse:272", "Move window with mouse", hl.dsp.window.drag(), { mouse = true })
+	bindd("SUPER + mouse:273", "Resize window with mouse", hl.dsp.window.resize(), { mouse = true })
+	return
 end
 
 -- Evoshell panels and system
@@ -33,30 +136,6 @@ bindd("SUPER + R", "Runner", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.sys
 bindd("SUPER + ALT + S", "Dashboard", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.shopify"))
 bindd("SUPER + ALT + E", "Evoplayer", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.panels.player"))
 
-bindd(
-	"XF86AudioRaiseVolume",
-	"Volume up",
-	hl.dsp.exec_cmd(shell_ipc .. " evo.sys.media.audio stepUp"),
-	{ locked = true, repeating = true }
-)
-bindd(
-	"XF86AudioLowerVolume",
-	"Volume down",
-	hl.dsp.exec_cmd(shell_ipc .. " evo.sys.media.audio stepDown"),
-	{ locked = true, repeating = true }
-)
-bindd(
-	"XF86AudioMute",
-	"Mute volume",
-	hl.dsp.exec_cmd(shell_ipc .. " evo.sys.media.audio toggleMute"),
-	{ locked = true, repeating = true }
-)
-bindd("XF86AudioPlay", "Play/Pause media", hl.dsp.exec_cmd(lib .. "/evo-media-keys play-pause"), { locked = true })
-bindd("XF86AudioPause", "Pause media", hl.dsp.exec_cmd(lib .. "/evo-media-keys play-pause"), { locked = true })
-bindd("XF86AudioNext", "Next media track", hl.dsp.exec_cmd(lib .. "/evo-media-keys next"), { locked = true })
-bindd("XF86AudioPrev", "Previous media track", hl.dsp.exec_cmd(lib .. "/evo-media-keys prev"), { locked = true })
-
-bindd("PRINT", "Screenshot", hl.dsp.exec_cmd("omasnap"))
 bindd("SUPER + PRINT", "Record window", hl.dsp.exec_cmd(lib .. "/evo-screenrecord"))
 
 -- Desktop: programs and window management
