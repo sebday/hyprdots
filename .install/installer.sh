@@ -178,6 +178,17 @@ configure_realtime() {
     fi
 }
 
+# iwd lets the network group talk to the Wi-Fi daemon. Without that membership
+# the bar panel reports that no adapter is present.
+configure_network_group() {
+    log "Allowing this user to manage Wi-Fi..."
+    local user
+    user=$(whoami)
+    if getent group network >/dev/null && ! id -nG "$user" | tr ' ' '\n' | grep -qx network; then
+        sudo usermod -aG network "$user"
+    fi
+}
+
 install_hypr_bin() {
     log "Installing hypr bin scripts..."
     local local_bin="${HOME}/.local/bin"
@@ -383,6 +394,7 @@ main() {
     configure_networking
     configure_timesync
     configure_realtime
+    configure_network_group
     configure_journald
     configure_ufw
     configure_google_ads_editor

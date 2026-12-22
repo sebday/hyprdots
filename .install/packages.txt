@@ -14,9 +14,14 @@ hyprland
 xorg-xwayland
 xorg-xrandr
 xdg-desktop-portal-hyprland
+xdg-desktop-portal-gtk
 
 # Desktop ###################
 quickshell
+qt6-imageformats
+librsvg
+brightnessctl
+iwd
 bluez
 bluez-utils
 gnome-keyring
@@ -29,8 +34,9 @@ darkhttpd
 noto-fonts
 noto-fonts-emoji
 ttf-cascadia-mono-nerd
+inter-font
 vimix-cursors
-papirus-icon-theme
+adwaita-icon-theme
 
 # Tools ######################
 ghostty
