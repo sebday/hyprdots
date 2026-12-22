@@ -406,6 +406,38 @@ themes_apply_hypr_border() {
     theme_timing_step "hypr_border done"
 }
 
+# Recolour hyprbars from the active theme. Button colours are baked in at
+# add_button time, so window-mode sessions reload config after the swap.
+# Unloading the plugin first makes Hyprland treat every hyprbars key as unknown.
+themes_apply_hypr_titlebars() {
+    local theme_dir="${1:-${CURRENT_PATH:-$THEME_DIR/current}}"
+    local toml="$theme_dir/colors.toml"
+    local looks="${EVOSHELL_CONFIG:-$HOME/.config/evoshell}/hypr-looks.json"
+    local plugin="/usr/local/lib/hyprland/hyprbars.so"
+    local mantle foreground inactive
+
+    theme_timing_step "hypr_titlebars read"
+    [ -f "$toml" ] || return 0
+    [ -f "$plugin" ] || return 0
+    mantle=$(toml_val mantle "$toml")
+    foreground=$(toml_val foreground "$toml")
+    inactive=$(toml_val color8 "$toml")
+    [[ -n "$mantle" && -n "$foreground" ]] || return 0
+    mantle="${mantle#\#}"
+    foreground="${foreground#\#}"
+    inactive="${inactive#\#}"
+    [[ -n "$inactive" ]] || inactive="$mantle"
+
+    theme_timing_step "hypr_titlebars eval"
+    hyprctl eval "hl.config({ plugin = { hyprbars = { bar_color = \"rgb(${mantle})\", col = { text = \"rgb(${foreground})\" }, inactive_button_color = \"rgb(${inactive})\" } } })" >/dev/null 2>&1 || true
+
+    if [[ -f "$looks" ]] && grep -q '"windowMode"[[:space:]]*:[[:space:]]*true' "$looks"; then
+        theme_timing_step "hypr_titlebars rebuild"
+        hyprctl reload >/dev/null 2>&1 || true
+    fi
+    theme_timing_step "hypr_titlebars done"
+}
+
 # Copy theme files from current/ into ~/.config (hypr accent state, btop).
 install_theme_manifest() {
     local current="${CURRENT_PATH:-$THEME_DIR/current}"
@@ -549,10 +581,40 @@ themes_sync_evo_shell() {
     theme_timing_step "theme.json write done"
 }
 
+themes_icon_theme_name() {
+    local slug=""
+    if [[ -f "$THEME_DIR/current/.theme-name" ]]; then
+        slug=$(tr -d '\n' < "$THEME_DIR/current/.theme-name" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    fi
+    if [[ -n "$slug" && -e "$HOME/.local/share/icons/evo-$slug" ]]; then
+        printf 'evo-%s' "$slug"
+        return 0
+    fi
+    printf '%s' "$EVO_ICON_THEME"
+}
+
 themes_sync_icon_theme_force_reload() {
-    gsettings set org.gnome.desktop.interface icon-theme "" 2>/dev/null || true
-    sleep 0.05
-    gsettings set org.gnome.desktop.interface icon-theme "$EVO_ICON_THEME" 2>/dev/null || true
+    local gtk3="$HOME/.config/gtk-3.0/settings.ini"
+    local gtk4="$HOME/.config/gtk-4.0/settings.ini"
+    local icon_theme
+    icon_theme=$(themes_icon_theme_name)
+    local current_theme=""
+
+    if [[ -f "$gtk3" ]]; then
+        current_theme=$(awk -F= '/^gtk-icon-theme-name=/ { print $2; exit }' "$gtk3")
+    fi
+
+    # Each palette gets its own icon theme name. GTK ignores a symlink
+    # retarget, and a rebuilt palette, while the name stays the same.
+    if [[ -n "$current_theme" && "$current_theme" == "$icon_theme" ]]; then
+        themes_ini_set "$gtk3" gtk-icon-theme-name "Adwaita"
+        themes_ini_set "$gtk4" gtk-icon-theme-name "Adwaita"
+        gsettings set org.gnome.desktop.interface icon-theme "Adwaita" 2>/dev/null || true
+    fi
+
+    themes_ini_set "$gtk3" gtk-icon-theme-name "$icon_theme"
+    themes_ini_set "$gtk4" gtk-icon-theme-name "$icon_theme"
+    gsettings set org.gnome.desktop.interface icon-theme "$icon_theme" 2>/dev/null || true
 }
 
 themes_gtk_gsettings_force_reload() {

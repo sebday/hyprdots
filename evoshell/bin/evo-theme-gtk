@@ -30,9 +30,15 @@ new_pink=$(toml_val color13 "$toml")
 new_green=$(toml_val color2 "$toml")
 new_orange=$(toml_val color3 "$toml")
 new_red=$(toml_val color1 "$toml")
+text_hex="${new_text#\#}"
+text_rgb="$((16#${text_hex:0:2})), $((16#${text_hex:2:2})), $((16#${text_hex:4:2}))"
 
 for gtk_css in "$THEME_PATH/gtk-3.0/gtk.css" "$THEME_PATH/gtk-3.0/gtk-dark.css" "$THEME_PATH/gtk-4.0/gtk.css" "$THEME_PATH/gtk-4.0/gtk-dark.css"; do
     [ -f "$gtk_css" ] || continue
+    # Shared GTK uses #eff1f5 as light text. Remap that before backgrounds,
+    # because Catppuccin Latte uses the same hex as its background.
+    sed -i "s/#eff1f5/$new_text/gi" "$gtk_css"
+    sed -i "s/239, 241, 245/$text_rgb/g" "$gtk_css"
     sed -i "s/#313244/$new_bg_secondary/gi" "$gtk_css"
     sed -i "s/#292c3c/$new_bg_secondary/gi" "$gtk_css"
     sed -i "s/#4a4b5a/$new_bg_secondary/gi" "$gtk_css"

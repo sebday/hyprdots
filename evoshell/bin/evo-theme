@@ -57,7 +57,8 @@ cycle_theme() {
 
 activate_gtk_files() {
     local gtk_theme="current"
-    local icon_theme="$EVO_ICON_THEME"
+    local icon_theme
+    icon_theme=$(themes_icon_theme_name)
     themes_ini_set "$HOME/.config/gtk-3.0/settings.ini" gtk-theme-name "$gtk_theme"
     themes_ini_set "$HOME/.config/gtk-4.0/settings.ini" gtk-theme-name "$gtk_theme"
     if [[ -n "$icon_theme" ]]; then
@@ -150,6 +151,9 @@ activate_theme() {
     theme_timing_step "activate hypr_border"
     themes_apply_hypr_border
     theme_timing_step "activate hypr_border done"
+    theme_timing_step "activate hypr_titlebars"
+    themes_apply_hypr_titlebars
+    theme_timing_step "activate hypr_titlebars done"
     theme_timing_step "activate theme.json"
     themes_sync_evo_shell
     theme_timing_step "activate theme.json done"
@@ -190,7 +194,6 @@ apply_theme() {
     local theme_name="$1"
     local wallpaper_path="${2:-}"
     local theme_lock="${EVOSHELL_STATE}/theme.lock"
-    local theme_slug
 
     [ -z "$theme_name" ] && return 1
     [ -d "$THEME_DIR/$theme_name" ] || return 1
@@ -209,17 +212,16 @@ apply_theme() {
     promote_theme
     theme_timing_step "build+promote done"
 
+    # Link the new icon palette before GTK colours change, and keep the
+    # theme lock until that reload is dispatched.
+    theme_timing_step "activate icons"
+    "$SCRIPT_DIR/evo-theme-icons" activate "$theme_name"
+    theme_timing_step "activate icons done"
+
     activate_theme "$wallpaper_path"
     theme_timing_step "activate_theme returned"
     flock -u 9
     exec 9>&-
-
-    theme_slug=$(get_current_theme)
-    if [[ -n "$theme_slug" ]]; then
-        theme_timing_step "activate icons deferred"
-        "$SCRIPT_DIR/evo-theme-icons" activate "$theme_slug"
-        theme_timing_step "activate icons dispatched"
-    fi
 
     theme_timing_step "total"
     trap cleanup_staging EXIT

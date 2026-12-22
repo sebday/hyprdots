@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-# Generate Papirus-Dark icon themes recoloured from colors.toml (icon_text, icon_highlight).
+# Generate Adwaita icon themes recoloured from colors.toml (icon_text, icon_highlight).
+# Folder blues keep Adwaita's light front and darker tab, shifted to the theme highlight.
 #
 # USAGE:
 #   evo-theme-icons ensure-base
@@ -11,47 +12,22 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/evo-theme-lib"
 
+# find restores the starting directory when it exits. A root helper can leave
+# that directory unreadable to the desktop user, and the icon build then stops.
+cd "${HOME:-/tmp}" 2>/dev/null || cd /tmp
+
 ICON_THEME_NAME="evo-current"
-PAPIRUS_BASE="/usr/share/icons/Papirus-Dark"
+ADWAITA_BASE="/usr/share/icons/Adwaita"
 CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/evo-icons"
 ICON_LINK="${XDG_DATA_HOME:-$HOME/.local/share}/icons/$ICON_THEME_NAME"
 ICON_ACTIVATE_LOCK="${CACHE_ROOT}/.activate.lock"
+ICON_RECIPE="adwaita-2"
 
-DEFAULT_ICON_HIGHLIGHT="#5294e2"
-DEFAULT_ICON_BUTTON_BG="#d3dae3"
-
-TEXT_SOURCE_HEXES=(dfdfdf 5c616c 6e6e6e)
-HIGHLIGHT_SOURCE_HEXES=(5294e2 4285f4)
-# Papirus folder front is #5294e2. The tab and the dark detail stay these blues
-# unless they are scaled from the same highlight.
-HIGHLIGHT_BASE_HEX=5294e2
-FOLDER_BACK_SOURCE_HEX=4877b1
-FOLDER_SHADE_SOURCE_HEX=1d344f
-BUTTON_BG_SOURCE_HEX=d3dae3
-
-# Scale $3 by the per-channel ratio of $2 / $1. Keeps Papirus's folder shading.
-scale_hex() {
-    local base="$1" sample="$2" dest="$3"
-    local i out="" base_c sample_c dest_c value
-
-    out=""
-    for i in 0 2 4; do
-        base_c=$((16#${base:i:2}))
-        sample_c=$((16#${sample:i:2}))
-        dest_c=$((16#${dest:i:2}))
-        value=$((dest_c * sample_c / base_c))
-        if (( value > 255 )); then
-            value=255
-        fi
-        printf -v value '%02x' "$value"
-        out+="$value"
-    done
-    printf '%s' "$out"
-}
+DEFAULT_ICON_HIGHLIGHT="#62a0ea"
 
 ensure_base() {
-    if [[ ! -f "$PAPIRUS_BASE/index.theme" ]]; then
-        echo "evo-theme-icons: install papirus-icon-theme (sudo pacman -S papirus-icon-theme)" >&2
+    if [[ ! -f "$ADWAITA_BASE/index.theme" ]]; then
+        echo "evo-theme-icons: install adwaita-icon-theme (sudo pacman -S adwaita-icon-theme)" >&2
         return 1
     fi
 }
@@ -60,7 +36,9 @@ read_icon_colors() {
     local toml="$1"
     ICON_TEXT=$(toml_val icon_text "$toml")
     ICON_HIGHLIGHT=$(toml_val icon_highlight "$toml" || true)
-    ICON_BUTTON_BG=$(toml_val icon_button_background "$toml" || true)
+    ICON_BG=$(toml_val mantle "$toml" || true)
+    [[ -n "$ICON_BG" ]] || ICON_BG=$(toml_val background "$toml" || true)
+    ICON_FG=$(toml_val foreground "$toml" || true)
 
     [[ -n "$ICON_TEXT" ]] || {
         echo "evo-theme-icons: missing icon_text in $toml" >&2
@@ -68,13 +46,13 @@ read_icon_colors() {
     }
 
     [[ -n "$ICON_HIGHLIGHT" ]] || ICON_HIGHLIGHT="$DEFAULT_ICON_HIGHLIGHT"
-    [[ -n "$ICON_BUTTON_BG" ]] || ICON_BUTTON_BG="$DEFAULT_ICON_BUTTON_BG"
+    [[ -n "$ICON_BG" ]] || ICON_BG="#1e1e2e"
+    [[ -n "$ICON_FG" ]] || ICON_FG="#cdd6f4"
 
     ICON_TEXT_HEX=$(hex_strip "$ICON_TEXT")
     ICON_HIGHLIGHT_HEX=$(hex_strip "$ICON_HIGHLIGHT")
-    ICON_BUTTON_BG_HEX=$(hex_strip "$ICON_BUTTON_BG")
-    ICON_FOLDER_BACK_HEX=$(scale_hex "$HIGHLIGHT_BASE_HEX" "$FOLDER_BACK_SOURCE_HEX" "$ICON_HIGHLIGHT_HEX")
-    ICON_FOLDER_SHADE_HEX=$(scale_hex "$HIGHLIGHT_BASE_HEX" "$FOLDER_SHADE_SOURCE_HEX" "$ICON_HIGHLIGHT_HEX")
+    ICON_BG_HEX=$(hex_strip "$ICON_BG")
+    ICON_FG_HEX=$(hex_strip "$ICON_FG")
 }
 
 stamp_for_theme() {
@@ -83,10 +61,9 @@ stamp_for_theme() {
     local pkg_ver
 
     read_icon_colors "$toml"
-    pkg_ver=$(pacman -Q papirus-icon-theme 2>/dev/null || echo "unknown")
-    printf '%s|%s|%s|%s|%s|%s' \
-        "$ICON_TEXT_HEX" "$ICON_HIGHLIGHT_HEX" "$ICON_FOLDER_BACK_HEX" "$ICON_FOLDER_SHADE_HEX" \
-        "$ICON_BUTTON_BG_HEX" "$pkg_ver" \
+    pkg_ver=$(pacman -Q adwaita-icon-theme 2>/dev/null || echo "unknown")
+    printf '%s|%s|%s|%s|%s|%s|%s' \
+        "$ICON_RECIPE" "$ICON_TEXT_HEX" "$ICON_HIGHLIGHT_HEX" "$ICON_BG_HEX" "$ICON_FG_HEX" "$pkg_ver" "$slug" \
         | sha256sum | awk '{print $1}'
 }
 
@@ -102,32 +79,201 @@ is_current_theme_slug() {
     [[ "$current" == "$slug" ]]
 }
 
-write_recolor_sed() {
-    local sed_script hex
+recolor_adwaita_tree() {
+    local cache_dir="$1"
+    python3 - "$cache_dir" "$ICON_HIGHLIGHT_HEX" "$ICON_TEXT_HEX" "$ICON_BG_HEX" "$ICON_FG_HEX" <<'PY'
+import colorsys, os, re, struct, subprocess, sys, zlib
 
-    sed_script=$(mktemp)
-    for hex in "${TEXT_SOURCE_HEXES[@]}"; do
-        printf 's/#%s/#%s/gi\n' "$hex" "$ICON_TEXT_HEX" >>"$sed_script"
-    done
-    for hex in "${HIGHLIGHT_SOURCE_HEXES[@]}"; do
-        printf 's/#%s/#%s/gi\n' "$hex" "$ICON_HIGHLIGHT_HEX" >>"$sed_script"
-    done
-    printf 's/#%s/#%s/gi\n' "$FOLDER_BACK_SOURCE_HEX" "$ICON_FOLDER_BACK_HEX" >>"$sed_script"
-    printf 's/#%s/#%s/gi\n' "$FOLDER_SHADE_SOURCE_HEX" "$ICON_FOLDER_SHADE_HEX" >>"$sed_script"
-    printf 's/#%s/#%s/gi\n' "$BUTTON_BG_SOURCE_HEX" "$ICON_BUTTON_BG_HEX" >>"$sed_script"
-    printf '%s' "$sed_script"
-}
+cache_dir, highlight_hex, text_hex, bg_hex, fg_hex = sys.argv[1:6]
+BASE = (0x62, 0xA0, 0xEA)
+TEXT_HEXES = {"2e3436", "2e3434"}
+HEX_RE = re.compile(r"#([0-9a-fA-F]{6})\b")
 
-recolor_svg_set() {
-    local sed_script="$1"
-    shift
-    find "$@" -name '*.svg' -type f -exec sed -i -f "$sed_script" {} +
+def rgb_of(value):
+    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+
+def hls_of(rgb):
+    r, g, b = (c / 255 for c in rgb)
+    return colorsys.rgb_to_hls(r, g, b)
+
+def is_theme_blue(rgb):
+    h, _l, s = hls_of(rgb)
+    hue = h * 360
+    return 195 <= hue <= 250 and s >= 0.18
+
+target = rgb_of(highlight_hex)
+text = rgb_of(text_hex)
+_bh, _bl, base_sat = hls_of(BASE)
+target_hue, _tl, target_sat = hls_of(target)
+sat_scale = (target_sat / base_sat) if base_sat else 1.0
+
+def shift_blue(rgb):
+    if not is_theme_blue(rgb):
+        return None
+    _h, light, sat = hls_of(rgb)
+    new_sat = min(1.0, sat * sat_scale)
+    if new_sat < 0.22:
+        new_sat = min(sat, 0.22)
+    r, g, b = colorsys.hls_to_rgb(target_hue, light, new_sat)
+    return tuple(max(0, min(255, round(c * 255))) for c in (r, g, b))
+
+def recolor_svg(path):
+    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+        src = fh.read()
+
+    def repl(match):
+        raw = match.group(1)
+        key = raw.lower()
+        if key in TEXT_HEXES:
+            return "#%02x%02x%02x" % text
+        shifted = shift_blue(rgb_of(key))
+        if shifted is None:
+            return match.group(0)
+        return "#%02x%02x%02x" % shifted
+
+    out = HEX_RE.sub(repl, src)
+    if out != src:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(out)
+
+def paeth(a, b, c):
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+def read_png(path):
+    data = open(path, "rb").read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos = 8
+    width = height = bit = color = None
+    idat = b""
+    while pos < len(data):
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        kind = data[pos + 4:pos + 8]
+        chunk = data[pos + 8:pos + 8 + length]
+        if kind == b"IHDR":
+            width, height, bit, color, _comp, _filt, interlace = struct.unpack(">IIBBBBB", chunk)
+            if interlace or bit != 8 or color not in (2, 6):
+                return None
+        elif kind == b"IDAT":
+            idat += chunk
+        elif kind == b"IEND":
+            break
+        pos += 12 + length
+    if width is None:
+        return None
+    bpp = 4 if color == 6 else 3
+    raw = zlib.decompress(idat)
+    stride = width * bpp
+    rows = []
+    offset = 0
+    prev = bytearray(stride)
+    for _y in range(height):
+        filt = raw[offset]
+        offset += 1
+        row = bytearray(raw[offset:offset + stride])
+        offset += stride
+        if filt == 1:
+            for x in range(stride):
+                left = row[x - bpp] if x >= bpp else 0
+                row[x] = (row[x] + left) & 255
+        elif filt == 2:
+            for x in range(stride):
+                row[x] = (row[x] + prev[x]) & 255
+        elif filt == 3:
+            for x in range(stride):
+                left = row[x - bpp] if x >= bpp else 0
+                row[x] = (row[x] + ((left + prev[x]) // 2)) & 255
+        elif filt == 4:
+            for x in range(stride):
+                left = row[x - bpp] if x >= bpp else 0
+                up = prev[x]
+                up_left = prev[x - bpp] if x >= bpp else 0
+                row[x] = (row[x] + paeth(left, up, up_left)) & 255
+        elif filt != 0:
+            return None
+        rows.append(row)
+        prev = row
+    return width, height, bpp, rows
+
+def write_png(path, width, height, bpp, rows):
+    color = 6 if bpp == 4 else 2
+    raw = bytearray()
+    for row in rows:
+        raw.append(0)
+        raw.extend(row)
+    def chunk(kind, payload):
+        body = kind + payload
+        return struct.pack(">I", len(payload)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+    with open(path, "wb") as fh:
+        fh.write(png)
+
+def recolor_png(path):
+    decoded = read_png(path)
+    if decoded is None:
+        return
+    width, height, bpp, rows = decoded
+    changed = False
+    for row in rows:
+        for x in range(0, len(row), bpp):
+            alpha = row[x + 3] if bpp == 4 else 255
+            if alpha < 16:
+                continue
+            shifted = shift_blue((row[x], row[x + 1], row[x + 2]))
+            if shifted is None:
+                continue
+            row[x], row[x + 1], row[x + 2] = shifted
+            changed = True
+    if changed:
+        write_png(path, width, height, bpp, rows)
+
+for dirpath, _dirnames, filenames in os.walk(cache_dir):
+    for name in filenames:
+        if name.endswith(".svg"):
+            recolor_svg(os.path.join(dirpath, name))
+
+# Replace Adwaita's 16px-only bitmap symlink emblem with a compact, crisp,
+# theme-coloured vector SVG so HiDPI / 4K file managers render it razor-sharp.
+emblems_dir = os.path.join(cache_dir, "scalable", "emblems")
+os.makedirs(emblems_dir, exist_ok=True)
+symlink_svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect x="22" y="22" width="38" height="38" rx="10" fill="#{bg_hex}" stroke="#{highlight_hex}" stroke-width="2.5"/>
+  <path d="M34 48 L48 34 M37 34 H48 V45" fill="none" stroke="#{fg_hex}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+"""
+with open(os.path.join(emblems_dir, "emblem-symbolic-link.svg"), "w", encoding="utf-8") as fh:
+    fh.write(symlink_svg)
+
+# 16px Adwaita icons are PNGs. Rebuild the ones that have a recoloured SVG,
+# and hue-shift the rest so small folders match the large ones.
+for dirpath, _dirnames, filenames in os.walk(os.path.join(cache_dir, "16x16")):
+    category = os.path.basename(dirpath)
+    for name in filenames:
+        if not name.endswith(".png"):
+            continue
+        png_path = os.path.join(dirpath, name)
+        svg_path = os.path.join(cache_dir, "scalable", category, name[:-4] + ".svg")
+        if os.path.isfile(svg_path):
+            subprocess.run(
+                ["rsvg-convert", "-w", "16", "-h", "16", "-o", png_path, svg_path],
+                check=True,
+            )
+        else:
+            recolor_png(png_path)
+PY
 }
 
 build_theme_icons() {
     local slug="$1"
     local toml="$THEME_DIR/$slug/colors.toml"
-    local cache_dir stamp expected_stamp sed_script
+    local cache_dir stamp expected_stamp
 
     ensure_base
     [[ -f "$toml" ]] || {
@@ -149,26 +295,21 @@ build_theme_icons() {
     fi
 
     mkdir -p "$CACHE_ROOT"
-    # Drop a previous -aL copy. Those trees duplicate every @2x size as real files.
+    local staging="${cache_dir}.building"
+    rm -rf "$staging"
+    mkdir -p "$staging"
+    rsync -a --delete --copy-unsafe-links "$ADWAITA_BASE/" "$staging/"
+    sed -i "s/^Name=.*/Name=$ICON_THEME_NAME/" "$staging/index.theme"
+    sed -i "s/^Hidden=.*/Hidden=false/" "$staging/index.theme"
+
+    recolor_adwaita_tree "$staging"
+    gtk-update-icon-cache -f "$staging"
+    printf '%s' "$expected_stamp" >"$staging/.stamp"
+
+    # Replace the live cache only after the new palette is complete.
     find "$cache_dir" -mindepth 1 ! -name '.lock' -delete
-    # Keep in-tree symlinks (@2x, folder.svg -> folder-blue.svg). Copy links that
-    # point at Papirus so recolor does not edit the system theme.
-    rsync -a --delete --copy-unsafe-links "$PAPIRUS_BASE/" "$cache_dir/"
-    sed -i "s/^Name=.*/Name=$ICON_THEME_NAME/" "$cache_dir/index.theme"
-
-    sed_script=$(write_recolor_sed)
-    # Places first so folder icons can switch before the rest of Papirus finishes.
-    recolor_svg_set "$sed_script" "$cache_dir" -path '*/places/*'
-    gtk-update-icon-cache -f "$cache_dir"
-    if is_current_theme_slug "$slug"; then
-        link_active_theme "$slug"
-        themes_sync_icon_theme_force_reload
-    fi
-    recolor_svg_set "$sed_script" "$cache_dir" ! -path '*/places/*'
-    rm -f "$sed_script"
-
-    printf '%s' "$expected_stamp" >"$stamp"
-    gtk-update-icon-cache -f "$cache_dir"
+    cp -a "$staging"/. "$cache_dir"/
+    rm -rf "$staging"
 }
 
 icon_cache_ready() {
@@ -194,6 +335,7 @@ link_active_theme() {
     fi
 
     ln -sfn "$cache_dir" "$ICON_LINK"
+    ln -sfn "$cache_dir" "$(dirname "$ICON_LINK")/evo-$slug"
     ln -sfn "$cache_dir" "$CACHE_ROOT/$ICON_THEME_NAME"
 }
 
@@ -212,21 +354,6 @@ icons_link_if_current() {
     flock -u 7 2>/dev/null || true
 }
 
-icons_build_and_link_async() {
-    local slug="$1"
-    local cache_dir
-
-    cache_dir=$(cache_dir_for "$slug")
-    mkdir -p "$cache_dir"
-
-    (
-        exec 8>"$cache_dir/.lock"
-        flock -n 8 || exit 0
-        build_theme_icons "$slug"
-        icons_link_if_current "$slug"
-    ) &
-}
-
 activate_theme_icons() {
     local slug="$1"
     [[ -n "$slug" ]] || {
@@ -235,17 +362,14 @@ activate_theme_icons() {
     }
 
     # Dock icons are a small duotone of the pinned brand art. Always refresh;
-    # the script no-ops when the colours and sources are unchanged. Papirus
-    # recolor stays on its own path below.
+    # the script no-ops when the colours and sources are unchanged.
     "$SCRIPT_DIR/evo-dock-icons" || true
 
-    if icon_cache_ready "$slug"; then
-        icons_link_if_current "$slug"
-        return 0
+    if ! icon_cache_ready "$slug"; then
+        # Adwaita is a small set, so the theme switch can wait for the recolour.
+        build_theme_icons "$slug"
     fi
-
-    # Papirus recolor touches hundreds of thousands of SVGs — never block theme switch on it.
-    icons_build_and_link_async "$slug"
+    icons_link_if_current "$slug"
 }
 
 usage() {

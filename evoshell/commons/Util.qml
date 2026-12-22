@@ -311,16 +311,6 @@ Singleton {
         return names
     }
 
-    function papirusAppIconSource(iconName) {
-        var name = String(iconName || "").trim()
-        if (!name || name.indexOf("/") !== -1 || name.indexOf(" ") !== -1)
-            return ""
-        // Plugin ids (evo.panels.*) are not papirus filenames.
-        if (name.indexOf(".") !== -1)
-            return ""
-        return fileUrl("/usr/share/icons/Papirus-Dark/64x64/apps/" + name + ".svg")
-    }
-
     function normalizeIconSource(path) {
         var value = String(path || "").trim()
         if (!value)
@@ -363,12 +353,6 @@ Singleton {
             var path = Quickshell.iconPath(candidate, true)
             if (path)
                 return normalizeIconSource(path)
-        }
-
-        for (i = 0; i < names.length; i++) {
-            var papirus = papirusAppIconSource(names[i])
-            if (papirus)
-                return papirus
         }
 
         var fallback = Quickshell.iconPath(name, "application-x-executable")

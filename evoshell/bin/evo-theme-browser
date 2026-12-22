@@ -45,15 +45,46 @@ read_chromium_theme_hex() {
 }
 
 write_brave_policy() {
-    local policy_dir="$1" hex="$2" payload tmp
+    local policy_dir="$1" hex="$2" payload target tmp
 
     [[ -n "$hex" ]] || return 1
     [[ -d "$policy_dir" && -w "$policy_dir" ]] || return 1
 
     payload=$(jq -nc --arg color "$hex" '{BrowserThemeColor: $color, BrowserColorScheme: "device"}')
+    target="${policy_dir}/color.json"
+
+    # The managed policy dir is sticky and shared. fs.protected_regular blocks
+    # an O_CREAT open of another user's file, and a rename cannot replace it.
+    if [[ -f "$target" ]]; then
+        overwrite_brave_policy "$target" "$payload" || return 1
+        chmod 666 "$target" 2>/dev/null || true
+        return 0
+    fi
+
     tmp="${policy_dir}/color.json.tmp.$$"
     printf '%s\n' "$payload" >"$tmp"
-    mv "$tmp" "${policy_dir}/color.json"
+    if mv "$tmp" "$target" 2>/dev/null; then
+        chmod 666 "$target" 2>/dev/null || true
+        return 0
+    fi
+    rm -f "$tmp"
+    [[ -f "$target" ]] || return 1
+    overwrite_brave_policy "$target" "$payload" || return 1
+    chmod 666 "$target" 2>/dev/null || true
+}
+
+overwrite_brave_policy() {
+    local target="$1" payload="$2"
+    python3 - "$target" "$payload" <<'PY'
+import os, sys
+path, payload = sys.argv[1], sys.argv[2] + "\n"
+fd = os.open(path, os.O_RDWR)
+try:
+    os.ftruncate(fd, 0)
+    os.write(fd, payload.encode())
+finally:
+    os.close(fd)
+PY
 }
 
 refresh_brave_policy() {
@@ -90,6 +121,9 @@ ensure_policy_dir() {
 
   sudo mkdir -p "$BRAVE_POLICY_DIR"
   sudo chmod 1777 "$BRAVE_POLICY_DIR"
+  if [[ -f "${BRAVE_POLICY_DIR}/color.json" ]]; then
+    sudo chmod 666 "${BRAVE_POLICY_DIR}/color.json"
+  fi
   echo "ok: ${BRAVE_POLICY_DIR} created (mode 1777)"
 }
 

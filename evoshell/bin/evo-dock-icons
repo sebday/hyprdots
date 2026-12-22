@@ -143,11 +143,6 @@ def find_icon(name):
             path = directory / f"{name}{ext}"
             if path.is_file():
                 return str(path)
-    for theme in ("Papirus-Dark", "Papirus"):
-        for size in ("scalable", "64x64", "48x48", "32x32"):
-            path = Path(f"/usr/share/icons/{theme}/{size}/apps/{name}.svg")
-            if path.is_file():
-                return str(path)
     return None
 
 

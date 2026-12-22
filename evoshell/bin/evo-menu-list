@@ -42,11 +42,11 @@ menu_list_icons() {
     local home="$1" theme="$2"
     local -a roots=(
         "$home/.local/share/icons/$theme"
-        "/usr/share/icons/Papirus-Dark"
-        "/usr/share/icons/Papirus"
         "$home/.local/share/icons/hicolor"
+        "/usr/share/icons/hicolor"
+        "/usr/share/icons/Adwaita"
     )
-    local -a sizes=(48x48 64x64 scalable 32x32 128x128 256x256)
+    local -a sizes=(48x48 64x64 scalable 32x32 128x128 256x256 512x512)
     local -a categories=(apps devices status places mimetypes)
     local -a exts=(.svg .png)
     local -a app_dirs=(
