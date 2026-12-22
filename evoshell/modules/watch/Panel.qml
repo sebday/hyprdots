@@ -29,7 +29,7 @@ Panel {
   property bool loading: true
   property var data: Model.emptyData()
   property string section: "tv"
-  property string openShow: ""
+  property string openPath: ""
   property string playError: ""
   property string query: ""
   property var thumbMap: ({})
@@ -43,14 +43,15 @@ Panel {
   readonly property string barTooltip: Model.barTooltip(data, loading)
   readonly property var shows: Model.filterShows(data, query)
   readonly property var films: Model.filterFilms(data, query)
-  readonly property var currentShow: Model.showByName(data, openShow)
-  readonly property var currentEpisodes: Model.filterEpisodes(currentShow, query)
+  readonly property var currentFolder: Model.nodeByPath(data, openPath)
+  readonly property var currentEntries: Model.filterEntries(currentFolder, query)
+  readonly property string currentFolderName: currentFolder && openPath ? String(currentFolder.name || "") : ""
   readonly property int matchCount: {
     if (section === "films") return films.length
-    if (openShow) return currentEpisodes.length
+    if (openPath) return currentEntries.length
     return shows.length
   }
-  readonly property string statusLine: Model.heroMeta(data, loading, section === "tv" && openShow ? "show" : section, openShow, query, matchCount)
+  readonly property string statusLine: Model.heroMeta(data, loading, section === "tv" && openPath ? "show" : section, currentFolderName, query, matchCount)
   readonly property int maxListRows: 10
   readonly property int maxListHeight: maxListRows * Theme.space(36) + (maxListRows - 1) * Theme.space(2)
   readonly property bool panelMode: root.detached
@@ -63,8 +64,8 @@ Panel {
   function applyPayload(raw) {
     data = Model.parsePayload(raw)
     loading = false
-    if (openShow && !Model.showByName(data, openShow))
-      openShow = ""
+    while (openPath && !Model.nodeByPath(data, openPath))
+      openPath = Model.parentPath(openPath)
     queueVisibleThumbs()
   }
 
@@ -82,13 +83,54 @@ Panel {
     playProc.running = true
   }
 
-  function playFolder(name) {
-    name = String(name || "")
-    if (!name || !statusScript || playProc.running) return
-    if (name.indexOf("/") !== -1 || name.indexOf("..") !== -1) return
+  function playFolder(entry) {
+    entry = resolvedEntry(entry)
+    if (!entry || !statusScript || playProc.running) return
     playError = ""
-    playProc.command = ["bash", statusScript, "play-folder", "Videos/TV/" + name]
+    if (entry.virtual === true) {
+      var paths = Model.filePaths(entry)
+      if (!paths.length) return
+      playProc.command = ["bash", statusScript, "play-list"].concat(paths)
+      playProc.running = true
+      return
+    }
+    var path = String(entry.path || "")
+    if (!path || path.indexOf("..") !== -1) return
+    playProc.command = ["bash", statusScript, "play-folder", path]
     playProc.running = true
+  }
+
+  function resolvedEntry(modelData) {
+    if (!modelData) return null
+    var name = String(modelData.name || "")
+    var kind = String(modelData.kind || "")
+    var folder = openPath ? currentFolder : { entries: data && data.tv ? data.tv : [] }
+    var list = Model.entries(folder)
+    var i
+    for (i = 0; i < list.length; i++) {
+      if (list[i] && String(list[i].name || "") === name && (!kind || String(list[i].kind || "") === kind))
+        return list[i]
+    }
+    if (kind === "file" || modelData.path) {
+      var files = Model.collectFiles(folder)
+      for (i = 0; i < files.length; i++) {
+        if (files[i] && String(files[i].name || "") === name)
+          return files[i]
+      }
+    }
+    return modelData
+  }
+
+  function openEntry(entry) {
+    entry = resolvedEntry(entry)
+    if (!entry) return
+    if (entry.kind === "dir") {
+      var name = String(entry.name || "")
+      if (!name) return
+      openPath = openPath ? (openPath + "/" + name) : name
+      return
+    }
+    playPath(entry.path)
   }
 
   function setQuery(text) {
@@ -101,18 +143,18 @@ Panel {
     path = String(path || "")
     if (!path) return ""
     if (thumbMap[path]) return String(thumbMap[path])
-    var films = data && Array.isArray(data.films) ? data.films : []
+    var films = Model.films(data)
     for (var i = 0; i < films.length; i++) {
       if (films[i] && String(films[i].path || "") === path && films[i].thumb)
         return String(films[i].thumb)
     }
-    var shows = data && Array.isArray(data.tv) ? data.tv : []
-    for (var s = 0; s < shows.length; s++) {
-      var episodes = shows[s] && Array.isArray(shows[s].episodes) ? shows[s].episodes : []
-      for (var e = 0; e < episodes.length; e++) {
-        if (episodes[e] && String(episodes[e].path || "") === path && episodes[e].thumb)
-          return String(episodes[e].thumb)
-      }
+    var files = []
+    var shows = Model.shows(data)
+    for (var s = 0; s < shows.length; s++)
+      Model.collectFiles(shows[s], files)
+    for (var e = 0; e < files.length; e++) {
+      if (files[e] && String(files[e].path || "") === path && files[e].thumb)
+        return String(files[e].thumb)
     }
     return ""
   }
@@ -122,8 +164,10 @@ Panel {
     return cached ? ("file://" + cached) : ""
   }
 
-  function showThumbPath(show) {
-    var episode = Model.firstEpisode(show)
+  function entryThumbPath(entry) {
+    if (!entry) return ""
+    if (entry.kind === "file") return String(entry.path || "")
+    var episode = Model.firstEpisode(entry)
     return episode ? String(episode.path || "") : ""
   }
 
@@ -143,12 +187,21 @@ Panel {
     if (section === "films") {
       for (var i = 0; i < films.length; i++)
         add(films[i] && films[i].path, films[i] && films[i].size)
-    } else if (openShow) {
-      for (var j = 0; j < currentEpisodes.length; j++)
-        add(currentEpisodes[j] && currentEpisodes[j].path, currentEpisodes[j] && currentEpisodes[j].size)
+    } else if (openPath) {
+      for (var j = 0; j < currentEntries.length; j++) {
+        var entry = currentEntries[j]
+        if (!entry) continue
+        var resolved = root.resolvedEntry(entry)
+        if (resolved && resolved.kind === "file") add(resolved.path, resolved.size)
+        else {
+          var nested = Model.firstEpisode(resolved)
+          if (nested) add(nested.path, nested.size)
+        }
+      }
     } else {
       for (var k = 0; k < shows.length; k++) {
-        var episode = Model.firstEpisode(shows[k])
+        var show = root.resolvedEntry(shows[k])
+        var episode = Model.firstEpisode(show)
         if (episode) add(episode.path, episode.size)
       }
     }
@@ -208,7 +261,7 @@ Panel {
     resetScroll()
     queueVisibleThumbs()
   }
-  onOpenShowChanged: {
+  onOpenPathChanged: {
     resetScroll()
     queueVisibleThumbs()
   }
@@ -359,7 +412,7 @@ Panel {
                   cursorShape: Qt.PointingHandCursor
                   onClicked: {
                     root.section = modelData.id
-                    if (modelData.id !== "tv") root.openShow = ""
+                    if (modelData.id !== "tv") root.openPath = ""
                     searchField.forceActiveFocus()
                   }
                 }
@@ -371,7 +424,7 @@ Panel {
             id: searchField
             width: parent.width
             visible: !root.loading && root.data && root.data.ok === true
-            placeholderText: root.section === "films" ? "Search films" : (root.openShow ? "Search episodes" : "Search TV")
+            placeholderText: root.section === "films" ? "Search films" : (root.openPath ? "Search folder" : "Search TV")
             foreground: root.foreground
             accent: root.accent
             font.family: root.fontFamily
@@ -436,7 +489,7 @@ Panel {
               spacing: 0
 
           Column {
-            visible: root.section === "tv" && root.openShow === ""
+            visible: root.section === "tv" && root.openPath === ""
             width: parent.width
             spacing: Theme.space(2)
 
@@ -457,46 +510,51 @@ Panel {
                 required property var modelData
                 width: parent.width
                 title: Model.displayName(modelData.name)
-                detail: Model.episodes(Model.showByName(root.data, modelData.name)).length + " episodes"
-                thumbSource: root.thumbSource(root.showThumbPath(Model.showByName(root.data, modelData.name)))
-                onClicked: root.openShow = String(modelData.name || "")
-                onRightClicked: root.playFolder(modelData.name)
+                detail: Model.folderDetail(root.resolvedEntry(modelData))
+                thumbSource: root.thumbSource(root.entryThumbPath(root.resolvedEntry(modelData)))
+                onClicked: root.openEntry(modelData)
+                onRightClicked: root.playFolder(modelData)
               }
             }
           }
 
           Column {
-            visible: root.section === "tv" && root.openShow !== ""
+            visible: root.section === "tv" && root.openPath !== ""
             width: parent.width
             spacing: Theme.space(2)
 
             WatchRow {
               width: parent.width
               title: "Back"
-              detail: root.openShow
+              detail: root.currentFolderName
               showThumb: false
-              onClicked: root.openShow = ""
+              onClicked: root.openPath = Model.parentPath(root.openPath)
             }
 
             Text {
-              visible: root.currentEpisodes.length === 0
+              visible: root.currentEntries.length === 0
               width: parent.width
               textFormat: Text.PlainText
-              text: root.query.trim() ? "No matching episodes" : "No episodes"
+              text: root.query.trim() ? "No matching items" : "Empty folder"
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Theme.font.body
             }
 
             Repeater {
-              model: root.currentEpisodes
+              model: root.currentEntries
 
               WatchRow {
                 required property var modelData
                 width: parent.width
                 title: Model.displayName(modelData.name)
-                thumbSource: root.thumbSource(modelData.path)
-                onClicked: root.playPath(modelData.path)
+                detail: root.resolvedEntry(modelData) && root.resolvedEntry(modelData).kind === "dir" ? Model.folderDetail(root.resolvedEntry(modelData)) : ""
+                thumbSource: root.thumbSource(root.entryThumbPath(root.resolvedEntry(modelData)))
+                onClicked: root.openEntry(modelData)
+                onRightClicked: {
+                  var entry = root.resolvedEntry(modelData)
+                  if (entry && entry.kind === "dir") root.playFolder(entry)
+                }
               }
             }
           }

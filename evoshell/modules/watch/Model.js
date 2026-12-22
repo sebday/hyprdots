@@ -36,8 +36,8 @@ function parsePayload(raw) {
     return {
       ok: json.ok === true,
       error: String(json.error || ""),
-      tv: Array.isArray(json.tv) ? json.tv : [],
-      films: Array.isArray(json.films) ? json.films : [],
+      tv: asList(json.tv),
+      films: asList(json.films),
       tvCount: Number(json.tvCount) || 0,
       filmCount: Number(json.filmCount) || 0
     }
@@ -46,12 +46,22 @@ function parsePayload(raw) {
   }
 }
 
+function asList(value) {
+  if (!value) return []
+  if (Array.isArray(value)) return value
+  var n = Number(value.length)
+  if (!isFinite(n) || n < 0) return []
+  var out = []
+  for (var i = 0; i < n; i++) out.push(value[i])
+  return out
+}
+
 function shows(data) {
-  return data && Array.isArray(data.tv) ? data.tv : []
+  return asList(data && data.tv)
 }
 
 function films(data) {
-  return data && Array.isArray(data.films) ? data.films : []
+  return asList(data && data.films)
 }
 
 function displayName(value) {
@@ -81,56 +91,134 @@ function filterFilms(data, query) {
   return out
 }
 
+function entries(node) {
+  return asList(node && node.entries)
+}
+
+function pathParts(path) {
+  var raw = String(path || "").split("/")
+  var out = []
+  for (var i = 0; i < raw.length; i++) {
+    if (raw[i]) out.push(raw[i])
+  }
+  return out
+}
+
+function nodeByPath(data, path) {
+  var parts = pathParts(path)
+  var node = {
+    name: "TV",
+    kind: "dir",
+    path: "Videos/TV",
+    entries: shows(data)
+  }
+  for (var i = 0; i < parts.length; i++) {
+    var list = entries(node)
+    var found = null
+    for (var j = 0; j < list.length; j++) {
+      if (list[j] && list[j].kind === "dir" && String(list[j].name || "") === parts[i]) {
+        found = list[j]
+        break
+      }
+    }
+    if (!found) return null
+    node = found
+  }
+  return node
+}
+
+function parentPath(path) {
+  var parts = pathParts(path)
+  parts.pop()
+  return parts.join("/")
+}
+
+function collectFiles(node, out) {
+  var list = entries(node)
+  var files = out || []
+  for (var i = 0; i < list.length; i++) {
+    var entry = list[i]
+    if (!entry) continue
+    if (entry.kind === "file") files.push(entry)
+    else if (entry.kind === "dir") collectFiles(entry, files)
+  }
+  return files
+}
+
+function folderDetail(node) {
+  var files = collectFiles(node).length
+  return files + (files === 1 ? " episode" : " episodes")
+}
+
+function entryMatches(entry, query) {
+  if (matchesQuery(entry && entry.name, query)) return true
+  if (!entry || entry.kind !== "dir") return false
+  var kids = entries(entry)
+  for (var i = 0; i < kids.length; i++) {
+    if (kids[i] && kids[i].kind === "dir" && matchesQuery(kids[i].name, query))
+      return true
+  }
+  var files = collectFiles(entry)
+  for (var j = 0; j < files.length; j++) {
+    if (matchesQuery(files[j] && files[j].name, query)) return true
+  }
+  return false
+}
+
 function filterShows(data, query) {
   var list = shows(data)
   var q = queryText(query)
   if (!q) return list
   var out = []
   for (var i = 0; i < list.length; i++) {
-    var show = list[i]
-    if (matchesQuery(show && show.name, q)) {
-      out.push(show)
-      continue
-    }
-    var eps = episodes(show)
-    for (var j = 0; j < eps.length; j++) {
-      if (matchesQuery(eps[j] && eps[j].name, q)) {
-        out.push(show)
-        break
-      }
-    }
+    if (entryMatches(list[i], q)) out.push(list[i])
   }
   return out
 }
 
-function showByName(data, name) {
-  var list = shows(data)
-  var want = String(name || "")
-  for (var i = 0; i < list.length; i++) {
-    if (String(list[i].name || "") === want) return list[i]
-  }
-  return null
-}
-
-function episodes(show) {
-  return show && Array.isArray(show.episodes) ? show.episodes : []
-}
-
-function filterEpisodes(show, query) {
-  var list = episodes(show)
+function filterEntries(node, query) {
+  var list = entries(node)
   var q = queryText(query)
   if (!q) return list
-  if (show && matchesQuery(show.name, q)) return list
+  if (node && matchesQuery(node.name, q)) return list
   var out = []
+  var seen = ({})
   for (var i = 0; i < list.length; i++) {
-    if (matchesQuery(list[i] && list[i].name, q)) out.push(list[i])
+    var entry = list[i]
+    if (!entry) continue
+    if (entry.kind === "dir" && entryMatches(entry, q)) {
+      out.push(entry)
+      continue
+    }
+    if (entry.kind === "file" && matchesQuery(entry.name, q)) {
+      seen[String(entry.path || "")] = true
+      out.push(entry)
+    }
+  }
+  var files = collectFiles(node)
+  for (var j = 0; j < files.length; j++) {
+    var file = files[j]
+    var path = String(file && file.path || "")
+    if (!file || seen[path] || !matchesQuery(file.name, q)) continue
+    seen[path] = true
+    out.push(file)
   }
   return out
 }
 
-function firstEpisode(show) {
-  var list = episodes(show)
+function firstEpisode(node) {
+  var list = collectFiles(node)
   return list.length ? list[0] : null
+}
+
+function filePaths(node) {
+  var files = collectFiles(node)
+  var out = []
+  for (var i = 0; i < files.length; i++) {
+    var path = String(files[i] && files[i].path || "")
+    if (path) out.push(path)
+  }
+  return out
 }
 
 function barTooltip(data, loading) {

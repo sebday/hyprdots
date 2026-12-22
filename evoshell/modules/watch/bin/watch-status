@@ -115,6 +115,11 @@ def cached_thumb(path, size):
         return ""
     return ""
 
+season_re = re.compile(
+    r"(?:(?P<year>(?:19|20)\d{2})\s+)?(?:S(?P<season>\d{1,2})E\d{1,3}|(?P<nx>\d{1,2})x\d{1,3})",
+    re.I,
+)
+
 def collect(rows, prefix):
     items = []
     for row in rows:
@@ -134,26 +139,115 @@ def collect(rows, prefix):
     items.sort(key=lambda item: item["rel"].lower())
     return items
 
-tv_items = collect(load(os.environ.get("TV_FILE", "")), "Videos/TV")
-film_items = collect(load(os.environ.get("FILMS_FILE", "")), "Videos/Films")
+def natural_key(value):
+    parts = re.split(r"(\d+)", str(value or "").lower())
+    key = []
+    for part in parts:
+        if part.isdigit():
+            key.append((0, int(part)))
+        else:
+            key.append((1, part))
+    return key
 
-shows = []
-index = {}
-for item in tv_items:
-    parts = item["rel"].split("/")
-    show = parts[0] if len(parts) > 1 else "TV"
-    if show not in index:
-        index[show] = {"name": show, "episodes": []}
-        shows.append(index[show])
-    episode = {
-        "name": item["name"] if len(parts) == 1 else display_name("/".join(parts[1:])),
+def new_dir(name, path, virtual=False):
+    return {
+        "name": name,
+        "kind": "dir",
+        "path": path,
+        "virtual": bool(virtual),
+        "entries": [],
+        "_dirs": {},
+        "_files": [],
+    }
+
+def file_entry(item, name):
+    entry = {
+        "name": name,
+        "kind": "file",
         "path": item["path"],
         "size": item["size"],
     }
     thumb = cached_thumb(item["path"], item["size"])
     if thumb:
-        episode["thumb"] = thumb
-    index[show]["episodes"].append(episode)
+        entry["thumb"] = thumb
+    return entry
+
+def season_info(name):
+    match = season_re.search(str(name or ""))
+    if not match:
+        return None
+    season = int(match.group("season") or match.group("nx"))
+    year = match.group("year") or ""
+    label = f"{year} Season {season}" if year else f"Season {season}"
+    return {"key": (year, season), "label": label}
+
+def add_tv_item(root, item):
+    parts = [part for part in item["rel"].split("/") if part]
+    if not parts:
+        return
+    if len(parts) == 1:
+        show_name = "TV"
+        rest = parts
+        show_path = "Videos/TV"
+    else:
+        show_name = parts[0]
+        rest = parts[1:]
+        show_path = "Videos/TV/" + show_name
+    show = root["_dirs"].get(show_name)
+    if show is None:
+        show = new_dir(show_name, show_path)
+        root["_dirs"][show_name] = show
+        root["entries"].append(show)
+    node = show
+    walked = show_path
+    for part in rest[:-1]:
+        walked = walked + "/" + part
+        child = node["_dirs"].get(part)
+        if child is None:
+            child = new_dir(part, walked)
+            node["_dirs"][part] = child
+            node["entries"].append(child)
+        node = child
+    node["_files"].append(file_entry(item, title_of(rest[-1])))
+
+def finalize_dir(node):
+    dirs = list(node["_dirs"].values())
+    files = list(node["_files"])
+    for child in dirs:
+        finalize_dir(child)
+    groups = {}
+    leftover = []
+    for entry in files:
+        info = season_info(entry["name"])
+        if not info:
+            leftover.append(entry)
+            continue
+        bucket = groups.get(info["key"])
+        if bucket is None:
+            bucket = {"label": info["label"], "files": []}
+            groups[info["key"]] = bucket
+        bucket["files"].append(entry)
+    if len(groups) >= 2:
+        for group in groups.values():
+            season_dir = new_dir(group["label"], node["path"], virtual=True)
+            season_dir["_files"] = group["files"]
+            finalize_dir(season_dir)
+            dirs.append(season_dir)
+        files = leftover
+    dirs.sort(key=lambda entry: natural_key(entry["name"]))
+    files.sort(key=lambda entry: natural_key(entry["name"]))
+    node["entries"] = dirs + files
+    node.pop("_dirs", None)
+    node.pop("_files", None)
+
+tv_items = collect(load(os.environ.get("TV_FILE", "")), "Videos/TV")
+film_items = collect(load(os.environ.get("FILMS_FILE", "")), "Videos/Films")
+
+tv_root = new_dir("TV", "Videos/TV")
+for item in tv_items:
+    add_tv_item(tv_root, item)
+finalize_dir(tv_root)
+shows = tv_root["entries"]
 
 films = []
 for item in film_items:
@@ -473,6 +567,40 @@ PY
   setsid mpv --force-window=yes --title="$title" --include="$header_file" --playlist="$playlist" >/dev/null 2>&1 < /dev/null &
 }
 
+cmd_play_list() {
+  if [[ $# -eq 0 ]]; then
+    echo "no videos in list" >&2
+    return 1
+  fi
+  local path
+  local paths=()
+  for path in "$@"; do
+    if ! allowed_path "$path"; then
+      echo "invalid watch path" >&2
+      return 1
+    fi
+    paths+=("$path")
+  done
+  if ! rclone_ready; then
+    echo "rclone not found" >&2
+    return 1
+  fi
+  ensure_server
+  ensure_secret
+  write_auth_header
+  local header_file playlist title
+  header_file="$STATE_DIR/mpv-http.conf"
+  playlist="$STATE_DIR/playlist.m3u"
+  umask 077
+  : >"$playlist"
+  for path in "${paths[@]}"; do
+    stream_url "$path" >>"$playlist"
+  done
+  chmod 600 "$playlist"
+  title="$(basename "${paths[0]}")"
+  setsid mpv --force-window=yes --title="$title" --include="$header_file" --playlist="$playlist" >/dev/null 2>&1 < /dev/null &
+}
+
 case "${1:-list}" in
   list|popup)
     cmd_list
@@ -483,11 +611,15 @@ case "${1:-list}" in
   play-folder)
     cmd_play_folder "${2:-}"
     ;;
+  play-list)
+    shift
+    cmd_play_list "$@"
+    ;;
   thumb)
     cmd_thumb "${2:-}" "${3:-0}"
     ;;
   *)
-    echo "usage: $0 list|play <path>|play-folder <path>|thumb <path> [size]" >&2
+    echo "usage: $0 list|play <path>|play-folder <path>|play-list <path>...|thumb <path> [size]" >&2
     exit 1
     ;;
 esac

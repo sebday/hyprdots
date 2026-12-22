@@ -54,6 +54,7 @@ Panel {
   readonly property string glyphHide: String.fromCodePoint(0xF0208)
   property string hideError: ""
   property var pendingHides: []
+  property bool publishPending: false
 
   function severityColor(sev) {
     switch (String(sev || "")) {
@@ -75,8 +76,24 @@ Panel {
   }
 
   function refresh() {
-    if (!statusScript || statusProc.running) return
+    if (!statusScript || statusProc.running || root.publishPending) return
     statusProc.run(["bash", statusScript, "status", root.host])
+  }
+
+  // Opening the panel publishes current engine findings, then reloads the monitor snapshot.
+  function publishThenRefresh() {
+    if (!statusScript || !root.host) {
+      root.publishPending = false
+      root.refresh()
+      return
+    }
+    if (publishProc.running) return
+    root.publishPending = true
+    root.loading = true
+    if (!publishProc.run(["bash", statusScript, "publish", root.host])) {
+      root.publishPending = false
+      root.refresh()
+    }
   }
 
   // A terminal agent reads the live open list and accepts only the facets that look intentional.
@@ -116,8 +133,10 @@ Panel {
   }
 
   function openFromHotkey() {
+    // Block the open-time poll until publish finishes, otherwise it reloads the previous snapshot.
+    root.publishPending = true
     root.controller.show()
-    root.refresh()
+    root.publishThenRefresh()
   }
 
   function toggle() {
@@ -161,6 +180,26 @@ Panel {
       var raw = String(stdoutText || "").trim()
       if (raw) root.applyPayload(raw)
       else root.loading = false
+    }
+  }
+
+  JsonPollRunner {
+    id: publishProc
+    active: false
+    autoStart: false
+    timeoutSec: 70
+    maxStdoutBytes: 65536
+    onExited: function(exitCode, stdoutText) {
+      var raw = String(stdoutText || "").trim()
+      root.publishPending = false
+      if (raw) {
+        var parsed = Model.parsePayload(raw)
+        if (!parsed.ok) root.data = Model.merge(root.data, parsed)
+      } else {
+        root.data = Model.merge(root.data, { ok: false, error: "Couldn't publish secmon findings" })
+      }
+      // Process.running can still be true in this handler, so reload on the next tick.
+      Qt.callLater(root.refresh)
     }
   }
 
