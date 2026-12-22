@@ -313,7 +313,7 @@ function hostTargets(data) {
   var out = []
   for (var i = 0; i < rows.length; i++) {
     var t = rows[i]
-    if (!t || t.name === "shopify" || t.name === "apps" || t.name === "cloudflare" || t.name === "network" || t.name === "audit") continue
+    if (!t || t.name === "shopify" || t.name === "apps" || t.name === "cloudflare" || t.name === "network" || t.name === "audit" || t.name === "bitcoin") continue
     out.push(t)
   }
   out.sort(function (a, b) {

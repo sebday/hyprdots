@@ -25,7 +25,7 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Theme.font.family
 
   readonly property int chartHistoryDays: 30
-  readonly property int chartBlockHeight: 112
+  readonly property int chartBlockHeight: 156
   readonly property int refreshSeconds: 300
 
   property bool btcLoading: false
@@ -64,9 +64,11 @@ Panel {
   readonly property string btcScript: Util.localPath(Qt.resolvedUrl("bin/btc-status"))
   readonly property string spcxScript: Util.localPath(Qt.resolvedUrl("bin/spcx-status"))
   readonly property string newsScript: Util.localPath(Qt.resolvedUrl("bin/market-news"))
+  readonly property string nodeScript: Util.localPath(Qt.resolvedUrl("bin/btc-node"))
 
   property bool newsLoading: false
   property var newsData: ({ items: [] })
+  property var nodeData: ({})
   property bool ready: false
   property int priceAttempts: 0
 
@@ -118,10 +120,23 @@ Panel {
     newsProc.running = true
   }
 
+  function applyNodePayload(raw) {
+    var parsed = Model.parseNodePayload(raw)
+    if (parsed.collectedAt || parsed.ok === false) nodeData = parsed
+  }
+
+  function refreshNode() {
+    if (spcxMarket || !nodeScript || nodeProc.running) return
+    nodeProc.run(["bash", nodeScript])
+  }
+
   function refresh() {
     if (market === "") return
     if (spcxMarket) refreshSpcx()
-    else refreshBtc()
+    else {
+      refreshBtc()
+      refreshNode()
+    }
     refreshNews()
   }
 
@@ -194,6 +209,18 @@ Panel {
       }
       root.priceAttempts = 0
       root.applySpcxPayload(raw)
+    }
+  }
+
+  JsonPollRunner {
+    id: nodeProc
+    active: false
+    autoStart: false
+    maxStdoutBytes: 65536
+    onExited: function(exitCode, stdoutText) {
+      var raw = String(stdoutText || "").trim()
+      if (!raw) return
+      root.applyNodePayload(raw)
     }
   }
 
@@ -429,7 +456,7 @@ Panel {
         width: parent.width
         title: market.name || "Market"
         meta: market.source || market.priceLabel || ""
-        detail: section.loading ? "…" : (market.price || "")
+        detail: ""
         foreground: root.foreground
         fontFamily: root.fontFamily
 
@@ -441,6 +468,40 @@ Panel {
             font.family: root.fontFamily
             font.pixelSize: Theme.font.display
             opacity: 0.92
+          }
+        }
+
+        trailingControl: Component {
+          Column {
+            id: nodeStats
+            visible: market.name === "BTC" && Model.nodePrimary(root.nodeData) !== ""
+            spacing: Theme.space(2)
+            width: Math.max(nodePrimaryText.implicitWidth, nodeSecondaryText.implicitWidth)
+
+            Text {
+              id: nodePrimaryText
+              textFormat: Text.PlainText
+              width: nodeStats.width
+              horizontalAlignment: Text.AlignRight
+              text: Model.nodePrimary(root.nodeData)
+              color: root.nodeData && root.nodeData.ok === false ? root.urgent : root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Theme.font.title
+              font.bold: true
+            }
+
+            Text {
+              id: nodeSecondaryText
+              textFormat: Text.PlainText
+              width: nodeStats.width
+              horizontalAlignment: Text.AlignRight
+              text: Model.nodeSecondary(root.nodeData)
+              color: root.nodeData && (root.nodeData.ok === false || root.nodeData.loaded === false) ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Theme.font.caption
+              font.bold: true
+              font.letterSpacing: 1.2
+            }
           }
         }
       }
@@ -469,18 +530,28 @@ Panel {
       }
     }
 
-    Item {
+    Rectangle {
       width: parent.width
-      height: root.chartBlockHeight
+      height: root.chartBlockHeight + chartPad * 2
+      radius: Theme.fieldsetCornerRadius
+      color: Theme.mantle
+      border.width: 1
+      border.color: Theme.foregroundDivider
+      readonly property int chartPad: Theme.space(8)
 
       SparklineChart {
         anchors.fill: parent
+        anchors.margins: parent.chartPad
         style: "candlestick"
         bullishColor: market.chartColor || root.accent
         bearishColor: root.urgent
         chartHeight: root.chartBlockHeight
         bars: market.bars || []
         showEmptyLabel: false
+        showAxes: true
+        fontFamily: root.fontFamily
+        axisColor: root.dim
+        gridColor: Theme.foregroundDivider
         opacity: (market.bars || []).length > 0 ? 1 : 0.18
 
         Behavior on opacity {

@@ -19,6 +19,11 @@ Item {
     property color bullishColor: Theme.accent
     property color bearishColor: Theme.urgent
     property int lineWidth: 2
+    property bool showAxes: false
+    property string fontFamily: Theme.font.family
+    property color axisColor: Theme.muted
+    property color gridColor: Theme.foregroundDivider
+    property int axisTicks: 3
 
     readonly property bool isLine: style === "line"
     readonly property bool isCandlestick: style === "candlestick"
@@ -69,6 +74,11 @@ Item {
     onSecondaryLineColorChanged: repaintLine()
     onBullishColorChanged: repaintCandles()
     onBearishColorChanged: repaintCandles()
+    onShowAxesChanged: repaintCandles()
+    onFontFamilyChanged: repaintCandles()
+    onAxisColorChanged: repaintCandles()
+    onGridColorChanged: repaintCandles()
+    onAxisTicksChanged: repaintCandles()
     onStyleChanged: {
         repaintLine()
         repaintCandles()
@@ -154,6 +164,78 @@ Item {
         }
         var span = maxV - minV
         return { min: minV - span * 0.08, max: maxV + span * 0.08 }
+    }
+
+    function niceStep(span, ticks) {
+        var raw = span / Math.max(1, ticks)
+        if (!(raw > 0))
+            return 1
+        var exp = Math.floor(Math.log(raw) / Math.LN10)
+        var fraction = raw / Math.pow(10, exp)
+        var steps = [1, 2, 2.5, 5, 10]
+        var nice = 10
+        for (var i = 0; i < steps.length; i++) {
+            if (fraction <= steps[i]) {
+                nice = steps[i]
+                break
+            }
+        }
+        return nice * Math.pow(10, exp)
+    }
+
+    function axisPrice(value, step) {
+        var n = Number(value)
+        if (!isFinite(n))
+            return ""
+        var abs = Math.abs(n)
+        if (abs >= 10000) {
+            var thousands = n / 1000
+            var whole = Math.abs(thousands - Math.round(thousands)) < 0.05
+            return "$" + (whole ? String(Math.round(thousands)) : thousands.toFixed(1)) + "k"
+        }
+        if (step > 0 && step < 1)
+            return "$" + n.toFixed(step < 0.1 ? 2 : 1)
+        if (abs >= 1000) {
+            var wholeDollars = String(Math.round(n))
+            var grouped = ""
+            for (var i = 0; i < wholeDollars.length; i++) {
+                if (i > 0 && (wholeDollars.length - i) % 3 === 0)
+                    grouped += ","
+                grouped += wholeDollars.charAt(i)
+            }
+            return "$" + grouped
+        }
+        return "$" + (Math.abs(n - Math.round(n)) < 0.001 ? String(Math.round(n)) : n.toFixed(2))
+    }
+
+    function formatDay(dateStr) {
+        var text = String(dateStr || "").replace(/^\s+|\s+$/g, "")
+        var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+        if (!m)
+            return ""
+        var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        var month = parseInt(m[2], 10)
+        var day = parseInt(m[3], 10)
+        if (month < 1 || month > 12 || day < 1 || day > 31)
+            return ""
+        return months[month - 1] + " " + day
+    }
+
+    function candleAxis() {
+        var range = ohlcValueRange()
+        var ticks = Math.max(2, axisTicks)
+        var step = niceStep(range.max - range.min, ticks)
+        var axisMin = Math.floor(range.min / step) * step
+        var axisMax = Math.ceil(range.max / step) * step
+        if (!(axisMax > axisMin))
+            axisMax = axisMin + step
+        var labels = []
+        var guard = 0
+        for (var value = axisMin; value <= axisMax + step * 0.01 && guard < 8; value += step) {
+            labels.push({ value: value, text: axisPrice(value, step) })
+            guard++
+        }
+        return { min: axisMin, max: axisMax, step: step, labels: labels }
     }
 
     function valueRange() {
@@ -348,6 +430,12 @@ Item {
         onHeightChanged: requestPaint()
     }
 
+    FontMetrics {
+        id: axisMetrics
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.caption
+    }
+
     Canvas {
         id: candleCanvas
         visible: root.isCandlestick
@@ -362,13 +450,25 @@ Item {
 
             var w = width
             var h = height
-            var padX = 2
-            var padY = 3
-            var usableW = Math.max(1, w - padX * 2)
-            var usableH = Math.max(1, h - padY * 2)
+            var axis = root.showAxes ? root.candleAxis() : null
+            var labelPx = Theme.font.caption
+            var padLeft = 2
+            var padRight = 2
+            var padTop = 3
+            var padBottom = 3
+            if (axis) {
+                var widest = 0
+                for (var t = 0; t < axis.labels.length; t++)
+                    widest = Math.max(widest, axisMetrics.advanceWidth(axis.labels[t].text))
+                padLeft = Math.ceil(widest) + Theme.space(8)
+                padTop = Math.ceil(labelPx / 2) + 2
+                padBottom = labelPx + Theme.space(8)
+            }
+            var usableW = Math.max(1, w - padLeft - padRight)
+            var usableH = Math.max(1, h - padTop - padBottom)
             var slotW = pts.length > 0 ? usableW / pts.length : usableW
             var bodyW = Math.max(2, Math.min(10, slotW * 0.62))
-            var range = root.ohlcValueRange()
+            var range = axis ? { min: axis.min, max: axis.max } : root.ohlcValueRange()
             var minV = range.min
             var maxV = range.max
             var span = maxV - minV || 1
@@ -377,12 +477,29 @@ Item {
                 var n = parseFloat(v)
                 if (isNaN(n))
                     n = minV
-                return padY + usableH - ((n - minV) / span) * usableH
+                return padTop + usableH - ((n - minV) / span) * usableH
+            }
+
+            if (axis) {
+                ctx.font = labelPx + "px \"" + root.fontFamily + "\""
+                ctx.textBaseline = "middle"
+                for (var g = 0; g < axis.labels.length; g++) {
+                    var gy = Math.round(yAt(axis.labels[g].value)) + 0.5
+                    ctx.strokeStyle = root.gridColor
+                    ctx.lineWidth = 1
+                    ctx.beginPath()
+                    ctx.moveTo(padLeft, gy)
+                    ctx.lineTo(padLeft + usableW, gy)
+                    ctx.stroke()
+                    ctx.fillStyle = root.axisColor
+                    ctx.textAlign = "right"
+                    ctx.fillText(axis.labels[g].text, padLeft - Theme.space(6), gy)
+                }
             }
 
             for (var i = 0; i < pts.length; i++) {
                 var ohlc = root.ohlcForBar(pts[i], i, pts)
-                var x = padX + i * slotW + slotW / 2
+                var x = padLeft + i * slotW + slotW / 2
                 var yHigh = yAt(ohlc.high)
                 var yLow = yAt(ohlc.low)
                 var yOpen = yAt(ohlc.open)
@@ -403,6 +520,35 @@ Item {
                 ctx.globalAlpha = bullish ? 0.92 : 0.88
                 ctx.fillRect(x - bodyW / 2, top, bodyW, bodyH)
                 ctx.globalAlpha = 1
+            }
+
+            if (axis) {
+                ctx.fillStyle = root.axisColor
+                ctx.font = labelPx + "px \"" + root.fontFamily + "\""
+                ctx.textAlign = "center"
+                ctx.textBaseline = "alphabetic"
+                var labelW = Math.max(
+                    axisMetrics.advanceWidth("Nov 30"),
+                    axisMetrics.advanceWidth("Dec 22")
+                ) + Theme.space(12)
+                var every = Math.max(1, Math.ceil(labelW / Math.max(1, slotW)))
+                var baseY = padTop + usableH + Theme.space(4) + labelPx
+                var gap = Theme.space(6)
+                var placedLeft = padLeft + usableW + gap
+                for (var d = pts.length - 1; d >= 0; d -= every) {
+                    var day = root.formatDay(pts[d] && pts[d].date)
+                    if (!day)
+                        continue
+                    var dayW = axisMetrics.advanceWidth(day)
+                    var lx = padLeft + d * slotW + slotW / 2
+                    lx = Math.max(padLeft + dayW / 2, Math.min(lx, padLeft + usableW - dayW / 2))
+                    var left = lx - dayW / 2
+                    var right = lx + dayW / 2
+                    if (right + gap > placedLeft)
+                        continue
+                    ctx.fillText(day, lx, baseY)
+                    placedLeft = left
+                }
             }
         }
 

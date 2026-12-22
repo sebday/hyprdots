@@ -4,7 +4,7 @@
 
 Bar widget for Kraken BTC and Trading 212 SPCX. Each market is its own bar icon: live price, P/L, a 30-day candlestick chart, and three headlines at the bottom of the panel.
 
-Prices refresh every 5 minutes, including the figure on the bar. Headlines refresh once a day. Click a market header to open TradingView (BTC) or Trading 212 (SPCX).
+Prices refresh every 5 minutes, including the figure on the bar. Headlines refresh once a day. Click a market header to open TradingView (BTC) or Trading 212 (SPCX). The BTC panel shows the secmon node height and sync progress in the top right.
 
 ## Two icons
 
@@ -52,4 +52,4 @@ Removing the module does not delete:
 - `~/.cache/evoshell/stocks/`
 - `pass` entries under `evoshell/kraken/` and `evoshell/trading212/`
 
-Network: https://api.kraken.com, https://query1.finance.yahoo.com, https://live.trading212.com, and the default agent's API for the daily headlines.
+Network: https://api.kraken.com, https://query1.finance.yahoo.com, https://live.trading212.com, https://monitor.day.technology/api/security, and the default agent's API for the daily headlines.
