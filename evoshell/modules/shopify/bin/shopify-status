@@ -4,7 +4,7 @@
 #
 # Config (evoshell shell config `shopify` block):
 #   apiUrl, timezone (default Europe/London), stores
-#   token via pass (evoshell/daymarketing-data/api-token)
+#   token via pass (apps/daymarketing-data/api-token)
 set -euo pipefail
 
 _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -195,7 +195,7 @@ cmd_refresh() {
         if read_cached_snapshot; then
             return 0
         fi
-        /usr/bin/jq -nc '{stores:[],payloads:{},error:"Shopify: set shopify.apiUrl and pass insert evoshell/daymarketing-data/api-token",cached:false}'
+        /usr/bin/jq -nc '{stores:[],payloads:{},error:"Shopify: set shopify.apiUrl and pass insert apps/daymarketing-data/api-token",cached:false}'
         return 0
     fi
 

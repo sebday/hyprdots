@@ -1,23 +1,80 @@
 .pragma library
 
-function isAddressLike(value) {
-  return /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(String(value || "").trim())
+function compactAddress(value) {
+  return String(value || "").replace(/[^0-9A-Fa-f]/g, "").toLowerCase()
+}
+
+function isAddressLike(value, address) {
+  var text = String(value || "").trim()
+  if (/^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/.test(text))
+    return true
+  var compact = compactAddress(text)
+  return compact.length === 12 && compact === compactAddress(address)
 }
 
 function isUuidLike(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value || "").trim())
 }
 
-function deviceLabel(device) {
-  if (!device)
+function usableName(value, address) {
+  var text = String(value || "").trim()
+  if (!text || isAddressLike(text, address) || isUuidLike(text))
     return ""
-  var alias = String(device.name || "").trim()
-  var given = String(device.deviceName || "").trim()
-  if (alias && !isAddressLike(alias) && !isUuidLike(alias))
+  return text
+}
+
+function iconLabel(icon) {
+  var key = String(icon || "").trim()
+  if (key === "audio-headset")
+    return "Headset"
+  if (key === "audio-headphones")
+    return "Headphones"
+  if (key === "audio-card")
+    return "Speaker"
+  if (key === "input-keyboard")
+    return "Keyboard"
+  if (key === "input-mouse")
+    return "Mouse"
+  if (key === "input-gaming")
+    return "Game controller"
+  if (key === "input-tablet")
+    return "Tablet"
+  if (key === "phone")
+    return "Phone"
+  if (key === "computer")
+    return "Computer"
+  if (key === "camera-photo")
+    return "Camera"
+  if (key === "printer")
+    return "Printer"
+  if (key === "video-display")
+    return "Display"
+  return ""
+}
+
+function hintFor(hints, address) {
+  if (!hints || !address)
+    return null
+  return hints[address] || hints[String(address).toUpperCase()] || hints[String(address).toLowerCase()] || null
+}
+
+function deviceLabel(device, hint) {
+  if (!device && !hint)
+    return ""
+  var address = String((device && device.address) || (hint && hint.address) || "")
+  var alias = usableName(device && device.name, address)
+  var given = usableName(device && device.deviceName, address)
+  if (alias)
     return alias
-  if (given && !isAddressLike(given) && !isUuidLike(given))
+  if (given)
     return given
-  return alias || given || String(device.address || "")
+  var hinted = usableName(hint && hint.label, address)
+  if (hinted)
+    return hinted
+  var icon = iconLabel((hint && hint.icon) || (device && device.icon))
+  if (icon)
+    return icon
+  return "Nearby device"
 }
 
 function sameAdapter(device, adapter) {
@@ -32,13 +89,17 @@ function sameAdapter(device, adapter) {
   return device.adapter === adapter
 }
 
-function deviceRow(device) {
+function deviceRow(device, hints) {
   if (!device)
     return null
   var battery = Number(device.battery)
+  var address = String(device.address || "")
+  var hint = hintFor(hints, address)
+  var named = !!(usableName(device.name, address) || usableName(device.deviceName, address) || (hint && hint.named))
   return {
-    address: String(device.address || ""),
-    name: deviceLabel(device) || "Device",
+    address: address,
+    name: deviceLabel(device, hint) || "Device",
+    named: named,
     connected: device.connected === true,
     paired: device.paired === true || device.bonded === true,
     trusted: device.trusted === true,
@@ -47,6 +108,29 @@ function deviceRow(device) {
     batteryAvailable: device.batteryAvailable === true && isFinite(battery),
     battery: isFinite(battery) ? battery : 0
   }
+}
+
+function disambiguate(rows) {
+  var counts = {}
+  var seen = {}
+  var i, name
+  for (i = 0; i < rows.length; i++) {
+    if (rows[i].named)
+      continue
+    name = String(rows[i].name || "")
+    counts[name] = (counts[name] || 0) + 1
+  }
+  for (i = 0; i < rows.length; i++) {
+    if (rows[i].named)
+      continue
+    name = String(rows[i].name || "")
+    if ((counts[name] || 0) < 2)
+      continue
+    seen[name] = (seen[name] || 0) + 1
+    if (seen[name] > 1)
+      rows[i].name = name + " " + seen[name]
+  }
+  return rows
 }
 
 function byName(a, b) {
@@ -59,7 +143,7 @@ function byName(a, b) {
   return String(a && a.address || "").localeCompare(String(b && b.address || ""))
 }
 
-function deviceLists(devices, adapter) {
+function deviceLists(devices, adapter, hints) {
   var connected = []
   var known = []
   var discovered = []
@@ -68,7 +152,7 @@ function deviceLists(devices, adapter) {
   for (i = 0; i < list.length; i++) {
     if (!sameAdapter(list[i], adapter))
       continue
-    row = deviceRow(list[i])
+    row = deviceRow(list[i], hints)
     if (!row || !row.address)
       continue
     if (row.connected)
@@ -81,6 +165,9 @@ function deviceLists(devices, adapter) {
   connected.sort(byName)
   known.sort(byName)
   discovered.sort(byName)
+  disambiguate(connected)
+  disambiguate(known)
+  disambiguate(discovered)
   return { connected: connected, known: known, discovered: discovered }
 }
 

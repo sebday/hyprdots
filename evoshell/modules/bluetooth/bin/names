@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""BlueZ name hints for the Bluetooth bar panel. Prints one JSON object."""
+
+import json
+import re
+import subprocess
+import sys
+
+SERVICE = "org.bluez"
+DEVICE = "org.bluez.Device1"
+
+COMPANIES = {
+    0x0001: "Nokia",
+    0x0002: "Intel",
+    0x0006: "Microsoft",
+    0x000A: "Qualcomm",
+    0x000F: "Broadcom",
+    0x001D: "Qualcomm",
+    0x0030: "ST",
+    0x0046: "MediaTek",
+    0x004C: "Apple",
+    0x0059: "Nordic",
+    0x005D: "Realtek",
+    0x0075: "Samsung",
+    0x0087: "Garmin",
+    0x009E: "Bose",
+    0x00D2: "Bose",
+    0x00E0: "Google",
+    0x012D: "Sony",
+    0x0131: "Cypress",
+    0x0157: "Huawei",
+    0x0171: "Amazon",
+    0x01DA: "Logitech",
+    0x02E5: "Espressif",
+    0x038F: "Xiaomi",
+    0x0499: "Ruuvi",
+    0x05A7: "Sonos",
+    0x067C: "Tile",
+    0x0822: "Adafruit",
+}
+
+UUID_VENDORS = {
+    "fef3": "Google",
+    "fe2c": "Google",
+    "fd5a": "Samsung",
+    "fd6f": "",
+}
+
+UUID_KINDS = {
+    "1108": "Headset",
+    "110b": "Speaker",
+    "110a": "Speaker",
+    "111e": "Headset",
+    "111f": "Headset",
+    "1124": "Keyboard",
+    "1812": "Keyboard",
+    "180d": "Heart rate sensor",
+    "1816": "Cycling sensor",
+    "1814": "Running sensor",
+}
+
+ICON_KINDS = {
+    "audio-headset": "Headset",
+    "audio-headphones": "Headphones",
+    "audio-card": "Speaker",
+    "input-keyboard": "Keyboard",
+    "input-mouse": "Mouse",
+    "input-gaming": "Game controller",
+    "input-tablet": "Tablet",
+    "phone": "Phone",
+    "computer": "Computer",
+    "camera-photo": "Camera",
+    "printer": "Printer",
+    "scanner": "Scanner",
+    "video-display": "Display",
+}
+
+APPEARANCE_KINDS = {
+    1: "Phone",
+    2: "Computer",
+    3: "Watch",
+    4: "Clock",
+    5: "Display",
+    6: "Remote",
+    7: "Glasses",
+    8: "Tag",
+    9: "Keyring",
+    10: "Media player",
+    13: "Heart rate sensor",
+    15: "Keyboard",
+    17: "Running sensor",
+    18: "Cycling sensor",
+}
+
+
+def emit(payload, code=0):
+    json.dump(payload, sys.stdout, ensure_ascii=False)
+    sys.stdout.write("\n")
+    raise SystemExit(code)
+
+
+def busctl(*args):
+    return subprocess.run(["busctl", "--json=short", *args], capture_output=True, text=True)
+
+
+def unwrap(value):
+    if isinstance(value, dict) and "data" in value:
+        return value["data"]
+    return value
+
+
+def is_uuid_like(value):
+    return bool(re.fullmatch(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+        str(value or "").strip(),
+        re.I,
+    ))
+
+
+def compact_addr(value):
+    return re.sub(r"[^0-9A-Fa-f]", "", str(value or "")).lower()
+
+
+def is_address_like(value, address=""):
+    text = str(value or "").strip()
+    if re.fullmatch(r"([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}", text):
+        return True
+    compact = compact_addr(text)
+    return len(compact) == 12 and compact == compact_addr(address)
+
+
+def usable_name(value, address=""):
+    text = str(value or "").strip()
+    if not text or is_address_like(text, address) or is_uuid_like(text):
+        return ""
+    return text
+
+
+def short_uuid(value):
+    text = str(value or "").strip().lower()
+    match = re.fullmatch(r"0000([0-9a-f]{4})-0000-1000-8000-00805f9b34fb", text)
+    if match:
+        return match.group(1)
+    if re.fullmatch(r"[0-9a-f]{4}", text):
+        return text
+    return ""
+
+
+def manufacturer_id(raw):
+    data = unwrap(raw)
+    if not isinstance(data, dict) or not data:
+        return None
+    key = next(iter(data))
+    try:
+        return int(key)
+    except (TypeError, ValueError):
+        return None
+
+
+def appearance_kind(raw):
+    value = unwrap(raw)
+    try:
+        appearance = int(value)
+    except (TypeError, ValueError):
+        return ""
+    category = appearance >> 6
+    if category == 15:
+        subclass = appearance & 0x3F
+        if subclass == 2:
+            return "Mouse"
+        if subclass == 3:
+            return "Game controller"
+        return "Keyboard"
+    if category == 10:
+        return "Media player"
+    return APPEARANCE_KINDS.get(category, "")
+
+
+def device_paths():
+    result = subprocess.run(["busctl", "tree", SERVICE, "--list"], capture_output=True, text=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "Bluetooth is not available").strip()
+        line = detail.splitlines()[-1] if detail else "Bluetooth is not available"
+        raise RuntimeError(line)
+    found = []
+    for line in result.stdout.splitlines():
+        path = line.strip()
+        if "/dev_" in path:
+            found.append(path)
+    return found
+
+
+def device_props(path):
+    result = busctl("call", SERVICE, path, "org.freedesktop.DBus.Properties", "GetAll", "s", DEVICE)
+    if result.returncode != 0:
+        return None
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    data = payload.get("data") or []
+    if not data or not isinstance(data[0], dict):
+        return None
+    return data[0]
+
+
+def hint_for(props):
+    address = str(unwrap(props.get("Address")) or "")
+    alias = str(unwrap(props.get("Alias")) or "")
+    name = str(unwrap(props.get("Name")) or "")
+    icon = str(unwrap(props.get("Icon")) or "")
+    uuids = unwrap(props.get("UUIDs")) or []
+    if not isinstance(uuids, list):
+        uuids = []
+    shorts = [short_uuid(item) for item in uuids]
+    vendor = ""
+    company = manufacturer_id(props.get("ManufacturerData"))
+    if company is not None:
+        vendor = COMPANIES.get(company, "")
+    if not vendor:
+        for short in shorts:
+            vendor = UUID_VENDORS.get(short, "")
+            if vendor:
+                break
+    kind = ICON_KINDS.get(icon, "")
+    if not kind:
+        kind = appearance_kind(props.get("Appearance"))
+    if not kind:
+        for short in shorts:
+            kind = UUID_KINDS.get(short, "")
+            if kind:
+                break
+    real = usable_name(name, address) or usable_name(alias, address)
+    if real:
+        label = real
+    elif vendor and kind:
+        label = kind if kind.lower().startswith(vendor.lower()) else vendor + " " + kind.lower()
+    elif vendor:
+        label = vendor + " device"
+    elif kind:
+        label = kind
+    else:
+        label = "Nearby device"
+    return {
+        "address": address,
+        "label": label,
+        "named": bool(real),
+        "icon": icon,
+        "vendor": vendor,
+        "kind": kind,
+        "connectable": unwrap(props.get("Connectable")),
+    }
+
+
+def main():
+    devices = {}
+    try:
+        paths = device_paths()
+    except RuntimeError as err:
+        emit({"ok": False, "error": str(err), "devices": {}}, 1)
+    for path in paths:
+        props = device_props(path)
+        if not props:
+            continue
+        hint = hint_for(props)
+        if hint["address"]:
+            devices[hint["address"]] = hint
+    emit({"ok": True, "devices": devices})
+
+
+if __name__ == "__main__":
+    main()

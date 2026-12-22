@@ -68,7 +68,9 @@ def get_prop(path, iface, name):
 def station_paths():
     result = busctl("tree", SERVICE, "--list")
     if result.returncode != 0:
-        return []
+        detail = (result.stderr or result.stdout or "iwd is not available").strip()
+        line = detail.splitlines()[-1] if detail else "iwd is not available"
+        raise RuntimeError(line)
     found = []
     for line in result.stdout.splitlines():
         path = line.strip()

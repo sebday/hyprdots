@@ -622,7 +622,7 @@ Item {
               width: Math.min(parent.width - Theme.space(24), Theme.space(420))
               wrapMode: Text.WordWrap
               textFormat: Text.PlainText
-              text: "Set shopify.apiUrl in evoshell config and pass insert evoshell/daymarketing-data/api-token."
+              text: "Set shopify.apiUrl in evoshell config and pass insert apps/daymarketing-data/api-token."
               color: root.colMuted
               font.family: root.fontFamily
               font.pixelSize: Theme.font.body

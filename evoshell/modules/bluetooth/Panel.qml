@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import Quickshell
 import Quickshell.Bluetooth
 import Quickshell.Io
 import qs.commons
@@ -31,8 +32,33 @@ Panel {
   property bool owesDiscoveryStop: false
   property bool wantDiscovery: false
   property var pendingActions: ({})
+  property var nameHints: ({})
+  readonly property string namesScript: {
+    var dir = bar && bar.shell && bar.shell.shellDir ? String(bar.shell.shellDir) : ""
+    if (!dir)
+      dir = String(Quickshell.shellDir || "")
+    return dir + "/modules/bluetooth/bin/names"
+  }
 
-  readonly property var deviceGroups: Model.deviceLists(Bluetooth.devices ? Bluetooth.devices.values : [], adapter)
+  readonly property var deviceGroups: Model.deviceLists(Bluetooth.devices ? Bluetooth.devices.values : [], adapter, nameHints)
+
+  function refreshNames() {
+    if (!namesScript || namesProc.running)
+      return
+    namesProc.exec([namesScript])
+  }
+
+  function applyNameHints(text) {
+    var payload
+    try {
+      payload = JSON.parse(String(text || ""))
+    } catch (err) {
+      return
+    }
+    if (payload && payload.devices)
+      nameHints = payload.devices
+  }
+
   readonly property var connectedDevices: deviceGroups.connected || []
   readonly property var knownDevices: deviceGroups.known || []
   readonly property var discoveredDevices: deviceGroups.discovered || []
@@ -352,6 +378,7 @@ Panel {
         owesDiscoveryStop = true
         wantDiscovery = true
       }
+      refreshNames()
       placeCursor()
     }
   }
@@ -416,6 +443,26 @@ Panel {
     interval: 20000
     repeat: false
     onTriggered: root.pendingActions = ({})
+  }
+
+  Timer {
+    interval: 2000
+    repeat: true
+    running: root.opened && root.adapter !== null && root.adapter.enabled
+    triggeredOnStart: false
+    onTriggered: root.refreshNames()
+  }
+
+  Process {
+    id: namesProc
+    stdout: StdioCollector {
+      id: namesOut
+      waitForEnd: true
+      onStreamFinished: root.applyNameHints(text)
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+    }
   }
 
   KeyboardPanel {
