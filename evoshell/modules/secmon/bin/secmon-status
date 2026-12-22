@@ -24,10 +24,25 @@ source "$_monitor_lib"
 
 SECMON_CACHE="${SECMON_CACHE:-${EVOSHELL_CACHE}/secmon/status.json}"
 
+# The panel lists medium and above, and reads totals from counts. The full
+# finding list is mostly low probe rows; past the poller's stdout cap the
+# panel keeps the previous snapshot and reports an invalid response.
+slim_for_panel() {
+  /usr/bin/jq '
+    if (.findings | type) == "array" then
+      .findings |= map(select(.severity == "medium" or .severity == "high" or .severity == "critical"))
+    else . end
+  '
+}
+
 cmd_status() {
   local out
   if out="$(evo_monitor_request GET /api/security 2>/dev/null)" \
     && /usr/bin/jq -e '.ok == true' <<<"$out" >/dev/null 2>&1; then
+    out="$(slim_for_panel <<<"$out")" || {
+      /usr/bin/jq -nc '{ok:false, error:"Invalid response from secmon"}'
+      return 1
+    }
     evo_monitor_cache_write "$SECMON_CACHE" "$out" || true
     printf '%s\n' "$out"
     return 0

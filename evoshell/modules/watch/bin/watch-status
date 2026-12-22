@@ -53,26 +53,30 @@ cmd_list() {
     return 0
   fi
 
-  local tv_json films_json
-  if ! tv_json="$(list_remote "Videos/TV")"; then
+  local tv_file films_file
+  tv_file="$(mktemp)"
+  films_file="$(mktemp)"
+  trap 'rm -f "${tv_file:-}" "${films_file:-}"' RETURN
+  if ! list_remote "Videos/TV" >"$tv_file"; then
     json_error "Could not list Videos/TV"
     return 0
   fi
-  if ! films_json="$(list_remote "Videos/Films")"; then
+  if ! list_remote "Videos/Films" >"$films_file"; then
     json_error "Could not list Videos/Films"
     return 0
   fi
 
-  TV_JSON="$tv_json" FILMS_JSON="$films_json" CACHE_DIR="$CACHE_DIR" python3 - <<'PY'
+  TV_FILE="$tv_file" FILMS_FILE="$films_file" CACHE_DIR="$CACHE_DIR" python3 - <<'PY'
 import hashlib, json, os, re
 
 video_re = re.compile(r"\.(mkv|mp4|avi|m4v|mpg|mpeg|mov|webm|wmv)$", re.I)
 cache_dir = os.environ.get("CACHE_DIR") or ""
 
-def load(raw):
+def load(path):
     try:
-        data = json.loads(raw or "[]")
-    except json.JSONDecodeError:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
         data = []
     return data if isinstance(data, list) else []
 
@@ -118,8 +122,8 @@ def collect(rows, prefix):
     items.sort(key=lambda item: item["rel"].lower())
     return items
 
-tv_items = collect(load(os.environ.get("TV_JSON")), "Videos/TV")
-film_items = collect(load(os.environ.get("FILMS_JSON")), "Videos/Films")
+tv_items = collect(load(os.environ.get("TV_FILE", "")), "Videos/TV")
+film_items = collect(load(os.environ.get("FILMS_FILE", "")), "Videos/Films")
 
 shows = []
 index = {}

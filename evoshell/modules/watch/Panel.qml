@@ -218,6 +218,7 @@ Panel {
     active: false
     autoStart: false
     timeoutSec: 90
+    maxStdoutBytes: 2097152
     onExited: function(exitCode, stdoutText) {
       var raw = String(stdoutText || "").trim()
       if (!raw) {

@@ -27,6 +27,7 @@ function emptyData() {
     attacks24h: 0,
     targets: [],
     apps: null,
+    network: null,
     findings: []
   }
 }
@@ -55,7 +56,49 @@ function parsePayload(raw) {
     attacks24h: Number(json.attacks24h) || 0,
     targets: Array.isArray(json.targets) ? json.targets : [],
     apps: parseApps(json.apps),
+    network: parseNetwork(json.network),
     findings: Array.isArray(json.findings) ? json.findings : []
+  }
+}
+
+function parseNetwork(net) {
+  if (!net || typeof net !== "object" || !net.summary || typeof net.summary !== "object") return null
+  var s = net.summary
+  var unknownDevices = []
+  if (Array.isArray(net.unknownDevices)) {
+    for (var i = 0; i < net.unknownDevices.length; i++) {
+      var d = net.unknownDevices[i]
+      if (!d) continue
+      unknownDevices.push({
+        ip: plain(d.ip, 45),
+        mac: plain(d.mac, 32),
+        name: plain(d.name, 60)
+      })
+    }
+  }
+  return {
+    collectedAt: String(net.collectedAt || ""),
+    subnet: plain(net.subnet, 40),
+    scanner: plain(net.scanner, 40),
+    summary: {
+      online: Number(s.online) || 0,
+      known: Number(s.known) || 0,
+      knownOnline: Number(s.knownOnline) || 0,
+      unknown: Number(s.unknown) || 0,
+      total: Number(s.total) || 0,
+      meshOnline: Number(s.meshOnline) || 0,
+      meshTotal: Number(s.meshTotal) || 0,
+      wiredOnline: Number(s.wiredOnline) || 0,
+      wiredTotal: Number(s.wiredTotal) || 0,
+      wifiOnline: Number(s.wifiOnline) || 0,
+      wifiTotal: Number(s.wifiTotal) || 0,
+      hubOnline: s.hubOnline !== false,
+      routerOnline: s.routerOnline !== false,
+      hueOnline: s.hueOnline !== false,
+      radioCount: Number(s.radioCount) || 0,
+      neighbourRadioCount: Number(s.neighbourRadioCount) || 0
+    },
+    unknownDevices: unknownDevices
   }
 }
 
@@ -200,6 +243,7 @@ function withoutFinding(data, fingerprint, firstSeen) {
     attacks24h: data.attacks24h,
     targets: targets,
     apps: apps,
+    network: data.network || null,
     findings: findings
   }
 }
@@ -240,18 +284,71 @@ function changedTargets(data) {
   return out
 }
 
-// Host tiles. The Shopify target and the apps rollup are not drawn here.
+var TARGET_ORDER = ["shed", "laptop", "zotac", "pie", "cloudflare"]
+
+function targetRank(name) {
+  var i = TARGET_ORDER.indexOf(String(name || ""))
+  return i < 0 ? TARGET_ORDER.length : i
+}
+
+// Host tiles. Shopify, apps, and network are rendered outside the host tile row.
 // Cloudflare ignores low (and info): the box is the medium-and-above findings.
 function statTargets(data) {
   var rows = data && Array.isArray(data.targets) ? data.targets : []
   var out = []
   for (var i = 0; i < rows.length; i++) {
     var t = rows[i]
-    if (!t || t.name === "shopify" || t.name === "apps") continue
+    if (!t || t.name === "shopify" || t.name === "apps" || t.name === "network") continue
     if (t.name === "cloudflare") out.push(cloudflareStat(data, t))
     else out.push(t)
   }
+  out.sort(function (a, b) {
+    var d = targetRank(a && a.name) - targetRank(b && b.name)
+    return d !== 0 ? d : String(a && a.name || "").localeCompare(String(b && b.name || ""))
+  })
   return out
+}
+
+function networkSummaryLine(net) {
+  if (!net || !net.summary) return ""
+  var s = net.summary
+  var parts = []
+  if (s.meshTotal > 0) parts.push(s.meshOnline + " mesh")
+  if (s.wiredTotal > 0) parts.push(s.wiredOnline + " wired")
+  if (s.wifiTotal > 0) parts.push(s.wifiOnline + " wi-fi")
+  return parts.join(" · ")
+}
+
+function networkSubLine(net) {
+  if (!net || !net.summary) return ""
+  var s = net.summary
+  var parts = []
+  if (s.unknown > 0) parts.push(s.unknown + " unknown")
+  if (s.radioCount > 0) parts.push(s.radioCount + " radios")
+  var when = formatAgo(net.collectedAt)
+  if (when) parts.push(when)
+  return parts.join(" · ")
+}
+
+function networkTooltip(net) {
+  if (!net || !net.summary) return "Home network"
+  var s = net.summary
+  var parts = [s.online + " of " + s.total + " devices online"]
+  if (s.unknown > 0) {
+    var ips = []
+    for (var i = 0; i < (net.unknownDevices || []).length && i < 3; i++) {
+      ips.push(net.unknownDevices[i].ip || net.unknownDevices[i].mac)
+    }
+    parts.push(s.unknown + " unknown" + (ips.length ? " (" + ips.join(", ") + ")" : ""))
+  }
+  if (!s.hubOnline) parts.push("hub unreachable")
+  if (!s.routerOnline) parts.push("router unreachable")
+  if (!s.hueOnline) parts.push("Hue unreachable")
+  if (s.radioCount > 0) parts.push(s.radioCount + " Wi-Fi radios (" + s.neighbourRadioCount + " nearby)")
+  var when = formatAgo(net.collectedAt)
+  if (when) parts.push("scanned " + when)
+  parts.push("click for network diagram")
+  return parts.join(" · ")
 }
 
 function cloudflareStat(data, target) {
@@ -319,6 +416,7 @@ function targetAnchor(reportUrl, target) {
   var base = String(reportUrl || "https://monitor.day.technology/security").replace(/\/+$/, "")
   var t = String(target || "").replace(/[^A-Za-z0-9_-]/g, "")
   if (!t) return base
+  if (t === "network") return base + "#network"
   return base + "/t/" + t
 }
 

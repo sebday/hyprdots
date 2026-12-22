@@ -140,6 +140,10 @@ Panel {
     id: cacheProc
     active: false
     autoStart: false
+    // A probe flood used to push the cached payload past the default 256KB
+    // cap. The status script now keeps medium and above; this leaves room
+    // for that list to grow without the panel sticking on a stale parse.
+    maxStdoutBytes: 1048576
     onExited: function(exitCode, stdoutText) {
       var raw = String(stdoutText || "").trim()
       if (raw && !root.hasData) root.applyPayload(raw)
@@ -150,6 +154,7 @@ Panel {
     id: statusProc
     active: false
     autoStart: false
+    maxStdoutBytes: 1048576
     onExited: function(exitCode, stdoutText) {
       var raw = String(stdoutText || "").trim()
       if (raw) root.applyPayload(raw)
@@ -290,19 +295,27 @@ Panel {
             wrapMode: Text.WordWrap
           }
 
-          Row {
-            visible: root.displayTargets.length > 0
+          Grid {
+            visible: root.displayTargets.length > 0 || !!(root.data && root.data.network)
             width: parent.width
-            spacing: Theme.space(12)
+            columns: 3
+            columnSpacing: Theme.space(12)
+            rowSpacing: Theme.space(10)
 
             Repeater {
               model: root.displayTargets
 
               TargetTile {
                 required property var modelData
-                width: (column.width - Theme.space(12) * (root.statCount - 1)) / Math.max(1, root.statCount)
+                width: (column.width - Theme.space(12) * 2) / 3
                 target: modelData
               }
+            }
+
+            NetworkTile {
+              visible: !!(root.data && root.data.network)
+              width: (column.width - Theme.space(12) * 2) / 3
+              network: root.data ? root.data.network : null
             }
           }
 
@@ -541,6 +554,105 @@ Panel {
         : (tile.down
           ? "Can't collect: " + Model.plain(tile.target && tile.target.error, 160)
           : (tile.target && tile.target.lastSuccess ? "Last collected " + Model.formatAgo(tile.target.lastSuccess) : "Never collected"))
+      fontFamily: root.fontFamily
+    }
+  }
+
+  component NetworkTile: Item {
+    id: netTile
+    property var network: null
+    readonly property var summary: network && network.summary ? network.summary : null
+    readonly property int unknownCount: summary ? Number(summary.unknown) || 0 : 0
+    readonly property bool degraded: !!summary && (!summary.hubOnline || !summary.routerOnline || !summary.hueOnline)
+    readonly property color valueColor: unknownCount > 0 ? root.urgent : (degraded ? Theme.mixColors(root.urgent, root.foreground, 0.45) : root.accent)
+
+    implicitHeight: Theme.font.heading + Theme.space(56)
+
+    Rectangle {
+      id: netFrame
+      anchors.fill: parent
+      anchors.topMargin: netLegend.height / 2
+      color: netMouse.containsMouse ? Theme.withOpacity(root.foreground, 0.06) : "transparent"
+      radius: Theme.space(8)
+      border.width: 1
+      border.color: netTile.unknownCount > 0
+        ? Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.9)
+        : Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.9)
+      antialiasing: true
+    }
+
+    Item {
+      id: netLegend
+      x: Theme.space(10)
+      width: netLegendText.implicitWidth + Theme.space(8)
+      height: Math.max(1, netLegendText.implicitHeight)
+
+      Rectangle {
+        anchors.fill: parent
+        color: Theme.popups.background
+      }
+
+      Text {
+        id: netLegendText
+        x: Theme.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: "network"
+        color: netTile.unknownCount > 0 ? root.urgent : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.caption
+        font.bold: true
+      }
+    }
+
+    Column {
+      anchors.centerIn: netFrame
+      width: netFrame.width - Theme.space(12)
+      spacing: Theme.space(1)
+
+      Text {
+        width: parent.width
+        textFormat: Text.PlainText
+        text: netTile.summary ? String(netTile.summary.online) + "/" + String(netTile.summary.total) : "—"
+        color: netTile.valueColor
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.display
+        font.bold: true
+        horizontalAlignment: Text.AlignHCenter
+        elide: Text.ElideRight
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: Theme.font.body
+      }
+
+      Text {
+        width: parent.width
+        visible: text !== ""
+        textFormat: Text.PlainText
+        text: netTile.unknownCount > 0
+          ? netTile.unknownCount + " unknown"
+          : (netTile.summary && netTile.summary.radioCount > 0
+            ? netTile.summary.radioCount + " radios"
+            : "online")
+        color: netTile.unknownCount > 0 ? root.urgent : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Theme.font.caption
+        font.bold: netTile.unknownCount > 0
+        horizontalAlignment: Text.AlignHCenter
+        elide: Text.ElideRight
+      }
+    }
+
+    MouseArea {
+      id: netMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: root.openReport("network")
+    }
+
+    PanelToolTip {
+      visible: netMouse.containsMouse
+      text: Model.networkTooltip(netTile.network)
       fontFamily: root.fontFamily
     }
   }
