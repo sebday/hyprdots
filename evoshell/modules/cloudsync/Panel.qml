@@ -127,6 +127,13 @@ Panel {
       Quickshell.execDetached(["bash", statusScript, "open"])
   }
 
+  function openDrive(email) {
+    var address = String(email || "").trim()
+    if (address === "") return
+    var url = "https://drive.google.com/drive/my-drive?authuser=" + encodeURIComponent(address)
+    Quickshell.execDetached(["xdg-open", url])
+  }
+
   function toggleAccountPaused(pairId, paused) {
     if (!pairId) return
     root.runAction(paused ? "resume" : "pause", String(pairId))
@@ -1168,6 +1175,13 @@ Panel {
         icon: "󰉋"
         tooltip: "Open folder"
         onClicked: root.openAccount(account && account.id ? account.id : "")
+      }
+
+      AccountIconButton {
+        visible: account && String(account.email || "") !== ""
+        icon: "󰊶"
+        tooltip: "Open in Google Drive"
+        onClicked: root.openDrive(account && account.email ? account.email : "")
       }
 
       AccountIconButton {
