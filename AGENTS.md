@@ -60,17 +60,15 @@ Do not start extra Quickshell instances. Do not commit pass secrets. This repo i
 
 ## Privilege escalation
 
-Use `sudo` for privileged work in a visible terminal. Use `pkexec` only when there is no terminal for a password, such as a command launched by an agent.
-
-When you run `pkexec`, give the password popup a reason in the same shell command:
+Agent-launched root commands use the evoshell password box, not a terminal `sudo` prompt. Do not run `sudo` from a shell with no TTY.
 
 ```bash
 cmd=(/usr/bin/true)
 evo ipc evo.sys.polkit expect "${cmd[*]}" "Grok needs to run a privileged check"
-pkexec "${cmd[@]}"
+pkexec --disable-internal-agent "${cmd[@]}"
 ```
 
-The reason appears only on the next matching prompt within a minute. Name yourself in the reason and keep it short. The command stays on its own line under the reason. Run one `pkexec` at a time.
+The reason appears only on the next matching prompt within a minute. The command string must be exactly what pkexec shows. Name yourself in the reason and keep it short. The command stays on its own line under the reason. Run one `pkexec` at a time.
 
 ## UI check
 
