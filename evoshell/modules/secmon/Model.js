@@ -291,14 +291,14 @@ function targetRank(name) {
   return i < 0 ? TARGET_ORDER.length : i
 }
 
-// Host tiles. Shopify, apps, and network are rendered outside the host tile row.
+// Host tiles. Shopify, apps, network, and audit are rendered outside the host tile row.
 // Cloudflare ignores low (and info): the box is the medium-and-above findings.
 function statTargets(data) {
   var rows = data && Array.isArray(data.targets) ? data.targets : []
   var out = []
   for (var i = 0; i < rows.length; i++) {
     var t = rows[i]
-    if (!t || t.name === "shopify" || t.name === "apps" || t.name === "network") continue
+    if (!t || t.name === "shopify" || t.name === "apps" || t.name === "network" || t.name === "audit") continue
     if (t.name === "cloudflare") out.push(cloudflareStat(data, t))
     else out.push(t)
   }
