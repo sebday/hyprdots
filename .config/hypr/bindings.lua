@@ -29,6 +29,9 @@ bindd("XF86MonBrightnessUp", "Brightness up", hl.dsp.exec_cmd("brightnessctl set
 bindd("XF86MonBrightnessDown", "Brightness down", hl.dsp.exec_cmd("brightnessctl set 5%-"), { locked = true, repeating = true })
 bindd("XF86PowerOff", "Power menu", hl.dsp.exec_cmd(shell_ipc .. " shell toggle evo.power"), { locked = true })
 bindd("PRINT", "Screenshot", hl.dsp.exec_cmd("omasnap"))
+-- Lid close locks even when logind ignores the switch, such as while docked.
+-- Suspend still belongs to logind; the lock service locks again before sleep.
+bindd("switch:on:Lid Switch", "Lock on lid close", hl.dsp.exec_cmd(evo .. " system lock"), { locked = true })
 
 if window_mode then
 	local function snap_active(side)

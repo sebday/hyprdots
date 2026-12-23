@@ -575,6 +575,20 @@ Item {
   }
 
   Process {
+    id: sleepLockProc
+    command: ["bash", root.binPath("sleep-lock")]
+    running: true
+    onExited: sleepLockRestart.restart()
+  }
+
+  Timer {
+    id: sleepLockRestart
+    interval: 1000
+    repeat: false
+    onTriggered: sleepLockProc.running = true
+  }
+
+  Process {
     id: recoverMonitorsProcess
     command: ["bash", root.binPath("recover-monitors.sh")]
     onExited: function() {

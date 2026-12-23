@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Lock the session before sleep. Lid close suspends through logind, and the
+# lock has to be up before that suspend finishes.
+
+set -uo pipefail
+
+home="${HOME:-}"
+evo="${home}/.local/bin/evo"
+runtime="${XDG_RUNTIME_DIR:-/tmp}"
+inhibit_pid=""
+fifo=""
+
+lock_ipc() {
+    "$evo" ipc evo.sys.lock-screen.lock "$@"
+}
+
+lock_and_wait() {
+    lock_ipc lock >/dev/null 2>&1 || true
+    local _
+    for _ in $(seq 1 40); do
+        state=$(lock_ipc isLocked 2>/dev/null || true)
+        if [[ "$state" == "true" ]]; then
+            return 0
+        fi
+        sleep 0.1
+    done
+}
+
+release_inhibit() {
+    if [[ -n "$fifo" && -p "$fifo" ]]; then
+        printf 'go\n' >"$fifo" || true
+    fi
+    if [[ -n "$inhibit_pid" ]]; then
+        wait "$inhibit_pid" 2>/dev/null || true
+        inhibit_pid=""
+    fi
+    if [[ -n "$fifo" ]]; then
+        rm -f "$fifo"
+        fifo=""
+    fi
+}
+
+hold_inhibit() {
+    release_inhibit
+    fifo=$(mktemp -u "$runtime/evo-sleep-lock.XXXXXX")
+    mkfifo "$fifo"
+    systemd-inhibit --what=sleep --mode=delay --who=evoshell --why=lock-before-sleep \
+        bash -c 'read -r _ < "$1"' bash "$fifo" &
+    inhibit_pid=$!
+    sleep 0.1
+}
+
+cleanup() {
+    release_inhibit
+}
+trap cleanup EXIT INT TERM
+
+hold_inhibit
+
+while IFS= read -r line; do
+    case "$line" in
+        *PrepareForSleep*true*)
+            lock_and_wait
+            release_inhibit
+            ;;
+        *PrepareForSleep*false*)
+            hold_inhibit
+            ;;
+    esac
+done < <(gdbus monitor --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1)
