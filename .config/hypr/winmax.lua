@@ -307,6 +307,19 @@ function hl_elena_set_max(win)
 		saved_side[key] = side
 	end
 	apply_rect(win, max_geom(area, bar_h))
+	hl_elena_raise_window(win)
+end
+
+function hl_elena_raise_window(win)
+	if not win or not win.address then
+		return
+	end
+	if class_of(win) == "org.quickshell" then
+		return
+	end
+	hl.dispatch(hl.dsp.focus({ window = win }))
+	hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = win }))
+	-- bring_to_top takes no window argument. After focus, it lifts this window.
 	hl.dispatch(hl.dsp.window.bring_to_top())
 end
 
@@ -335,6 +348,7 @@ function hl_elena_on_open(win)
 	if key then
 		pending_open[key] = true
 	end
+	-- Schedule placement first so a raise error cannot skip maximize.
 	hl.timer(function()
 		if key then
 			pending_open[key] = nil
@@ -344,8 +358,13 @@ function hl_elena_on_open(win)
 		end
 		if hl_elena_is_managed(win) then
 			hl_elena_set_max(win)
+		else
+			hl_elena_raise_window(win)
 		end
 	end, { timeout = 90, type = "oneshot" })
+	-- Raise immediately. follow_mouse can leave focus on the window under the
+	-- cursor, and a later bring_to_top() then lifts that old window.
+	hl_elena_raise_window(win)
 end
 
 local function geom_changed(win)
