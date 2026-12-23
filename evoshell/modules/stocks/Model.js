@@ -193,61 +193,6 @@ function httpsUrl(value) {
   return s
 }
 
-function fmtBlocks(val) {
-  var n = parseInt(val, 10)
-  if (isNaN(n) || n < 0) return "—"
-  var s = String(n)
-  var out = ""
-  for (var i = 0; i < s.length; i++) {
-    if (i > 0 && (s.length - i) % 3 === 0) out += ","
-    out += s.charAt(i)
-  }
-  return out
-}
-
-function fmtProgress(val) {
-  var n = parseFloat(val)
-  if (isNaN(n)) return "—"
-  return (n * 100).toFixed(1) + "%"
-}
-
-function parseNodePayload(raw) {
-  var text = String(raw || "").trim()
-  if (!text) return { ok: false, error: "No data" }
-  try {
-    var json = JSON.parse(text)
-  } catch (e) {
-    return { ok: false, error: "Invalid response" }
-  }
-  if (!json || typeof json !== "object") return { ok: false, error: "Invalid response" }
-  return {
-    ok: json.ok === true,
-    error: plain(json.error || "", 80),
-    collectedAt: String(json.collectedAt || ""),
-    wallet: plain(json.wallet || "", 64),
-    loaded: json.loaded === true,
-    ibd: json.ibd === true,
-    blocks: json.blocks,
-    headers: json.headers,
-    progress: json.progress
-  }
-}
-
-function nodePrimary(stats) {
-  if (!stats || !stats.collectedAt) return ""
-  if (stats.ok !== true && (stats.blocks === undefined || stats.blocks === null)) return "—"
-  if (stats.ibd) return fmtProgress(stats.progress)
-  return fmtBlocks(stats.blocks)
-}
-
-function nodeSecondary(stats) {
-  if (!stats || !stats.collectedAt) return ""
-  if (stats.ok !== true) return plain(stats.error || "Offline", 22)
-  if (!stats.loaded) return "No wallet"
-  if (stats.ibd) return fmtBlocks(stats.blocks) + " / " + fmtBlocks(stats.headers)
-  return fmtBlocks(stats.blocks) + " synced"
-}
-
 function parseNewsPayload(raw) {
   var text = String(raw || "").trim()
   if (!text) return { ok: false, items: [] }
