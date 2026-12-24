@@ -21,9 +21,12 @@ stop_watch() {
     if [[ -f "$PID_FILE" ]]; then
         local pid
         pid=$(<"$PID_FILE")
-        kill "$pid" 2>/dev/null || true
+        if [[ -n "$pid" && "$pid" != "$$" ]]; then
+            kill "$pid" 2>/dev/null || true
+        fi
         rm -f "$PID_FILE"
     fi
+    pkill -f "wl-paste --watch ${STORE_SCRIPT}" 2>/dev/null || true
 }
 
 watch() {
@@ -39,8 +42,8 @@ EOF
     pkill -f 'wl-paste --watch cliphist store' 2>/dev/null || true
     pkill -f 'wl-paste --watch bash -c cliphist store' 2>/dev/null || true
 
-    wl-paste --watch "$STORE_SCRIPT" &
-    echo "$!" >"$PID_FILE"
+    printf '%s\n' "$$" >"$PID_FILE"
+    exec wl-paste --watch "$STORE_SCRIPT"
 }
 
 generate_pin_id() {
@@ -429,6 +432,7 @@ delete_entry() {
 
 case "${1:-}" in
 watch) watch ;;
+stop-watch) stop_watch ;;
 list) list_entries "${2:-$LIMIT_DEFAULT}" ;;
 copy) copy_id "${2:-}" ;;
 preview) preview_file "${2:-}" ;;
@@ -438,7 +442,7 @@ delete) delete_entry "${2:-}" ;;
 pins) read_pins ;;
 clear) clear_history ;;
 *)
-    echo "usage: evo-clipboard watch|list [n]|copy <id>|delete <id>|preview <id>|cache-previews [n]|toggle-pin <id>|pins|clear" >&2
+    echo "usage: evo-clipboard watch|stop-watch|list [n]|copy <id>|delete <id>|preview <id>|cache-previews [n]|toggle-pin <id>|pins|clear" >&2
     exit 1
     ;;
 esac

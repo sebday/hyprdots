@@ -173,6 +173,7 @@ stop_shell_supervisor() {
     fi
 
     pkill -TERM -f "systemd-cat -t evoshell" 2>/dev/null || true
+    "${BIN}/evo-clipboard" stop-watch 2>/dev/null || true
     stop_quickshell_instances || true
     rm -f "$SHELL_PID_FILE"
     wait_evo_stopped || true
@@ -314,6 +315,7 @@ cmd_start() {
         if [[ -n "${shell_pid:-}" ]]; then
             kill_shell_tree "$shell_pid"
         fi
+        "${BIN}/evo-clipboard" stop-watch 2>/dev/null || true
         rm -f "$SHELL_PID_FILE"
         cleanup_pid_file
         return 0

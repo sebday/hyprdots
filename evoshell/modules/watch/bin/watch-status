@@ -335,11 +335,21 @@ os.chmod(path, 0o600)
 PY
   # Localhost only, read-only, and authenticated so a browser cannot read Drive through DNS rebinding.
   # The password stays in a mode-600 htpasswd file rather than argv.
-  setsid "$RCLONE_BIN" --config "$RCLONE_CONFIG" serve http "${REMOTE}:" \
-    --addr "$ADDR" \
-    --read-only \
-    --htpasswd "$htpasswd" \
-    >>"$STATE_DIR/serve.log" 2>&1 < /dev/null &
+  # Launch in its own transient user scope so restarting evoshell.service never reports a left-over process.
+  if command -v systemd-run >/dev/null 2>&1; then
+    systemd-run --user --quiet --scope --unit="evo-watch-rclone-$$" -- \
+      "$RCLONE_BIN" --config "$RCLONE_CONFIG" serve http "${REMOTE}:" \
+      --addr "$ADDR" \
+      --read-only \
+      --htpasswd "$htpasswd" \
+      >>"$STATE_DIR/serve.log" 2>&1 < /dev/null &
+  else
+    setsid "$RCLONE_BIN" --config "$RCLONE_CONFIG" serve http "${REMOTE}:" \
+      --addr "$ADDR" \
+      --read-only \
+      --htpasswd "$htpasswd" \
+      >>"$STATE_DIR/serve.log" 2>&1 < /dev/null &
+  fi
   echo $! >"$STATE_DIR/serve.pid"
   local i
   for i in $(seq 1 40); do
