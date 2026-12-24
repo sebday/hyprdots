@@ -1,8 +1,7 @@
 import QtQuick
 import qs.commons
 
-// The shell draws stills only. OWE owns video backgrounds on the desktop, and
-// it feeds the lock screen through its own socket.
+// Renders still background images with optional decode-size constraint and cache busting.
 Item {
   id: root
 
@@ -18,15 +17,14 @@ Item {
   property size decodeSize: Qt.size(0, 0)
   readonly property var current: imageLoader.item
   readonly property bool ready: current ? current.ready : false
-  readonly property bool video: Util.isVideoPath(path)
   // Cache-bust images selected in a running lock session, so a theme switch
   // that replaces the file behind an unchanged path shows the new pixels.
-  readonly property url imageUrl: path && !video ? Util.fileUrl(path) + (version ? "?v=" + version : "") : ""
+  readonly property url imageUrl: path ? Util.fileUrl(path) + (version ? "?v=" + version : "") : ""
 
   Loader {
     id: imageLoader
     anchors.fill: parent
-    active: root.path !== "" && !root.video
+    active: root.path !== ""
     sourceComponent: imageComponent
   }
 

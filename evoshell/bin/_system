@@ -306,7 +306,7 @@ cmd_start() {
             sleep 0.5
         done
 
-        echo "evo system: compositor not ready after 60s" >&2
+        echo "evo system: no compositor for $(id -un) after 60s; exiting cleanly" >&2
         return 1
     }
 
@@ -322,7 +322,7 @@ cmd_start() {
     }
     trap stop HUP INT TERM EXIT
 
-    wait_for_compositor || exit 1
+    wait_for_compositor || exit 0
 
     while true; do
         (( terminating )) && exit 0

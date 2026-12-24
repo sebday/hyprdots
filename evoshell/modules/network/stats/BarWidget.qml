@@ -12,7 +12,6 @@ PanelHost {
 
     property var shell: null
     readonly property var effectiveShell: shell || (bar ? bar.shell : null)
-    readonly property string script: Util.evoshellScript(Quickshell.env("HOME"), effectiveShell, "evo-bar-network")
     // Same MiB the panel uses when it labels a rate "MB/s".
     readonly property real fastDownloadBps: 1048576
     property real downloadBps: 0
@@ -49,22 +48,31 @@ PanelHost {
     onIconPulsingChanged: if (!iconPulsing) opacity = Theme.barIconOpacity
 
     function sampleRx() {
-        if (!rxProc.running)
-            rxProc.running = true
+        netDevFile.reload()
     }
 
-    function applyRx(raw) {
+    function applyProcNetDev(raw) {
         var lines = String(raw || "").split("\n")
-        var rx = NaN
-        for (var i = 0; i < lines.length; i++) {
+        var totalRx = 0
+        var found = false
+        for (var i = 2; i < lines.length; i++) {
             var line = lines[i]
-            if (line.indexOf("rx_bytes\t") !== 0)
+            var colon = line.indexOf(":")
+            if (colon < 0)
                 continue
-            var value = line.substring(9)
-            rx = value === "" ? NaN : parseFloat(value)
-            break
+            var iface = line.substring(0, colon).trim()
+            if (!iface || iface === "lo" || /^(docker|br-|veth|virbr|tailscale|wg|tun|tap)/.test(iface))
+                continue
+            var fields = line.substring(colon + 1).trim().split(/\s+/)
+            if (fields.length < 1)
+                continue
+            var bytes = parseFloat(fields[0])
+            if (isFinite(bytes) && bytes >= 0) {
+                totalRx += bytes
+                found = true
+            }
         }
-        if (!isFinite(rx)) {
+        if (!found) {
             downloadBps = 0
             lastRxBytes = -1
             lastSampleMs = 0
@@ -73,30 +81,28 @@ PanelHost {
         var now = Date.now()
         if (lastRxBytes >= 0 && lastSampleMs > 0 && now > lastSampleMs) {
             var dt = (now - lastSampleMs) / 1000
-            if (dt >= 0.4 && dt <= 20 && rx >= lastRxBytes)
-                downloadBps = (rx - lastRxBytes) / dt
-            else if (rx < lastRxBytes)
+            if (dt >= 0.4 && dt <= 20 && totalRx >= lastRxBytes)
+                downloadBps = (totalRx - lastRxBytes) / dt
+            else if (totalRx < lastRxBytes)
                 downloadBps = 0
         }
-        lastRxBytes = rx
+        lastRxBytes = totalRx
         lastSampleMs = now
     }
 
+    FileView {
+        id: netDevFile
+        path: "/proc/net/dev"
+        printErrors: false
+        onLoaded: root.applyProcNetDev(text())
+    }
+
     Timer {
-        interval: 1500
+        interval: 2000
         repeat: true
         running: true
         triggeredOnStart: true
         onTriggered: root.sampleRx()
-    }
-
-    Process {
-        id: rxProc
-        command: ["bash", root.script, "rx"]
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: root.applyRx(text)
-        }
     }
 
     BarIconButton {

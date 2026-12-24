@@ -50,10 +50,6 @@ Singleton {
         return Qt.rgba(c.r, c.g, c.b, a)
     }
 
-    function isVideoPath(path) {
-        return /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(String(path || ""))
-    }
-
     // argv stays in positional parameters, so untrusted values are never re-tokenized.
     function execArgv(argv) {
         Quickshell.execDetached(["bash", "-lc", 'exec "$@"', "bash"].concat(argv))

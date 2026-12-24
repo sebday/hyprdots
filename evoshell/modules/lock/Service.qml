@@ -13,7 +13,6 @@ Item {
   readonly property string home: Quickshell.env("HOME")
   readonly property string userName: Quickshell.env("USER") || Quickshell.env("LOGNAME")
   readonly property string wallpaperStatePath: Util.statePath(home, "wallpaper")
-  readonly property string posterCacheDir: Util.cachePath(home, "evo.lock/poster")
   readonly property string pamDir: Util.localPath(Qt.resolvedUrl("pam"))
 
   function binPath(name) {
@@ -32,18 +31,12 @@ Item {
   property string failureMessage: ""
   property int failedAttempts: 0
   property string backgroundPath: ""
-  property string videoPosterPath: ""
   property int backgroundVersion: 0
   // The wallpaper file's mtime and size. The lock caches its wallpaper by
   // version, so a file overwritten in place must bump the version too.
   property string backgroundSignature: ""
   property string lastEvent: "init"
   property string lastEventAt: ""
-  // This lock never blanks the displays itself; Hyprland reports what each
-  // panel did (idle DPMS), so a video wallpaper pauses on a panel that is off.
-  property var monitorDpms: ({})
-  property bool monitorDpmsKnown: false
-  readonly property bool videoBackground: Util.isVideoPath(backgroundPath)
   property bool strandedLock: false
   property bool strandedLockResolved: false
   property double lastUnlockAt: 0
@@ -167,16 +160,6 @@ Item {
     if (!readlinkProc.running) readlinkProc.running = true
   }
 
-  function refreshPoster() {
-    if (!root.videoBackground) {
-      root.videoPosterPath = ""
-      return
-    }
-    if (posterProc.running) return
-    posterProc.sourcePath = root.backgroundPath
-    posterProc.running = true
-  }
-
   function refreshFingerprintStatus() {
     if (!fingerprintCheckProc.running) fingerprintCheckProc.running = true
   }
@@ -256,34 +239,9 @@ Item {
 
   function runWake() {
     if (lockRequested) return
-    root.monitorDpmsKnown = false
     logEvent("wake-displays")
     recoverMonitors()
     if (!wakeProcess.running) wakeProcess.running = true
-  }
-
-  function screenBlank(screenName) {
-    var name = String(screenName || "")
-    if (!monitorDpmsKnown || !(name in monitorDpms)) return false
-    return !monitorDpms[name]
-  }
-
-  function applyMonitorDpms(text) {
-    var monitors
-    try {
-      monitors = JSON.parse(String(text || ""))
-    } catch (error) {
-      return
-    }
-    if (!Array.isArray(monitors)) return
-
-    var dpms = {}
-    for (var i = 0; i < monitors.length; i++) {
-      var monitor = monitors[i]
-      if (monitor && monitor.name && !monitor.disabled) dpms[String(monitor.name)] = !!monitor.dpmsStatus
-    }
-    monitorDpms = dpms
-    monitorDpmsKnown = true
   }
 
   function submitPassword(value) {
@@ -383,7 +341,6 @@ Item {
         id: lockView
         anchors.fill: parent
         backgroundPath: root.backgroundPath
-        videoPosterPath: root.videoPosterPath
         backgroundVersion: root.backgroundVersion
         fingerprintConfigured: root.fingerprintConfigured
         authenticatingPassword: root.authenticatingPassword
@@ -391,7 +348,6 @@ Item {
         failedAttempts: root.failedAttempts
         inputEnabled: root.lockRequested
         loadBackground: root.holdLock
-        displaysBlank: root.screenBlank(lockSurface.screen ? lockSurface.screen.name : "")
         passwordText: root.enteredPassword
         onPasswordTextEdited: function(password) { root.enteredPassword = password }
         onSubmitPassword: function(password) { root.submitPassword(password) }
@@ -414,7 +370,6 @@ Item {
     LockView {
       anchors.fill: parent
       backgroundPath: root.backgroundPath
-      videoPosterPath: root.videoPosterPath
       backgroundVersion: root.backgroundVersion
       fingerprintConfigured: root.fingerprintConfigured
       authenticatingPassword: false
@@ -477,9 +432,8 @@ Item {
   // Keep each screen's lock wallpaper decoded in the image cache ahead of
   // time, as the lock view requests it (same URL, the screen's logical size,
   // PreserveAspectCrop), so the lock draws it on its first frame.
-  readonly property string lockWallpaperPath: videoBackground ? videoPosterPath : backgroundPath
-  readonly property string lockWallpaperUrl: lockWallpaperPath && !Util.isVideoPath(lockWallpaperPath)
-    ? Util.fileUrl(lockWallpaperPath) + (backgroundVersion ? "?v=" + backgroundVersion : "")
+  readonly property string lockWallpaperUrl: backgroundPath
+    ? Util.fileUrl(backgroundPath) + (backgroundVersion ? "?v=" + backgroundVersion : "")
     : ""
 
   Variants {
@@ -516,7 +470,6 @@ Item {
         // A failed read keeps the wallpaper it has rather than going blank.
         if (!next) return
         if (next !== root.backgroundPath) {
-          root.videoPosterPath = ""
           root.backgroundPath = next
           root.backgroundSignature = signature
           root.backgroundVersion += 1
@@ -524,21 +477,6 @@ Item {
           root.backgroundSignature = signature
           root.backgroundVersion += 1
         }
-        root.refreshPoster()
-      }
-    }
-  }
-
-  Process {
-    id: posterProc
-    property string sourcePath: ""
-    command: ["bash", root.binPath("poster"), sourcePath, root.posterCacheDir]
-    stdout: StdioCollector { id: posterOutput; waitForEnd: true }
-    onExited: function(exitCode) {
-      if (sourcePath !== root.backgroundPath) {
-        root.refreshPoster()
-      } else {
-        root.videoPosterPath = exitCode === 0 ? String(posterOutput.text || "").trim() : ""
       }
     }
   }
@@ -607,30 +545,6 @@ Item {
       remaining -= 1
       root.recoverMonitors()
       if (remaining <= 0) stop()
-    }
-  }
-
-  // Quickshell exposes no DPMS signal, so the panel state is polled while a
-  // video is the locked wallpaper.
-  Process {
-    id: monitorDpmsProcess
-    command: ["hyprctl", "monitors", "-j"]
-    stdout: StdioCollector {
-      onStreamFinished: root.applyMonitorDpms(text)
-    }
-  }
-
-  Timer {
-    id: monitorDpmsTimer
-    interval: 3000
-    repeat: true
-    triggeredOnStart: true
-    running: root.holdLock && root.videoBackground
-    onTriggered: {
-      if (!monitorDpmsProcess.running) monitorDpmsProcess.running = true
-    }
-    onRunningChanged: {
-      if (!running) root.monitorDpmsKnown = false
     }
   }
 
