@@ -146,7 +146,6 @@ ShellRoot {
 
     Component.onCompleted: {
         registry.startDiscovery()
-        Quickshell.execDetached(["bash", evoshellBin + "/evo-hyprland", "apply-wallpaper"])
         registry.applyPluginOverlay()
         configStore.applyShellConfig()
     }

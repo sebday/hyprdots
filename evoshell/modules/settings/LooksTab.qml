@@ -122,17 +122,6 @@ Item {
             onClicked: module.toggleHypr("animations")
         }
 
-        Toggle {
-            Layout.fillWidth: true
-            compact: true
-            label: "Wallpaper"
-            titleSize: Theme.fontSizeS
-            visible: root.rowVisible(["Wallpaper", "Animations"])
-            checked: module.wallpaperAnimationsOn
-            enabled: module.hyprReady && !module.settingsBusy
-            onClicked: module.toggleHypr("wallpaper")
-        }
-
         Text {
             Layout.fillWidth: true
             Layout.topMargin: Theme.spacingS

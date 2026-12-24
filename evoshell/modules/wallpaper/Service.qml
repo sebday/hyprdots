@@ -19,16 +19,7 @@ Item {
     property string displayedWallpaper: ""
     property string queuedWrite: ""
     property bool wallpaperSkipFade: false
-    property bool suspended: false
     property color backdropColor: Theme.background
-
-    readonly property string oweBackgroundLink: {
-        var stateHome = String(Quickshell.env("XDG_STATE_HOME") || "")
-        if (!stateHome)
-            stateHome = home + "/.local/state"
-        return stateHome + "/omarchy/current/background"
-    }
-    readonly property string oweLiveDir: Util.statePath(home, "owe-live")
 
     function syncBackdropFromToml() {
         var text = String(currentColorsFile.text() || "")
@@ -134,33 +125,11 @@ Item {
         if (writeStateProc.running || !queuedWrite) return
         var path = queuedWrite
         queuedWrite = ""
-        // Publish the still through a temp symlink and rename, so owed's
-        // inotify sees one atomic replacement of the background link.
-        // owed only plays <realpath dir>/loops/<stem>.mp4, while themes keep
-        // the loop beside the still. So a still with a sibling mp4 is
-        // hardlinked into a staging dir that has that loops/ layout.
         writeStateProc.command = ["bash", "-c", [
             "state=" + Util.shellQuote(statePath),
             "path=" + Util.shellQuote(path),
-            "link=" + Util.shellQuote(oweBackgroundLink),
-            "live=" + Util.shellQuote(oweLiveDir),
-            "mkdir -p \"$(dirname \"$state\")\" \"$(dirname \"$link\")\"",
-            "printf '%s' \"$path\" > \"$state\"",
-            "target=\"$path\"",
-            "name=\"$(basename \"$path\")\"",
-            "stem=\"${name%.*}\"",
-            "video=\"$(dirname \"$path\")/$stem.mp4\"",
-            "if [[ -f \"$video\" ]]; then",
-            "  dir=\"$live/$stem\"",
-            "  rm -rf \"$dir.tmp\" && mkdir -p \"$dir.tmp/loops\"",
-            "  ln -f \"$path\" \"$dir.tmp/$name\" 2>/dev/null || cp --reflink=auto \"$path\" \"$dir.tmp/$name\"",
-            "  ln -s \"$video\" \"$dir.tmp/loops/$stem.mp4\"",
-            "  rm -rf \"$dir\" && mv -T \"$dir.tmp\" \"$dir\" && target=\"$dir/$name\"",
-            "fi",
-            "tmp=\"$(dirname \"$link\")/.background.owe.$$\"",
-            "ln -s \"$target\" \"$tmp\" && mv -Tf \"$tmp\" \"$link\"",
-            "[[ -d \"$live\" ]] && find \"$live\" -mindepth 1 -maxdepth 1 ! -name \"$stem\" -exec rm -rf {} + 2>/dev/null",
-            "exit 0"
+            "mkdir -p \"$(dirname \"$state\")\"",
+            "printf '%s' \"$path\" > \"$state\""
         ].join("\n")]
         writeStateProc.running = true
     }
@@ -208,7 +177,6 @@ Item {
         function refresh(): void { root.refreshWallpaper() }
         function set(path: string): void { root.setWallpaper(path, false) }
         function setInstant(path: string): void { root.setWallpaper(path, true) }
-        function setSuspended(value: bool): void { root.suspended = value }
         function next(): string { root.cycleWallpapers("next"); return "ok" }
         function prev(): string { root.cycleWallpapers("prev"); return "ok" }
     }
@@ -313,7 +281,6 @@ Item {
         PanelWindow {
             required property var modelData
             screen: modelData
-            visible: !root.suspended
             anchors { top: true; bottom: true; left: true; right: true }
             color: root.backdropColor
             aboveWindows: false

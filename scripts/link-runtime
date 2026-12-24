@@ -122,12 +122,11 @@ migrate_themes_dir() {
 
 link_core_binaries
 link_path "${LOCAL_BIN}/evo" "${EVOSHELL_ROOT}/bin/evo"
-link_path "${LOCAL_BIN}/omarchy-shell" "${EVOSHELL_ROOT}/bin/omarchy-shell"
 link_path "${LOCAL_BIN}/clean" "${EVOSHELL_ROOT}/bin/clean"
 link_path "${LOCAL_BIN}/fastfetch-hyprdots" "${EVOSHELL_ROOT}/bin/fastfetch-hyprdots"
 
 # Remove legacy public symlinks.
-rm -f "${LOCAL_BIN}/evoshell"
+rm -f "${LOCAL_BIN}/evoshell" "${LOCAL_BIN}/omarchy-shell"
 for script in "${EVOSHELL_ROOT}"/bin/evo-*; do
   [[ -e "$script" ]] || continue
   stale="${LOCAL_BIN}/$(basename "$script")"

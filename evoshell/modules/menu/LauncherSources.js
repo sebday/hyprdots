@@ -112,17 +112,6 @@ function settingsActions(state) {
         },
         {
             kind: "setting",
-            id: "toggle-wallpaper",
-            name: "Toggle wallpaper",
-            icon: "󰸉",
-            keywords: ["wallpaper", "animations", "background", "motion", "looks"],
-            accessory: onOff(state.wallpaperAnimationsOn !== false),
-            action: "toggleHypr",
-            arg: "wallpaper",
-            section: "Settings"
-        },
-        {
-            kind: "setting",
             id: "toggle-rounding",
             name: "Toggle border radius",
             icon: "󰩊",

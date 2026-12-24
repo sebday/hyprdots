@@ -22,7 +22,6 @@ Item {
     property bool roundingOn: false
     property bool gapsOn: false
     property bool animationsOn: false
-    property bool wallpaperAnimationsOn: true
     property bool windowMode: false
     property int activeOpacityPercent: 97
     property int inactiveOpacityPercent: 88
@@ -403,7 +402,6 @@ Item {
             root.roundingOn = data.roundingOn === true
             root.gapsOn = data.gapsOn === true
             root.animationsOn = data.animationsOn === true
-            root.wallpaperAnimationsOn = data.wallpaperAnimationsOn !== false
             root.windowMode = data.windowMode === true
             root.activeOpacityPercent = Math.round(Number(data.activeOpacity || 0.97) * 100)
             root.inactiveOpacityPercent = Math.round(Number(data.inactiveOpacity || 0.88) * 100)

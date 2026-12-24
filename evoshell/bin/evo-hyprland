@@ -45,8 +45,7 @@ looks_json() {
     local animations_on="$3"
     local active_opacity="$4"
     local inactive_opacity="$5"
-    local wallpaper_on="$6"
-    local window_mode="${7:-false}"
+    local window_mode="${6:-false}"
     local rounding=0
     if [[ "$rounding_on" == "true" ]]; then
         rounding=$ROUNDING_ON
@@ -56,7 +55,6 @@ looks_json() {
         --argjson rounding "$rounding" \
         --argjson gapsOn "$([[ "$gaps_on" == true ]] && echo true || echo false)" \
         --argjson animationsOn "$([[ "$animations_on" == true ]] && echo true || echo false)" \
-        --argjson wallpaperAnimationsOn "$([[ "$wallpaper_on" == true ]] && echo true || echo false)" \
         --argjson windowMode "$([[ "$window_mode" == true ]] && echo true || echo false)" \
         --arg activeOpacity "$active_opacity" \
         --arg inactiveOpacity "$inactive_opacity" \
@@ -65,7 +63,6 @@ looks_json() {
             rounding: ($rounding | tonumber),
             gapsOn: $gapsOn,
             animationsOn: $animationsOn,
-            wallpaperAnimationsOn: $wallpaperAnimationsOn,
             windowMode: $windowMode,
             activeOpacity: ($activeOpacity | tonumber),
             inactiveOpacity: ($inactiveOpacity | tonumber)
@@ -85,7 +82,7 @@ read_state_from_hypr() {
     active_opacity=$(hypr_option decoration:active_opacity float "$DEFAULT_ACTIVE_OPACITY")
     inactive_opacity=$(hypr_option decoration:inactive_opacity float "$DEFAULT_INACTIVE_OPACITY")
 
-    looks_json "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" true
+    looks_json "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity"
 }
 
 read_state() {
@@ -102,44 +99,8 @@ write_state() {
     local animations_on="$3"
     local active_opacity="$4"
     local inactive_opacity="$5"
-    local wallpaper_on="$6"
-    local window_mode="${7:-false}"
-    looks_json "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$wallpaper_on" "$window_mode" >"$LOOKS_JSON"
-}
-
-wallpaper_from_json() {
-    jq -r 'if has("wallpaperAnimationsOn") then (if .wallpaperAnimationsOn then "true" else "false" end) else "true" end' <<<"$1"
-}
-
-# Wallpaper playback is owe's own manual pause. It is independent of
-# Hyprland's animations:enabled. A daemon that started while those were off
-# stays on the still until it starts again, so resume restarts it only then.
-apply_wallpaper() {
-    local on="$1"
-    local status kind path stem loop animations i
-    command -v owe >/dev/null 2>&1 || return 0
-    systemctl --user is-active owed.service >/dev/null 2>&1 || return 0
-    if [[ "$on" != "true" ]]; then
-        owe pause >/dev/null 2>&1 || true
-        return 0
-    fi
-    owe resume >/dev/null 2>&1 || true
-    status=$(owe status 2>/dev/null) || return 0
-    kind=$(jq -r '.source_kind // ""' <<<"$status")
-    [[ "$kind" == "video" ]] && return 0
-    animations=$(hypr_option animations:enabled bool true)
-    [[ "$animations" == "true" ]] || return 0
-    path=$(jq -r '.source_path // ""' <<<"$status")
-    [[ -n "$path" ]] || return 0
-    stem=$(basename "$path")
-    stem="${stem%.*}"
-    loop="$(dirname "$path")/loops/${stem}.mp4"
-    [[ -e "$loop" ]] || return 0
-    systemctl --user restart owed.service >/dev/null 2>&1 || true
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-        owe resume >/dev/null 2>&1 && return 0
-        sleep 0.15
-    done
+    local window_mode="${6:-false}"
+    looks_json "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$window_mode" >"$LOOKS_JSON"
 }
 
 apply_live() {
@@ -210,11 +171,6 @@ apply-saved)
         "$(jq -r '.activeOpacity' <<<"$current")" \
         "$(jq -r '.inactiveOpacity' <<<"$current")" \
         "$(bool_from_json windowMode "$current")"
-    apply_wallpaper "$(wallpaper_from_json "$current")"
-    ;;
-apply-wallpaper)
-    current="$(read_state)"
-    apply_wallpaper "$(wallpaper_from_json "$current")"
     ;;
 set)
     key="${2:-}"
@@ -235,7 +191,6 @@ set)
     rounding_on="$(bool_from_json roundingOn "$current")"
     gaps_on="$(bool_from_json gapsOn "$current")"
     animations_on="$(bool_from_json animationsOn "$current")"
-    wallpaper_on="$(wallpaper_from_json "$current")"
     window_mode="$(bool_from_json windowMode "$current")"
     active_opacity="$(jq -r '.activeOpacity' <<<"$current")"
     inactive_opacity="$(jq -r '.inactiveOpacity' <<<"$current")"
@@ -244,13 +199,13 @@ set)
     else
         inactive_opacity="$(percent_to_opacity "$value")"
     fi
-    write_state "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$wallpaper_on" "$window_mode"
+    write_state "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$window_mode"
     apply_live "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$window_mode"
     read_state
     ;;
 toggle)
     key="${2:-}"
-    [[ "$key" =~ ^(rounding|gaps|animations|wallpaper|window-mode|windowMode)$ ]] || {
+    [[ "$key" =~ ^(rounding|gaps|animations|window-mode|windowMode)$ ]] || {
         echo "unknown key: $key" >&2
         exit 1
     }
@@ -258,7 +213,6 @@ toggle)
     rounding_on="$(bool_from_json roundingOn "$current")"
     gaps_on="$(bool_from_json gapsOn "$current")"
     animations_on="$(bool_from_json animationsOn "$current")"
-    wallpaper_on="$(wallpaper_from_json "$current")"
     window_mode="$(bool_from_json windowMode "$current")"
     active_opacity="$(jq -r '.activeOpacity' <<<"$current")"
     inactive_opacity="$(jq -r '.inactiveOpacity' <<<"$current")"
@@ -272,9 +226,6 @@ toggle)
     animations)
         if [[ "$animations_on" == "true" ]]; then animations_on="false"; else animations_on="true"; fi
         ;;
-    wallpaper)
-        if [[ "$wallpaper_on" == "true" ]]; then wallpaper_on="false"; else wallpaper_on="true"; fi
-        ;;
     window-mode|windowMode)
         if [[ "$window_mode" == "true" ]]; then
             window_mode="false"
@@ -287,21 +238,17 @@ toggle)
         fi
         ;;
     esac
-    write_state "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$wallpaper_on" "$window_mode"
+    write_state "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$window_mode"
     if [[ "$key" == "window-mode" || "$key" == "windowMode" ]]; then
         hyprctl reload >/dev/null 2>&1 || true
     else
         apply_live "$rounding_on" "$gaps_on" "$animations_on" "$active_opacity" "$inactive_opacity" "$window_mode"
     fi
-    if [[ "$key" == "wallpaper" || ( "$key" == "animations" && "$animations_on" == "true" ) ]]; then
-        apply_wallpaper "$wallpaper_on"
-    fi
     read_state
     ;;
 reset)
-    write_state "false" "false" "true" "$DEFAULT_ACTIVE_OPACITY" "$DEFAULT_INACTIVE_OPACITY" "true" "false"
+    write_state "false" "false" "true" "$DEFAULT_ACTIVE_OPACITY" "$DEFAULT_INACTIVE_OPACITY" "false"
     apply_live "false" "false" "true" "$DEFAULT_ACTIVE_OPACITY" "$DEFAULT_INACTIVE_OPACITY" "false"
-    apply_wallpaper "true"
     read_state
     ;;
 menu-special)
@@ -316,7 +263,7 @@ menu-special)
     esac
     ;;
 *)
-    echo "usage: evo-hyprland get|apply-saved|apply-wallpaper|reset|toggle <rounding|gaps|animations|wallpaper>|set <active|inactive> <0-100>|menu-special <open|close>" >&2
+    echo "usage: evo-hyprland get|apply-saved|reset|toggle <rounding|gaps|animations>|set <active|inactive> <0-100>|menu-special <open|close>" >&2
     exit 1
     ;;
 esac
