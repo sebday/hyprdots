@@ -1980,7 +1980,7 @@ priv fn open_dismiss_scrim(mw: f32, mh: f32, out_idx: Option<u32>) -> ui.Window 
     ui.Window.open_layer(mw, mh, "evo-overlay-scrim", .Dark, .OverlayHud { ignores_mouse: false }, opts)
 }
 
-priv fn open_centered_overlay(w: f32, h: f32, title: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+priv fn open_centered_overlay(w: f32, h: f32, title: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs } {
     let opts = ui.WaylandOptions {
         layer: .Some(.Overlay),
         exclusive_zone: -1,
@@ -1992,7 +1992,7 @@ priv fn open_centered_overlay(w: f32, h: f32, title: str, out_idx: Option<u32>) 
     win
 }
 
-priv fn open_bottom_left_overlay(w: f32, h: f32, margin_l: i32, margin_b: i32, title: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+priv fn open_bottom_left_overlay(w: f32, h: f32, margin_l: i32, margin_b: i32, title: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs } {
     let opts = ui.WaylandOptions {
         layer: .Some(.Overlay),
         bottom: .Some(margin_b),
@@ -2006,7 +2006,7 @@ priv fn open_bottom_left_overlay(w: f32, h: f32, margin_l: i32, margin_b: i32, t
     win
 }
 
-priv fn open_placed_overlay(w: f32, h: f32, margin_v: i32, margin_h: i32, pos: str, align: str, title: str, ignores_mouse: bool, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+priv fn open_placed_overlay(w: f32, h: f32, margin_v: i32, margin_h: i32, pos: str, align: str, title: str, ignores_mouse: bool, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs } {
     let opts = ui.WaylandOptions {
         layer: .Some(.Overlay),
         top: if pos == "top" { .Some(margin_v) } else { .None },
@@ -2026,7 +2026,7 @@ priv fn open_placed_overlay(w: f32, h: f32, margin_v: i32, margin_h: i32, pos: s
     win
 }
 
-priv fn open_bottom_overlay(w: f32, h: f32, margin_b: i32, title: str, exclusive_kbd: bool, ignores_mouse: bool, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+priv fn open_bottom_overlay(w: f32, h: f32, margin_b: i32, title: str, exclusive_kbd: bool, ignores_mouse: bool, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs } {
     let opts = ui.WaylandOptions {
         layer: .Some(.Overlay),
         bottom: .Some(margin_b),

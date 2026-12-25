@@ -66,11 +66,83 @@ pub const POPOUT_W_LG: f32 = 440.0
 
 // ---- Font Registration ----
 
-/// Registers the canonical shell fonts (`FACE_REGULAR`, `FACE_BOLD`, `FACE_ICON`) on any `ui.Window`.
-pub fn register_window_fonts(mut w: ui.Window) needs { ui.WindowHost } {
-    let _ = w.font(FACE_REGULAR, FONT_REGULAR_PATH, 0u8)
-    let _ = w.font(FACE_BOLD, FONT_BOLD_PATH, 3u8)
+/// Extracts a safe font family name from `font.json` (`"family"`) or `theme.json` (`"fontFamily"`).
+/// Returns `""` when missing, empty, overly long, or containing path separators.
+pub fn parse_font_family_json(raw: str, key: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return "" }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return "" }
+    match doc.get_view(key) {
+        .Some(v) => {
+            let fam = (v.as_str() ?? "").trim()
+            if fam.len() > 0u64 && fam.len() < 128u64 && !fam.contains("/") {
+                fam.clone()
+            } else {
+                ""
+            }
+        },
+        .None => "",
+    }
+}
+
+/// Resolves the active user's UI font family from `font.json` or `theme.json`.
+pub fn load_font_family() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.len() == 0u64 { return "" }
+    let cfg_dir = std.sys.Env.var("EVOSHELL_CONFIG") ?? "${home}/.config/evoshell"
+    let st_dir = std.sys.Env.var("EVOSHELL_STATE") ?? "${home}/.local/state/evoshell"
+    match read_optional("${cfg_dir}/font.json") {
+        .Some(raw) => {
+            let fam = parse_font_family_json(raw, "family")
+            if fam.len() > 0u64 { return fam }
+        },
+        .None => {},
+    }
+    match read_optional("${st_dir}/theme.json") {
+        .Some(raw) => {
+            let fam = parse_font_family_json(raw, "fontFamily")
+            if fam.len() > 0u64 { return fam }
+        },
+        .None => {},
+    }
+    ""
+}
+
+/// Returns `(regular_spec, bold_spec)` for `Runner.font` / `Window.font`.
+/// Uses the bundled CaskaydiaMono TTF paths for the default face, or the configured
+/// Fontconfig family name (e.g. `"Inter"`) for custom user fonts.
+pub fn resolve_font_specs() -> (str, str) needs { std.sys.Env, std.sys.Fs } {
+    let fam = load_font_family()
+    if fam.len() > 0u64 && fam != "CaskaydiaMono Nerd Font" {
+        (fam.clone(), fam)
+    } else {
+        (FONT_REGULAR_PATH, FONT_BOLD_PATH)
+    }
+}
+
+/// Registers `FACE_REGULAR`, `FACE_BOLD`, and `FACE_ICON` on any `ui.Window` using `family`
+/// (falling back to CaskaydiaMono TTFs if Fontconfig cannot resolve `family`).
+pub fn register_window_fonts_family(mut w: ui.Window, family: str) needs { ui.WindowHost } {
+    let fam = family.trim()
+    if fam.len() > 0u64 && fam != "CaskaydiaMono Nerd Font" {
+        if !w.font(FACE_REGULAR, fam.clone(), 0u8) {
+            let _ = w.font(FACE_REGULAR, FONT_REGULAR_PATH, 0u8)
+        }
+        if !w.font(FACE_BOLD, fam, 3u8) {
+            let _ = w.font(FACE_BOLD, FONT_BOLD_PATH, 3u8)
+        }
+    } else {
+        let _ = w.font(FACE_REGULAR, FONT_REGULAR_PATH, 0u8)
+        let _ = w.font(FACE_BOLD, FONT_BOLD_PATH, 3u8)
+    }
     let _ = w.font(FACE_ICON, FONT_ICON_PATH, 0u8)
+}
+
+/// Registers the canonical shell fonts (`FACE_REGULAR`, `FACE_BOLD`, `FACE_ICON`) on any `ui.Window`,
+/// honoring `~/.config/evoshell/font.json` / `~/.local/state/evoshell/theme.json`.
+pub fn register_window_fonts(mut w: ui.Window) needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    let fam = load_font_family()
+    register_window_fonts_family(mut w, fam)
 }
 
 // ---- Typography Style Constructors ----

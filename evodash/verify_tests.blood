@@ -1,638 +1,561 @@
 namespace evodash
 
-// ---- 1. Model Checking: Dashboard Refresh / Focus / Throttle / Store-Count FSM ----
-
-@derive(Eq, Ord, Hash, Copy)
-priv enum DashAct {
-    StartRefresh,
-    AttemptThrottledRefresh,
-    FinishOkSameToken,
-    FinishOkStaleToken,
-    FinishErrSameToken,
-    StepNext,
-    StepPrev,
-    ToggleFocus0,
-    ToggleFocus1,
-    ShrinkStores,
-    RestoreStores,
-    ExpireCooldown,
+priv fn test_caps() -> terminal.Caps {
+    terminal.caps_for("xterm-256color", "truecolor", .None, .Some("ghostty"))
 }
 
-@derive(Eq, Ord, Hash, Copy)
-priv enum DashPred {
-    Loading,
-    Settled,
+priv fn sample_populated_state() -> DashTuiState {
+    let s = empty_state(default_dash_palette())
+    s.monitor_url = "https://monitor.day.technology"
+    s.status_text = "live"
+    s.now_ns = 1798160400000000000
+
+    let tgs_cards: Vec<KpiCard> = [
+        KpiCard { id: "revenue", label: "Revenue", value: "£4,820", delta: "+14%", compare: "vs £4,228", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
+        KpiCard { id: "cos", label: "Cost of sales", value: "18.4%", delta: "-2%", compare: "vs 18.8%", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
+        KpiCard { id: "sessions", label: "Sessions", value: "3,412", delta: "+9%", compare: "vs 3,130", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
+        KpiCard { id: "spend", label: "Ad spend", value: "£886", delta: "+5%", compare: "vs £844", tone: -1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
+    ]
+    let tgs_extra: Vec<KpiCard> = [
+        KpiCard { id: "cvr", label: "CvR", value: "3.3%", delta: "0%", compare: "vs 3.3%", tone: 0i8, url: "https://monitor.day.technology/tgs/dashboard/" },
+        KpiCard { id: "aov", label: "AoV", value: "£218", delta: "+1%", compare: "vs £215", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
+        KpiCard { id: "orders", label: "Orders", value: "78", delta: "+10%", compare: "vs 71", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
+        KpiCard { id: "refunds", label: "Refunds", value: "£0", delta: "-100%", compare: "vs £249", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
+    ]
+    let tgs_bars: Vec<ChartPoint> = [
+        ChartPoint { date: "2026-12-19", value: 3800.0 },
+        ChartPoint { date: "2026-12-20", value: 4200.0 },
+        ChartPoint { date: "2026-12-21", value: 5100.0 },
+        ChartPoint { date: "2026-12-22", value: 4600.0 },
+        ChartPoint { date: "2026-12-23", value: 5400.0 },
+        ChartPoint { date: "2026-12-24", value: 4950.0 },
+        ChartPoint { date: "2026-12-25", value: 4820.0 },
+    ]
+    let tgs_prev: Vec<Option<f64>> = [
+        .Some(3400.0), .Some(3900.0), .Some(4500.0), .Some(4300.0), .Some(4800.0), .Some(4400.0), .Some(4228.0),
+    ]
+    let tgs = StoreData {
+        key: "TGS",
+        title: "TGS",
+        ok: true,
+        error: "",
+        symbol: "£",
+        orders_today: 78,
+        revenue_today: 4820.0,
+        sessions_today: 3412,
+        cos_today: "18.4%",
+        spend_today: .Some(886.0),
+        url: "https://monitor.day.technology/tgs/dashboard/",
+        cards: tgs_cards,
+        extra_cards: tgs_extra,
+        bars: tgs_bars,
+        prev_bars: [],
+        aligned_prev: tgs_prev,
+        chart_top: 6000.0,
+        chart_hero: "£32,870",
+        chart_compare: "vs £29,528",
+        chart_delta: "+11%",
+        chart_tone: 1i8,
+        range_cur: "Dec 19–25",
+        range_prev: "Dec 12–18",
+    }
+
+    let in_cards: Vec<KpiCard> = [
+        KpiCard { id: "revenue", label: "Revenue", value: "£2,190", delta: "-4%", compare: "vs £2,281", tone: -1i8, url: "https://monitor.day.technology/in/dashboard/" },
+        KpiCard { id: "cos", label: "Cost of sales", value: "21.0%", delta: "+1%", compare: "vs 20.8%", tone: -1i8, url: "https://monitor.day.technology/in/dashboard/" },
+        KpiCard { id: "sessions", label: "Sessions", value: "1,850", delta: "+3%", compare: "vs 1,796", tone: 1i8, url: "https://monitor.day.technology/in/dashboard/" },
+        KpiCard { id: "spend", label: "Ad spend", value: "£460", delta: "0%", compare: "vs £460", tone: 0i8, url: "https://monitor.day.technology/in/dashboard/" },
+    ]
+    let in_extra: Vec<KpiCard> = [
+        KpiCard { id: "cvr", label: "CvR", value: "1.8%", delta: "-5%", compare: "vs 1.9%", tone: -1i8, url: "https://monitor.day.technology/in/dashboard/" },
+        KpiCard { id: "aov", label: "AoV", value: "£64", delta: "+2%", compare: "vs £63", tone: 1i8, url: "https://monitor.day.technology/in/dashboard/" },
+        KpiCard { id: "orders", label: "Orders", value: "34", delta: "-3%", compare: "vs 35", tone: -1i8, url: "https://monitor.day.technology/in/dashboard/" },
+        KpiCard { id: "refunds", label: "Refunds", value: "£0", delta: "", compare: "", tone: 0i8, url: "https://monitor.day.technology/in/dashboard/" },
+    ]
+    let in_bars: Vec<ChartPoint> = [
+        ChartPoint { date: "2026-12-19", value: 1950.0 },
+        ChartPoint { date: "2026-12-20", value: 2100.0 },
+        ChartPoint { date: "2026-12-21", value: 2400.0 },
+        ChartPoint { date: "2026-12-22", value: 2050.0 },
+        ChartPoint { date: "2026-12-23", value: 2300.0 },
+        ChartPoint { date: "2026-12-24", value: 2260.0 },
+        ChartPoint { date: "2026-12-25", value: 2190.0 },
+    ]
+    let in_prev: Vec<Option<f64>> = [
+        .Some(2000.0), .Some(2050.0), .Some(2200.0), .Some(2100.0), .Some(2350.0), .Some(2300.0), .Some(2281.0),
+    ]
+    let store_in = StoreData {
+        key: "IN",
+        title: "IN",
+        ok: true,
+        error: "",
+        symbol: "£",
+        orders_today: 34,
+        revenue_today: 2190.0,
+        sessions_today: 1850,
+        cos_today: "21.0%",
+        spend_today: .Some(460.0),
+        url: "https://monitor.day.technology/in/dashboard/",
+        cards: in_cards,
+        extra_cards: in_extra,
+        bars: in_bars,
+        prev_bars: [],
+        aligned_prev: in_prev,
+        chart_top: 3000.0,
+        chart_hero: "£15,250",
+        chart_compare: "vs £15,281",
+        chart_delta: "0%",
+        chart_tone: 0i8,
+        range_cur: "Dec 19–25",
+        range_prev: "Dec 12–18",
+    }
+
+    s.shopify = ShopifySnapshot { stores: [tgs, store_in], error: "" }
+
+    s.monitor = MonitorSnapshot {
+        ok: true,
+        error: "",
+        apps_pill: "42 installs",
+        scraping_pill: "18,400 scraped",
+        apps: [
+            KpiCard { id: "shops", label: "Active shops", value: "312", delta: "+4%", compare: "vs 300", tone: 1i8, url: "https://monitor.day.marketing/apps" },
+            KpiCard { id: "apps", label: "Apps", value: "6", delta: "", compare: "monitored", tone: 0i8, url: "https://monitor.day.marketing/apps" },
+            KpiCard { id: "uninst", label: "Uninstalls", value: "5", delta: "-17%", compare: "vs 6", tone: 1i8, url: "https://monitor.day.marketing/apps" },
+            KpiCard { id: "errs", label: "Errors", value: "1", delta: "-50%", compare: "vs 2", tone: 1i8, url: "https://monitor.day.marketing/apps" },
+        ],
+        scraping: [
+            KpiCard { id: "fail", label: "Failures", value: "12", delta: "+20%", compare: "vs 10", tone: -1i8, url: "https://monitor.day.marketing/scraping" },
+            KpiCard { id: "ebay", label: "eBay API", value: "1,420", delta: "", compare: "of 5,000", tone: 0i8, url: "https://monitor.day.marketing/scraping" },
+            KpiCard { id: "bee", label: "ScrapingBee", value: "640", delta: "", compare: "of 10k", tone: 0i8, url: "https://monitor.day.marketing/scraping" },
+        ],
+    }
+
+    s.usage = UsageSnapshot {
+        ok: true,
+        tokens_total: 14800000,
+        cursor_left_pct: 82,
+        grok_days_left: 14,
+        usage_period_end: "",
+        gemini_week_pct: 64,
+        gemini_week_reset: "",
+        gemini_5h_pct: 100,
+        gemini_5h_reset: "",
+        claude_week_pct: 28,
+        claude_week_reset: "",
+        claude_5h_pct: 100,
+        claude_5h_reset: "",
+        daily_bars: [1200000.0, 2100000.0, 1800000.0, 2900000.0, 2400000.0, 1950000.0, 2450000.0],
+        daily_dates: ["2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"],
+    }
+
+    s.cloudflare = CloudflareSnapshot {
+        ok: true,
+        account_id: "acct123",
+        zone_requests: 942180,
+        worker_requests: 412000,
+        r2_bytes: 5368709120,
+        r2_objects: 24810,
+        d1_reads: 88200,
+        ai_neurons: 3200,
+        ai_free_neurons: 10000,
+        spend_usd: 4.75,
+        workers: 14,
+        pages: 5,
+        buckets: 6,
+        databases: 4,
+        namespaces: 8,
+        queues: 2,
+        daily_bars: [31398.0, 32483.0, 44988.0, 31317.0, 31102.0, 30373.0, 24758.0],
+        daily_dates: ["2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"],
+    }
+    s
 }
 
-@derive(Eq, Ord, Hash, Copy)
-priv enum DashLaw {
-    Complete,
-}
-
-@derive(Copy)
-priv struct DashModel {
-    stale_token_bug: bool,
-    oob_focus_bug: bool,
-    stuck_loading_bug: bool,
-    throttle_bypass_bug: bool,
-}
-
-impl verify.Named<DashAct> for DashModel {
-    fn action_name(_m: Self, a: DashAct) -> str {
-        match a {
-            DashAct.StartRefresh => "start_refresh",
-            DashAct.AttemptThrottledRefresh => "attempt_throttled_refresh",
-            DashAct.FinishOkSameToken => "finish_ok",
-            DashAct.FinishOkStaleToken => "finish_ok_stale",
-            DashAct.FinishErrSameToken => "finish_err",
-            DashAct.StepNext => "step_next",
-            DashAct.StepPrev => "step_prev",
-            DashAct.ToggleFocus0 => "toggle_focus_0",
-            DashAct.ToggleFocus1 => "toggle_focus_1",
-            DashAct.ShrinkStores => "shrink_stores",
-            DashAct.RestoreStores => "restore_stores",
-            DashAct.ExpireCooldown => "expire_cooldown",
-        }
-    }
-}
-
-impl verify.Model<DashCtrl, DashAct> for DashModel {
-    fn init(_m: Self, mut out: Vec<DashCtrl>) {
-        out.push(DashCtrl.new(2u8))
-    }
-
-    fn actions(m: Self, s: DashCtrl, mut out: Vec<DashAct>) {
-        if s.phase != 1u8 && !s.sync_throttled {
-            out.push(DashAct.StartRefresh)
-        }
-        if s.phase != 1u8 && s.sync_throttled {
-            out.push(DashAct.AttemptThrottledRefresh)
-        }
-        if s.phase == 1u8 {
-            if !m.stuck_loading_bug {
-                out.push(DashAct.FinishOkSameToken)
-                out.push(DashAct.FinishErrSameToken)
-            }
-            out.push(DashAct.FinishOkStaleToken)
-        }
-        out.push(DashAct.StepNext)
-        out.push(DashAct.StepPrev)
-        out.push(DashAct.ToggleFocus0)
-        out.push(DashAct.ToggleFocus1)
-        out.push(DashAct.ShrinkStores)
-        out.push(DashAct.RestoreStores)
-        if s.sync_throttled {
-            out.push(DashAct.ExpireCooldown)
-        }
-    }
-
-    fn step(m: Self, s: DashCtrl, a: DashAct) -> Option<DashCtrl> {
-        let next = s
-        match a {
-            DashAct.StartRefresh => {
-                if !next.start_refresh() { return .None }
-                .Some(next)
-            },
-            DashAct.AttemptThrottledRefresh => {
-                if m.throttle_bypass_bug {
-                    // Planted bug: allow overlapping refresh while sync_throttled is true.
-                    next.phase = 9u8
-                    return .Some(next)
-                }
-                if next.start_refresh() { return .None }
-                .Some(next)
-            },
-            DashAct.FinishOkSameToken => {
-                if !next.complete_ok(next.active_token, 2u8) { return .None }
-                .Some(next)
-            },
-            DashAct.FinishOkStaleToken => {
-                let stale = (next.active_token + 1u8) % 4u8
-                if m.stale_token_bug {
-                    // Planted bug: accept stale token and corrupt phase to Ready.
-                    next.phase = 2u8
-                    return .Some(next)
-                }
-                if next.complete_ok(stale, 2u8) { return .None }
-                .Some(next)
-            },
-            DashAct.FinishErrSameToken => {
-                if !next.complete_err(next.active_token) { return .None }
-                .Some(next)
-            },
-            DashAct.StepNext => {
-                next.step_store(true)
-                .Some(next)
-            },
-            DashAct.StepPrev => {
-                next.step_store(false)
-                .Some(next)
-            },
-            DashAct.ToggleFocus0 => {
-                next.toggle_focus(0u8)
-                .Some(next)
-            },
-            DashAct.ToggleFocus1 => {
-                if m.oob_focus_bug {
-                    // Planted bug: focus index beyond store_count.
-                    next.focused_idx = 5u8
-                    return .Some(next)
-                }
-                next.toggle_focus(1u8)
-                .Some(next)
-            },
-            DashAct.ShrinkStores => {
-                next.set_store_count(1u8)
-                .Some(next)
-            },
-            DashAct.RestoreStores => {
-                next.set_store_count(2u8)
-                .Some(next)
-            },
-            DashAct.ExpireCooldown => {
-                next.expire_sync_cooldown()
-                .Some(next)
-            },
-        }
-    }
-
-    fn check(m: Self, s: DashCtrl, mut broken: Vec<verify.FailureId>) {
-        if m.throttle_bypass_bug && s.phase == 9u8 {
-            broken.push(verify.FailureId.invariant("throttle", verify.FailureKind.Custom("refresh-while-throttled")))
-        }
-        if s.phase > 3u8 {
-            broken.push(verify.FailureId.invariant("phase", verify.FailureKind.Custom("invalid-phase")))
-        }
-        if s.store_count > MAX_STORES {
-            broken.push(verify.FailureId.invariant("store_count", verify.FailureKind.Custom("store-count-oob")))
-        }
-        if s.store_count > 0u8 && s.store_idx >= s.store_count {
-            broken.push(verify.FailureId.invariant("store_idx", verify.FailureKind.Custom("store-idx-oob")))
-        }
-        if s.focused_idx != UNFOCUSED && s.focused_idx >= s.store_count {
-            broken.push(verify.FailureId.invariant("focus", verify.FailureKind.Custom("focus-idx-oob")))
-        }
-        if m.stale_token_bug && s.phase == 2u8 && s.active_token == 1u8 {
-            broken.push(verify.FailureId.invariant("token", verify.FailureKind.Custom("stale-token-accepted")))
-        }
-    }
-}
-
-impl verify.Temporal<DashCtrl, DashAct, DashPred, DashLaw> for DashModel {
-    fn holds(_m: Self, p: DashPred, s: DashCtrl) -> bool {
-        match p {
-            DashPred.Loading => s.phase == 1u8,
-            DashPred.Settled => s.phase == 2u8 || s.phase == 3u8,
-        }
-    }
-
-    fn law(_m: Self, a: DashAct) -> Option<DashLaw> {
-        match a {
-            DashAct.FinishOkSameToken => .Some(DashLaw.Complete),
-            DashAct.FinishErrSameToken => .Some(DashLaw.Complete),
-            _ => .None,
-        }
-    }
-
-    fn law_bit(_m: Self, _law: DashLaw) -> u8 {
-        0u8
-    }
-
-    fn properties(_m: Self, mut props: Vec<verify.Property<DashPred>>, mut fair: Vec<verify.Fairness<DashLaw>>) {
-        props.push(verify.Property.LeadsTo { trigger: DashPred.Loading, response: DashPred.Settled })
-        fair.push(verify.Fairness.Weak { law: DashLaw.Complete })
-    }
-}
-
-priv struct DashSut {
-    ctrl: DashCtrl,
-}
-
-impl verify.Sut<DashCtrl, DashAct> for DashSut {
-    fn reset(mut s: DashSut) {
-        s.ctrl = DashCtrl.new(2u8)
-    }
-
-    fn observe(s: DashSut) -> DashCtrl {
-        s.ctrl
-    }
-
-    fn apply(mut s: DashSut, a: DashAct) fails { verify.Refused } {
-        match a {
-            DashAct.StartRefresh => {
-                if !s.ctrl.start_refresh() { fail verify.Refused {} }
-            },
-            DashAct.AttemptThrottledRefresh => {
-                if s.ctrl.phase == 1u8 || !s.ctrl.sync_throttled { fail verify.Refused {} }
-                if s.ctrl.start_refresh() { fail verify.Refused {} }
-            },
-            DashAct.FinishOkSameToken => {
-                if !s.ctrl.complete_ok(s.ctrl.active_token, 2u8) { fail verify.Refused {} }
-            },
-            DashAct.FinishOkStaleToken => {
-                let stale = (s.ctrl.active_token + 1u8) % 4u8
-                let _ = s.ctrl.complete_ok(stale, 2u8)
-            },
-            DashAct.FinishErrSameToken => {
-                if !s.ctrl.complete_err(s.ctrl.active_token) { fail verify.Refused {} }
-            },
-            DashAct.StepNext => s.ctrl.step_store(true),
-            DashAct.StepPrev => s.ctrl.step_store(false),
-            DashAct.ToggleFocus0 => s.ctrl.toggle_focus(0u8),
-            DashAct.ToggleFocus1 => s.ctrl.toggle_focus(1u8),
-            DashAct.ShrinkStores => s.ctrl.set_store_count(1u8),
-            DashAct.RestoreStores => s.ctrl.set_store_count(2u8),
-            DashAct.ExpireCooldown => s.ctrl.expire_sync_cooldown(),
-        }
-    }
-}
-
-impl verify.Snapshot<DashCtrl> for DashSut {
-    fn save(s: DashSut) -> DashCtrl { s.ctrl }
-    fn restore(mut s: DashSut, move snap: DashCtrl) { s.ctrl = snap }
-}
-
-test "dashboard FSM model check: explore, liveness, refinement, and mutation gates" {
-    let sp = verify.spec<DashModel, DashCtrl, DashAct>(DashModel {
-        stale_token_bug: false,
-        oob_focus_bug: false,
-        stuck_loading_bug: false,
-        throttle_bypass_bug: false,
+priv fn render_snapshot(s: DashTuiState, cols: u16, rows: u16) -> str {
+    let cfg = tui.RunConfig { title: "evodash" }
+    let rt = tui.Runtime.new<Msg>(cols, rows, ui.tokens.Theme.Dark, test_caps(), cfg)
+    rt.set_theme(palette_to_tui_theme(s.pal))
+    let _ = rt.render_with_canvas(1000u64, { mut v =>
+        draw_dash(s, mut v)
+    }, { d, l, mut g =>
+        paint_dash_canvases(d, l, mut g, s)
     })
-    let space = sp.explore(.{ name: "dash_fsm", deadlock: true })
-    sp.liveness(space, .{ name: "dash_fsm" })
-
-    let sut = DashSut { ctrl: DashCtrl.new(2u8) }
-    sp.refine(space, mut sut, .{ name: "dash_fsm_refine", max_stutter: 0 }) { x: DashCtrl => x }
-
-    // Focused store stepping and store_count clamping below UNFOCUSED (254)
-    let c = DashCtrl.new(255u8)
-    assert c.store_count == MAX_STORES
-    c.set_store_count(3u8)
-    c.toggle_focus(1u8)
-    assert c.focused_idx == 1u8 && c.store_idx == 1u8
-    c.step_store(true)
-    assert c.focused_idx == 2u8 && c.store_idx == 2u8
-    c.step_store(true)
-    assert c.focused_idx == 0u8 && c.store_idx == 0u8
-    c.step_store(false)
-    assert c.focused_idx == 2u8 && c.store_idx == 2u8
-    c.set_store_count(1u8)
-    assert c.focused_idx == UNFOCUSED && c.store_idx == 0u8
-
-    // Mutation gate 1: out-of-bounds focus must be caught by safety explore.
-    let bad_focus = verify.spec<DashModel, DashCtrl, DashAct>(DashModel {
-        stale_token_bug: false,
-        oob_focus_bug: true,
-        stuck_loading_bug: false,
-        throttle_bypass_bug: false,
-    }).try_explore(.{ name: "dash_bad_focus", deadlock: true }).verdict
-
-    // Mutation gate 2: stuck loading must be caught by liveness.
-    let bad_live_spec = verify.spec<DashModel, DashCtrl, DashAct>(DashModel {
-        stale_token_bug: false,
-        oob_focus_bug: false,
-        stuck_loading_bug: true,
-        throttle_bypass_bug: false,
-    })
-    let bad_live_space = bad_live_spec.explore(.{ name: "dash_stuck_live", deadlock: true })
-    let bad_live_proof = bad_live_spec.try_liveness(bad_live_space, .{ name: "dash_stuck_live" })
-
-    // Mutation gate 3: stale token acceptance must be caught.
-    let bad_tok = verify.spec<DashModel, DashCtrl, DashAct>(DashModel {
-        stale_token_bug: true,
-        oob_focus_bug: false,
-        stuck_loading_bug: false,
-        throttle_bypass_bug: false,
-    }).try_explore(.{ name: "dash_bad_tok", deadlock: true }).verdict
-
-    // Mutation gate 4: bypassing sync_throttled must be caught.
-    let bad_throttle = verify.spec<DashModel, DashCtrl, DashAct>(DashModel {
-        stale_token_bug: false,
-        oob_focus_bug: false,
-        stuck_loading_bug: false,
-        throttle_bypass_bug: true,
-    }).try_explore(.{ name: "dash_bad_throttle", deadlock: true }).verdict
-
-    verify.assert_all_break([
-        verify.breaks("oob_focus_caught", bad_focus, .{ op: .Some("focus") }),
-        verify.breaks("stuck_loading_caught", bad_live_proof, .{ kind: .Some(.Liveness) }),
-        verify.breaks("stale_token_caught", bad_tok, .{ op: .Some("token") }),
-        verify.breaks("throttle_bypass_caught", bad_throttle, .{ op: .Some("throttle") }),
-    ])
+    rt.capture_text()
 }
 
-// ---- 2. Property-Based Testing with Shrinking & Edge Cases ----
-
-test "formatters handle negative/zero/NaN/i64::MIN/i64::MAX without overflow or -£0" {
-    let zero: f64 = 0.0
-    let nan: f64 = zero / zero
-    let inf: f64 = 1.0 / zero
-
-    assert format_commas(0) == "0"
-    assert format_commas(1234567) == "1,234,567"
-    assert format_commas(std.i64.MIN) == "-9,223,372,036,854,775,808"
-    assert format_revenue(5181.29, "£") == "£5,181"
-    assert format_revenue(6.45, "£") == "£6"
-    assert format_revenue(-0.1, "£") == "£0"
-    assert format_revenue(-0.6, "£") == "-£1"
-    assert format_revenue(nan, "£") == "£0"
-    assert format_revenue(inf, "£") == "£0"
-    assert format_usd_2dp(nan) == "$0.00"
-    assert format_usd_2dp(-0.001) == "$0.00"
-    assert format_pct(0.082) == "8.2%"
-    assert format_pct(nan) == "0.0%"
-    assert format_compact_count(999499) == "999k"
-    assert format_compact_count(999500) == "1.0M"
-    assert format_compact_count(999999) == "1.0M"
-    assert format_compact_count(std.i64.MIN).starts_with("-")
-    assert format_bytes(std.i64.MAX).ends_with(" GB")
-    assert format_bytes(0) == "0 B"
-    assert format_bytes(-5) == "0 B"
-
-    // days_until_iso and reset_remain_label resist i64 overflow and stay zero-alloc
-    assert days_until_iso("2026-12-30T20:22:50.123456Z", std.i64.MIN) > 0
-    assert reset_remain_label("2026-12-30T20:22:50Z", std.i64.MIN) == ""
-    assert reset_remain_label("2026-12-24T01:05:00Z", 1798070400000000000) == "1h 5m"
-
-    verify.property(.{ name: "format_commas_and_money", seed: 401u64, trials: 300u64 }) { mut t =>
-        let n = t.int_span(-100000000, 100000000)
-        let s = format_commas(n)
-        let neg_ok = if n < 0 { s.starts_with("-") } else { !s.starts_with("-") }
-        let money = format_revenue((if n < 0 { -n } else { n }).to_f64() / 100.0, "£")
-        s.len() > 0u64 && neg_ok && money.starts_with("£")
-    }
-}
-
-test "compute_delta handles negative prev, zero prev with negative current, and NaN" {
-    let zero: f64 = 0.0
-    let nan: f64 = zero / zero
-
-    let neg_p = compute_delta(-50.0, .Some(-100.0), false)
-    assert neg_p.0 == "+50%" && neg_p.1 == 1i8
-    let neg_p_worse = compute_delta(-150.0, .Some(-100.0), false)
-    assert neg_p_worse.0 == "-50%" && neg_p_worse.1 == -1i8
-
-    let z_neg_good = compute_delta(-5.0, .Some(0.0), false)
-    assert z_neg_good.0 == "" && z_neg_good.1 == -1i8
-    let z_neg_bad = compute_delta(-5.0, .Some(0.0), true)
-    assert z_neg_bad.0 == "" && z_neg_bad.1 == 1i8
-
-    let d_nan = compute_delta(nan, .Some(100.0), false)
-    assert d_nan.0 == "" && d_nan.1 == 0i8
-
-    verify.property(.{ name: "delta_tone_symmetry", seed: 402u64, trials: 250u64 }) { mut t =>
-        let cur = t.uint_span(1u64, 100000u64).to_f64()
-        let prev = t.uint_span(1u64, 100000u64).to_f64()
-        let good_hi = compute_delta(cur, .Some(prev), false)
-        let bad_hi = compute_delta(cur, .Some(prev), true)
-        good_hi.0 == bad_hi.0 && good_hi.1 == -bad_hi.1
-    }
-}
-
-test "JSON parsers never panic on arbitrary input and obey bounds" {
-    verify.property(.{ name: "parsers_fuzz_safe", seed: 403u64, trials: 200u64 }) { mut t =>
-        let raw = t.ascii(160u64)
-        let s = parse_shopify_snapshot(raw)
-        let m = parse_monitor_snapshot(raw)
-        let c = parse_cloudflare_snapshot(raw)
-        let u = parse_usage_snapshot(raw)
-        s.stores.len() <= 16u64
-            && (!m.ok || m.apps.len() == 4u64)
-            && (!c.ok || c.ai_free_neurons >= 0)
-            && u.cursor_left_pct >= -1 && u.cursor_left_pct <= 100
-    }
-}
-
-test "parsers decode realistic snapshots and reject error/missing-data false positives" {
-    let shop_json = "{\"stores\":[{\"key\":\"TGS\",\"title\":\"TGS\"}],\"payloads\":{\"TGS\":{\"symbol\":\"£\",\"revenue\":1200.5,\"orders\":4,\"todayDetail\":{\"date\":\"2026-12-24\",\"revenue\":1200.5,\"orders\":4,\"sessions\":120,\"cos\":\"8%\",\"spend\":96.0,\"prev\":{\"revenue\":1000.0,\"orders\":3,\"sessions\":100,\"spend\":100.0,\"cos\":0.1}},\"bars\":[{\"date\":\"2026-12-23\",\"value\":900.0},{\"date\":\"2026-12-24\",\"value\":1200.5}]}}}"
-    let shop = parse_shopify_snapshot(shop_json)
-    assert shop.stores.len() == 1u64
-    assert shop.stores[0].ok
-    assert shop.stores[0].cards.len() == 4u64
-    assert shop.stores[0].cards[0].value == "£1,201"
-    assert shop.stores[0].cards[0].delta == "+20%"
-    assert shop.stores[0].cards[0].tone == 1i8
-
-    // Zero revenue / missing spend must NOT produce false-green "-100%" deltas
-    let zero_rev_json = "{\"stores\":[{\"key\":\"IN\",\"title\":\"IN\"}],\"payloads\":{\"IN\":{\"symbol\":\"£\",\"revenue\":0,\"orders\":0,\"todayDetail\":{\"date\":\"2026-12-24\",\"revenue\":0,\"orders\":0,\"sessions\":10,\"cos\":\"—\",\"spend\":null,\"prev\":{\"revenue\":1000.0,\"sessions\":100,\"spend\":100.0,\"cos\":0.1}}}}}"
-    let zshop = parse_shopify_snapshot(zero_rev_json)
-    assert zshop.stores.len() == 1u64
-    assert zshop.stores[0].cards[1].delta == "" && zshop.stores[0].cards[1].tone == 0i8
-    assert zshop.stores[0].cards[3].delta == "" && zshop.stores[0].cards[3].tone == 0i8
-
-    let mon_json = "{\"ok\":true,\"apps\":{\"shops\":3,\"installs\":10,\"shopsThen\":4,\"monitored\":8,\"uninstalls\":9,\"uninstallsPrev\":1,\"errors\":2,\"errorsPrev\":2},\"scraping\":{\"scraped\":390,\"failures\":2,\"failuresPrev\":2,\"ebayUsed\":0,\"ebayLimit\":5000,\"beeUsed\":2785,\"beeLimit\":100000}}"
-    let mon = parse_monitor_snapshot(mon_json)
-    assert mon.ok && mon.apps.len() == 4u64 && mon.scraping.len() == 3u64
-    assert mon.apps_pill == "10 installs"
-
-    // Negative aiFreeNeurons must be clamped to >= 0
-    let cf_json = "{\"ok\":true,\"zones\":[{\"requests\":1000}],\"account\":{\"loaded\":true,\"id\":\"abc\",\"requests\":20000,\"r2Bytes\":160408944,\"d1Reads\":124705124,\"aiNeurons\":500,\"aiFreeNeurons\":-50,\"spendUsd\":0,\"workerRows\":[1,2],\"pageRows\":[1],\"bucketRows\":[1],\"databaseRows\":[],\"namespaceRows\":[1],\"queueRows\":[]}}"
-    let cf = parse_cloudflare_snapshot(cf_json)
-    assert cf.ok && cf.zone_requests == 1000 && cf.workers == 2 && cf.ai_free_neurons == 0
-
-    let usage_json = "{\"cursorPercent\":3,\"cycleDaysUsed\":23,\"cycleDaysTotal\":31,\"detail\":{\"tokensCombined\":4347689510,\"combinedDaily\":[{\"date\":\"2026-12-23\",\"tokens\":47752425},{\"date\":\"2026-12-24\",\"tokens\":163751892}],\"gemini\":[{\"group\":\"Gemini\",\"label\":\"week\",\"remaining\":57},{\"group\":\"Claude\",\"label\":\"week\",\"remaining\":50}]}}"
-    let u = parse_usage_snapshot(usage_json)
-    assert u.ok && u.cursor_left_pct == 97 && u.grok_days_left == 8 && u.gemini_week_pct == 57 && u.claude_week_pct == 50 && u.daily_bars.len() == 2u64
-
-    // Error JSON from cursor-usage must be rejected (`ok: false`, `-1` sentinel)
-    let err_usage = parse_usage_snapshot("{\"class\":\"error\",\"cursorPercent\":0,\"detail\":null}")
-    assert !err_usage.ok && err_usage.cursor_left_pct == -1
-
-    // Missing cursorPercent with valid detail object yields `-1` sentinel
-    let no_cursor = parse_usage_snapshot("{\"detail\":{\"tokensCombined\":5000}}")
-    assert no_cursor.ok && no_cursor.cursor_left_pct == -1 && no_cursor.tokens_total == 5000
-
-    // Null detail without cursorPercent is rejected
-    let null_detail = parse_usage_snapshot("{\"detail\":null}")
-    assert !null_detail.ok && null_detail.cursor_left_pct == -1
-}
-
-// ---- 3. Headless UI, Service Layer & Layout/TextOverflow Audit ----
-
-priv layer FakeFeed: DashFeed {
-    fn read_optional(_path: str) -> Option<str> { .None }
-    fn load_palette(_theme_dir: str, _state_dir: str) -> theme.Palette { theme.default_palette() }
-    fn wall_ns() -> i64 { 1798080000000000000 }
-    fn monitor_url() -> str { config.DEFAULT_MONITOR_URL }
-    fn trigger_refresh(_paths: config.Paths, _force: bool) {}
-    fn open_url(_url: str) {}
-}
-
-priv fn sample_app_for_test() -> AppState {
-    let shop = parse_shopify_snapshot("{\"stores\":[{\"key\":\"TGS\",\"title\":\"TGS\"},{\"key\":\"IN\",\"title\":\"IN\"}],\"payloads\":{\"TGS\":{\"symbol\":\"£\",\"revenue\":1200.5,\"orders\":4,\"todayDetail\":{\"date\":\"2026-12-24\",\"revenue\":1200.5,\"orders\":4,\"sessions\":120,\"cos\":\"8%\",\"spend\":96.0},\"bars\":[{\"date\":\"2026-12-23\",\"value\":900.0},{\"date\":\"2026-12-24\",\"value\":1200.5}]},\"IN\":{\"symbol\":\"£\",\"revenue\":450.0,\"orders\":2,\"todayDetail\":{\"date\":\"2026-12-24\",\"revenue\":450.0,\"orders\":2,\"sessions\":60,\"cos\":\"5%\",\"spend\":22.5},\"bars\":[{\"date\":\"2026-12-23\",\"value\":300.0},{\"date\":\"2026-12-24\",\"value\":450.0}]}}}")
-    let mon = parse_monitor_snapshot("{\"ok\":true,\"apps\":{\"shops\":3,\"installs\":10,\"shopsThen\":4,\"monitored\":8,\"uninstalls\":9,\"uninstallsPrev\":1,\"errors\":2,\"errorsPrev\":2},\"scraping\":{\"scraped\":390,\"failures\":2,\"failuresPrev\":2,\"ebayUsed\":0,\"ebayLimit\":5000,\"beeUsed\":2785,\"beeLimit\":100000}}")
-    let cf = parse_cloudflare_snapshot("{\"ok\":true,\"zones\":[{\"requests\":1000}],\"account\":{\"loaded\":true,\"id\":\"abc\",\"requests\":20000,\"r2Bytes\":160408944,\"r2Objects\":259,\"d1Reads\":124705124,\"aiNeurons\":500,\"aiFreeNeurons\":10000,\"spendUsd\":0,\"workerRows\":[1,2],\"pageRows\":[1],\"bucketRows\":[1],\"databaseRows\":[1,2],\"namespaceRows\":[1],\"queueRows\":[]}}")
-    let usage = parse_usage_snapshot("{\"cursorPercent\":3,\"cycleDaysUsed\":23,\"cycleDaysTotal\":31,\"detail\":{\"usagePeriodEnd\":\"2026-12-30T20:22:50Z\",\"tokensCombined\":4350000000,\"gemini\":[{\"group\":\"Gemini\",\"label\":\"week\",\"remaining\":57,\"resetAt\":\"2026-12-26T22:53:36Z\"},{\"group\":\"Gemini\",\"label\":\"5h\",\"remaining\":60,\"resetAt\":\"\"},{\"group\":\"Claude\",\"label\":\"week\",\"remaining\":50,\"resetAt\":\"2026-12-24T16:28:34Z\"},{\"group\":\"Claude\",\"label\":\"5h\",\"remaining\":100,\"resetAt\":\"\"}],\"combinedDaily\":[{\"date\":\"2026-12-22\",\"tokens\":120000},{\"date\":\"2026-12-23\",\"tokens\":240000},{\"date\":\"2026-12-24\",\"tokens\":3733115}]}}")
-    AppState {
-        ctrl: DashCtrl.new(2u8),
-        paths: config.Paths { home: "/tmp", evoshell_root: "/tmp", config_dir: "/tmp", state_dir: "/tmp", cache_dir: "/tmp", theme_dir: "/tmp" },
-        cfg: config.default_shopify(),
-        monitor_url: config.DEFAULT_MONITOR_URL,
-        pal: theme.default_palette(),
-        shopify: shop,
-        monitor: mon,
-        cloudflare: cf,
-        usage,
-        raw_shop: "",
-        raw_mon: "",
-        raw_cf: "",
-        raw_usage: "",
-        hover_store_idx: UNFOCUSED,
-        hover_store_bar: -1i16,
-        hover_ai_bar: -1i16,
-        now_ns: 1798080000000000000,
-        ui_rev: 1u64,
-        refresh_requested: false,
-        last_status: "test",
-    }
-}
-
-priv fn draw_for_scene(s: AppState, mut v: ui.View<Msg>) {
-    let _ = draw_cursor(s, mut v)
-}
-
-priv fn update_for_scene(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    provide { FakeFeed } {
-        update(mut s, move msg, mut cmds)
-    }
-    move cmds
-}
-
-test "dashboard production update and FakeShell UI work across wide and narrow viewports" {
-    let app = sample_app_for_test()
-    let wide = ui.Scene.open<Msg>(2048u64, 1280.0, 800.0)
-    let sh_wide = ui.FakeShell {}
-    let _ = wide.step_with(app, mut sh_wide, ui.OutlineText {}, draw_for_scene)
-    assert sh_wide.quads > 0u64 && sh_wide.runs > 0u64
-
-    let narrow = ui.Scene.open<Msg>(2048u64, 612.0, 678.0)
-    let sh_narrow = ui.FakeShell {}
-    let _ = narrow.step_with(app, mut sh_narrow, ui.OutlineText {}, draw_for_scene)
-    assert sh_narrow.quads > 0u64 && sh_narrow.runs > 0u64
-
-    assert app.ctrl.store_idx == 0u8
-    narrow.input_with(mut app, .Key { key: ui.KeyIn.Char { ch: 'n' }, mods: ui.Mods {} }, draw_for_scene, update_for_scene)
-    assert app.ctrl.store_idx == 1u8
-
-    // StepNext/StepPrev also work while focused
-    provide { FakeFeed } {
-        let cmds = ui.Cmds.new<Msg>()
-        update(mut app, Msg.FocusStore { idx: 0u8 }, mut cmds)
-        assert app.ctrl.focused_idx == 0u8
-        update(mut app, Msg.StepNext, mut cmds)
-        assert app.ctrl.focused_idx == 1u8 && app.ctrl.store_idx == 1u8
-        update(mut app, Msg.StepPrev, mut cmds)
-        assert app.ctrl.focused_idx == 0u8 && app.ctrl.store_idx == 0u8
-        update(mut app, Msg.FocusStore { idx: 0u8 }, mut cmds)
-        assert app.ctrl.focused_idx == UNFOCUSED
-
-        // Exercise hover tooltip state + refresh cooldown + manual refresh throttling + Tick
-        update(mut app, Msg.HoverStoreBar { store_idx: 0u8, bar_idx: 1i16 }, mut cmds)
-        assert app.hover_store_idx == 0u8 && app.hover_store_bar == 1i16
-        update(mut app, Msg.HoverAiBar { bar_idx: 2i16 }, mut cmds)
-        assert app.hover_ai_bar == 2i16
-        update(mut app, Msg.Refresh, mut cmds)
-        assert app.ctrl.phase == 1u8 && app.ctrl.sync_throttled
-        // Second refresh while throttled is rejected even after complete_ok
-        assert app.ctrl.complete_ok(app.ctrl.active_token, 2u8)
-        assert app.ctrl.sync_throttled
-        update(mut app, Msg.ManualRefresh, mut cmds)
-        assert app.ctrl.phase == 2u8
-        update(mut app, Msg.ExpireCooldown, mut cmds)
-        assert !app.ctrl.sync_throttled
-        update(mut app, Msg.ManualRefresh, mut cmds)
-        assert app.ctrl.phase == 1u8 && app.ctrl.sync_throttled
-        update(mut app, Msg.ExpireCooldown, mut cmds)
-        assert !app.ctrl.sync_throttled && app.ctrl.phase == 2u8
-
-        let rev_before = app.ui_rev
-        update(mut app, Msg.Tick, mut cmds)
-        assert app.ui_rev == rev_before + 1u64
-    }
-}
-
-test "dense 200-bar dashboard renders with zero CanvasOverflow and clean ui.audit_frame_panes" {
-    let app = sample_app_for_test()
-    let dense_bars: Vec<charts.ChartPoint> = []
-    let dense_prev: Vec<charts.ChartPoint> = []
-    for i in 0u64..200u64 {
-        let d = charts.add_days_iso("2026-06-01", i.to_i64())
-        let pd = charts.add_days_iso("2025-11-01", i.to_i64())
-        let v = (500.0 + ((i * 37u64) % 12000u64).to_f64())
-        dense_bars.push(charts.ChartPoint { date: d, value: v })
-        dense_prev.push(charts.ChartPoint { date: pd, value: v * 0.9 })
-    }
-    app.shopify.stores[0].bars = dense_bars
-    app.shopify.stores[0].prev_bars = dense_prev
-
-    let w: f32 = 1280.0
-    let h: f32 = 800.0
-    let sc = ui.Scene.open<Msg>(2048u64, w, h)
-    let sh = ui.FakeShell {}
-    let _ = sc.step_with(app, mut sh, ui.OutlineText {}, draw_for_scene)
-
-    let findings = ui.lint_layout(sc, ui.LayoutLintConfig {
-        viewport: ui.Rect.new(0.0, 0.0, w, h),
-        check_viewport_read: false,
-        check_text_below_6pt: true,
-    })
-    for f in findings {
-        assert !(f.rule is .CanvasOverflow | .DuplicateSiblingKey | .TextBelow6pt | .ZeroSizeInteractive)
-    }
-
-    // Encode GPU buffers and run ui.audit_frame_panes with measured text advances (TextOverflow check)
-    let fb = ui.engine.FrameBuffers.empty()
-    fb.ensure_for(sc.slab.v.decl, sc.slab.shown)
-    ui.engine.encode_gpu(sc.slab.v.decl, sc.slab.shown, .Dark, mut fb)
-    let ot = ui.OutlineText {}
-    let advs: Vec<f32> = Vec.with_capacity<f32>(fb.runs.len())
-    for ri in 0u64..fb.runs.len() {
-        let tr = fb.runs[ri]
-        let m = ui.engine.TextSystem.line(ot, ui.Font { face: tr.face, size_pt: tr.size_milli.to_f32() / 16.0 }, fb.text, tr.byte_off, tr.byte_len)
-        advs.push(m.w)
-    }
-    let warns: Vec<ui.AuditWarning> = []
-    ui.audit_frame_panes(
-        fb,
-        [],
-        advs.view_of(),
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-        ui.AuditConfig { viewport: ui.Rect.new(0.0, 0.0, w, h), check_all_text_runs: true },
-        mut warns,
-    )
-    for wn in warns {
-        assert !(wn.kind is ui.AuditKind.TextOverflow | ui.AuditKind.NonFiniteDraw | ui.AuditKind.ZeroSizeDraw)
-    }
-}
-
-test "property-based layout audit: zero canvas overflow or duplicate IDs across random viewports" {
-    let app = sample_app_for_test()
-    verify.property(.{ name: "dashboard_layout_no_overflow", seed: 409u64, trials: 40u64 }) { mut t =>
-        let w = t.uint_span(520u64, 1920u64).to_f32()
-        let h = t.uint_span(640u64, 1200u64).to_f32()
-        let sc = ui.Scene.open<Msg>(2048u64, w, h)
-        let sh = ui.FakeShell {}
-        let _ = sc.step_with(app, mut sh, ui.OutlineText {}, draw_for_scene)
-        let findings = ui.lint_layout(sc, ui.LayoutLintConfig {
-            viewport: ui.Rect.new(0.0, 0.0, w, h),
-            check_viewport_read: false,
-            check_text_below_6pt: true,
-        })
-        let bad = false
-        for f in findings {
-            match f.rule {
-                .CanvasOverflow | .DuplicateSiblingKey | .TextBelow6pt | .ZeroSizeInteractive => { bad = true },
-                _ => {},
+priv fn has_braille(text: str) -> bool {
+    let i: u64 = 0u64
+    let n = text.len()
+    // UTF-8 encoding of U+2801..U+28FF starts with 0xE2 0xA0..0xA3
+    while i + 2u64 < n {
+        let b0 = text.byte(i)
+        let b1 = text.byte(i + 1u64)
+        let b2 = text.byte(i + 2u64)
+        if b0 == 0xe2u8 && b1 >= 0xa0u8 && b1 <= 0xa3u8 {
+            if !(b1 == 0xa0u8 && b2 == 0x80u8) {
+                return true
             }
         }
-        sh.quads > 0u64 && !bad
+        i = i + 1u64
     }
+    false
+}
+
+test "braille dot bit mapping matches Unicode Braille standard" {
+    assert(braille_dot_bit(0u64, 0u64) == 0x01u8)
+    assert(braille_dot_bit(0u64, 1u64) == 0x02u8)
+    assert(braille_dot_bit(0u64, 2u64) == 0x04u8)
+    assert(braille_dot_bit(0u64, 3u64) == 0x40u8)
+    assert(braille_dot_bit(1u64, 0u64) == 0x08u8)
+    assert(braille_dot_bit(1u64, 1u64) == 0x10u8)
+    assert(braille_dot_bit(1u64, 2u64) == 0x20u8)
+    assert(braille_dot_bit(1u64, 3u64) == 0x80u8)
+    assert(terminal.braille_char(0x01u8) == 0x2801u32)
+    assert(terminal.braille_char(0xffu8) == 0x28ffu32)
+}
+
+test "quota_bar_str renders exact block counts across 0..100%" {
+    assert(quota_bar_str(0, 10u64) == "░░░░░░░░░░")
+    assert(quota_bar_str(50, 10u64) == "█████░░░░░")
+    assert(quota_bar_str(100, 10u64) == "██████████")
+    assert(quota_bar_str(-5, 8u64) == "░░░░░░░░")
+    assert(quota_bar_str(150, 4u64) == "████")
+}
+
+test "wide 180x50 layout renders all dashboard sections and Braille charts" {
+    let s = sample_populated_state()
+    let txt = render_snapshot(s, 180u16, 50u16)
+    assert(txt.contains("TGS 78 orders"))
+    assert(txt.contains("┐"))
+    assert(txt.contains("¹"))
+    assert(txt.contains("£4,820"))
+    assert(txt.contains("IN 34 orders"))
+    assert(txt.contains("£2,190"))
+    assert(!txt.contains("Daily revenue"))
+    assert(txt.contains("Apps"))
+    assert(txt.contains("Active shops"))
+    assert(txt.contains("Scraping"))
+    assert(txt.contains("Neurons"))
+    assert(txt.contains("ScrapingBee"))
+    assert(txt.contains("AI"))
+    assert(txt.contains("Grok"))
+    assert(txt.contains("Gemini"))
+    assert(txt.contains("Claude"))
+    assert(txt.contains("Cloudflare"))
+    assert(txt.contains("Spend"))
+    assert(!txt.contains("Period spend"))
+    assert(txt.contains("$4.75"))
+    assert(txt.contains("Workers"))
+    assert(has_braille(txt))
+}
+
+test "medium 122x32 layout stacks IN under TGS with Apps and Scraping side-by-side above AI" {
+    let s = sample_populated_state()
+    s.refreshing = true
+    let txt = render_snapshot(s, 122u16, 32u16)
+    assert(!txt.contains("refreshing"))
+    assert(txt.contains("Spend $4.75"))
+    assert(!txt.contains("Period spend"))
+    assert(txt.contains("TGS"))
+    assert(txt.contains("IN"))
+    assert(txt.contains("Apps"))
+    assert(txt.contains("Scraping"))
+    assert(txt.contains("AI"))
+    assert(txt.contains("14.8M tokens"))
+    assert(!txt.contains("tokens this cycle"))
+    assert(!txt.contains("vs 300"))
+    assert(!txt.contains("Daily revenue"))
+    assert(!txt.contains("Dec 19–25"))
+    assert(!txt.contains("Dec 12–18"))
+    assert(!txt.contains("Dec 19"))
+    assert(txt.contains("19th"))
+    assert(txt.contains("22nd"))
+    assert(txt.contains("25th"))
+    assert(!txt.contains("20th"))
+    assert(!txt.contains("21st"))
+    assert(!txt.contains("23rd"))
+    assert(!txt.contains("24th"))
+    assert(!txt.contains("7d"))
+    assert(!txt.contains("7-day token usage"))
+    assert(txt.contains("Rev £4,820"))
+    assert(txt.contains("CoS 18.4%"))
+    assert(txt.contains("Sess 3,412"))
+    assert(txt.contains("Spend £886"))
+    assert(!txt.contains("Cost of sales"))
+    assert(!txt.contains("Ad spend"))
+    assert(has_braille(txt))
+}
+
+test "medium store KPIs show values with aligned % deltas on row below and 7d summary in header" {
+    let s = sample_populated_state()
+    s.shopify.stores[0].cards[0].value = "£1,098"
+    s.shopify.stores[0].cards[0].delta = "-87%"
+    s.shopify.stores[0].cards[0].compare = "vs £8,708"
+    s.shopify.stores[0].cards[1].value = "0.5%"
+    s.shopify.stores[0].cards[1].delta = "-93%"
+    s.shopify.stores[0].cards[1].compare = "vs 7.4%"
+    s.shopify.stores[0].cards[2].value = "15"
+    s.shopify.stores[0].cards[2].delta = "-98%"
+    s.shopify.stores[0].cards[2].compare = "vs 629"
+    s.shopify.stores[0].cards[3].value = "£6"
+    s.shopify.stores[0].cards[3].delta = "-99%"
+    s.shopify.stores[0].cards[3].compare = "vs £642"
+    let txt = render_snapshot(s, 122u16, 32u16)
+    assert(txt.contains("TGS 78 orders"))
+    assert(txt.contains("IN 34 orders"))
+    assert(txt.contains("Rev £1,098"))
+    assert(txt.contains("CoS 0.5%"))
+    assert(txt.contains("Sess 15"))
+    assert(txt.contains("Spend £6"))
+    assert(txt.contains("-87%"))
+    assert(txt.contains("-93%"))
+    assert(txt.contains("-98%"))
+    assert(txt.contains("-99%"))
+    assert(!txt.contains("vs £8,708"))
+}
+
+test "compact 90x35 layout renders scrollable stack cleanly" {
+    let s = sample_populated_state()
+    let top_txt = render_snapshot(s, 90u16, 35u16)
+    assert(top_txt.contains("TGS"))
+    assert(top_txt.contains("┐"))
+    assert(!top_txt.contains("Daily revenue"))
+    assert(has_braille(top_txt))
+
+    // Scroll down to verify lower sections render cleanly with zero panics
+    s.scroll_y = 22u32
+    let mid_txt = render_snapshot(s, 90u16, 35u16)
+    assert(mid_txt.contains("Apps") || mid_txt.contains("Scraping") || mid_txt.contains("AI"))
+
+    s.scroll_y = 45u32
+    let bot_txt = render_snapshot(s, 90u16, 35u16)
+    assert(bot_txt.contains("Cloudflare") || bot_txt.contains("Spend") || bot_txt.contains("AI"))
+}
+
+test "empty and missing caches render cleanly in wide and compact layouts with zero panics" {
+    let s = empty_state(default_dash_palette())
+    let wide_txt = render_snapshot(s, 180u16, 50u16)
+    assert(wide_txt.contains("stores"))
+    assert(wide_txt.contains("Apps"))
+    assert(wide_txt.contains("AI"))
+    assert(wide_txt.contains("Cloudflare"))
+
+    let compact_txt = render_snapshot(s, 90u16, 35u16)
+    assert(compact_txt.contains("stores"))
+    assert(compact_txt.contains("Apps"))
+
+    // Tiny terminal guard (40x15)
+    let tiny_txt = render_snapshot(s, 40u16, 15u16)
+    assert(tiny_txt.len() > 0u64)
+}
+
+test "solo store mode shows minus notch, hides other store, and renders second row of KPIs" {
+    let s = sample_populated_state()
+    s.solo_store = 0u8
+    s.focused_section = SECTION_AI
+    let txt = render_snapshot(s, 122u16, 36u16)
+    assert(txt.contains("TGS 78 orders"))
+    assert(txt.contains("−"))
+    assert(txt.contains("CvR 3.3%"))
+    assert(txt.contains("AoV £218"))
+    assert(txt.contains("Orders 78"))
+    assert(txt.contains("Refunds £0"))
+    assert(!txt.contains("IN 34 orders"))
+    assert(txt.contains("⁴"))
+    assert(has_braille(txt))
+}
+
+test "apply_ui_msg and key_to_msg drive focus, solo store, scroll, and quit" {
+    let s = sample_populated_state()
+    assert(s.focused_section == SECTION_STORE_0)
+    assert(apply_ui_msg(mut s, Msg.FocusNext) is tui.Action.Redraw)
+    assert(s.focused_section == SECTION_STORE_1)
+    assert(apply_ui_msg(mut s, Msg.FocusSection { idx: SECTION_CLOUDFLARE }) is tui.Action.Redraw)
+    assert(s.focused_section == SECTION_CLOUDFLARE)
+    assert(focused_section_url(s) == "https://dash.cloudflare.com/acct123/home")
+
+    assert(apply_ui_msg(mut s, Msg.ToggleStoreSolo { idx: 0u8 }) is tui.Action.Redraw)
+    assert(s.solo_store == 0u8)
+    assert(apply_ui_msg(mut s, Msg.ToggleStoreSolo { idx: 0u8 }) is tui.Action.Redraw)
+    assert(s.solo_store == UNFOCUSED_STORE)
+
+    assert(apply_ui_msg(mut s, Msg.ScrollBy { delta: 12i32 }) is tui.Action.Redraw)
+    assert(s.scroll_y == 12u32)
+    assert(apply_ui_msg(mut s, Msg.ScrollBy { delta: -50i32 }) is tui.Action.Redraw)
+    assert(s.scroll_y == 0u32)
+
+    assert(key_to_msg(114u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.ManualRefresh))
+    assert(key_to_msg(113u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.Quit))
+    assert(apply_ui_msg(mut s, Msg.Quit) is tui.Action.Quit)
+}
+
+test "clickable KPI cards register OpenUrl and store headers do not toggle solo" {
+    let s = sample_populated_state()
+    let cfg = tui.RunConfig { title: "evodash" }
+    let rt = tui.Runtime.new<Msg>(180u16, 50u16, ui.tokens.Theme.Dark, test_caps(), cfg)
+    rt.set_theme(palette_to_tui_theme(s.pal))
+    let _ = rt.render_with_canvas(1000u64, { mut v =>
+        draw_dash(s, mut v)
+    }, { d, l, mut g =>
+        paint_dash_canvases(d, l, mut g, s)
+    })
+    let found_open_url = false
+    let found_solo = false
+    let found_tgs_dash = false
+    let found_apps = false
+    let found_scraping = false
+    let found_ai_gemini = false
+    let found_cf_home = false
+    let found_cf_workers = false
+    let found_cf_pages = false
+    let found_cf_r2 = false
+    let found_cf_d1 = false
+    let found_cf_kv = false
+    let n = rt.node_count()
+    for i in 0u64..n {
+        if rt.node_click_msg(i.to_u32()) is .Some(mix) {
+            if rt.msg_at(mix) is .Some(msg) {
+                match msg {
+                    Msg.OpenUrl { url } => {
+                        if url.starts_with("https://") {
+                            found_open_url = true
+                        }
+                        if url == "https://monitor.day.technology/tgs/dashboard/" { found_tgs_dash = true }
+                        if url == "https://monitor.day.technology/apps" { found_apps = true }
+                        if url == "https://monitor.day.technology/scraping" { found_scraping = true }
+                        if url == "https://gemini.google.com/u/1/usage" { found_ai_gemini = true }
+                        if url == "https://dash.cloudflare.com/acct123/home" { found_cf_home = true }
+                        if url == "https://dash.cloudflare.com/acct123/workers/services" { found_cf_workers = true }
+                        if url == "https://dash.cloudflare.com/acct123/workers/pages" { found_cf_pages = true }
+                        if url == "https://dash.cloudflare.com/acct123/r2" { found_cf_r2 = true }
+                        if url == "https://dash.cloudflare.com/acct123/workers/d1" { found_cf_d1 = true }
+                        if url == "https://dash.cloudflare.com/acct123/workers/kv/namespaces" { found_cf_kv = true }
+                    },
+                    Msg.ToggleStoreSolo { .. } => {
+                        found_solo = true
+                    },
+                    _ => {},
+                }
+            }
+        }
+    }
+    assert(found_open_url)
+    assert(found_tgs_dash)
+    assert(found_apps)
+    assert(found_scraping)
+    assert(found_ai_gemini)
+    assert(found_cf_home)
+    assert(found_cf_workers)
+    assert(found_cf_pages)
+    assert(found_cf_r2)
+    assert(found_cf_d1)
+    assert(found_cf_kv)
+    assert(!found_solo)
+
+    // Verify clicking directly on top-border fieldset labels resolves each section's exact action.
+    let hit_tgs = hit_fieldset_msg(rt.view.decl, rt.laid, s, 4i16, 0i16)
+    assert(hit_tgs is .Some(Msg.OpenUrl { url: u }) && u == "https://monitor.day.technology/tgs/dashboard/")
+    let found_fs_apps = false
+    let found_fs_scraping = false
+    let found_fs_ai = false
+    let found_fs_cf = false
+    let found_expand_tgs = false
+    let found_expand_in = false
+    for r in 0i16..50i16 {
+        for c in 0i16..180i16 {
+            if hit_fieldset_msg(rt.view.decl, rt.laid, s, c, r) is .Some(m) {
+                match m {
+                    Msg.OpenUrl { url: u } => {
+                        if u == "https://monitor.day.technology/apps" { found_fs_apps = true }
+                        if u == "https://monitor.day.technology/scraping" { found_fs_scraping = true }
+                        if u == "https://gemini.google.com/u/1/usage" { found_fs_ai = true }
+                        if u == "https://dash.cloudflare.com/acct123/home" { found_fs_cf = true }
+                    },
+                    Msg.ToggleStoreSolo { idx } => {
+                        if idx == 0u8 { found_expand_tgs = true }
+                        if idx == 1u8 { found_expand_in = true }
+                    },
+                    _ => {},
+                }
+            }
+        }
+    }
+    assert(found_fs_apps)
+    assert(found_fs_scraping)
+    assert(found_fs_ai)
+    assert(found_fs_cf)
+    assert(found_expand_tgs)
+    assert(found_expand_in)
+}
+
+test "btop-style section border colors are distinct per section and brighten on focus" {
+    let pal = default_dash_palette()
+    let s0 = section_border_color(store_accent(pal, 0u64), false, pal)
+    let s1 = section_border_color(store_accent(pal, 1u64), false, pal)
+    let apps = section_border_color(apps_border_hue(pal), false, pal)
+    let scrap = section_border_color(scraping_border_hue(pal), false, pal)
+    let ai = section_border_color(ai_border_hue(pal), false, pal)
+    let cf = section_border_color(cf_border_hue(pal), false, pal)
+    let ai_focus = section_border_color(ai_border_hue(pal), true, pal)
+
+    assert(s0 != s1)
+    assert(s1 != apps)
+    assert(apps != scrap)
+    assert(scrap != ai)
+    assert(ai != cf)
+    assert(ai != ai_focus)
+}
+
+test "store revenue chart scales to current 7d bars without previous-period comparison" {
+    let s = sample_populated_state()
+    // Simulate a huge previous-period spike that previously squashed current bars to £12k
+    s.shopify.stores[0].chart_top = 12000.0
+    s.shopify.stores[0].aligned_prev = [
+        .Some(12000.0), .Some(11500.0), .Some(10000.0), .Some(9500.0), .Some(11000.0), .Some(9000.0), .Some(8500.0),
+    ]
+    let txt = render_snapshot(s, 122u16, 32u16)
+    assert(!txt.contains("£12k"))
+    assert(txt.contains("£6k"))
+    assert(has_braille(txt))
+}
+
+test "format_ordinal_day handles English ordinal suffixes and Braille flat bar emits solid bottom dots" {
+    assert(format_ordinal_day("2026-12-01") == "1st")
+    assert(format_ordinal_day("2026-12-02") == "2nd")
+    assert(format_ordinal_day("2026-12-03") == "3rd")
+    assert(format_ordinal_day("2026-12-11") == "11th")
+    assert(format_ordinal_day("2026-12-12") == "12th")
+    assert(format_ordinal_day("2026-12-13") == "13th")
+    assert(format_ordinal_day("2026-12-19") == "19th")
+    assert(format_ordinal_day("2026-12-21") == "21st")
+    assert(format_ordinal_day("2026-12-22") == "22nd")
+    assert(format_ordinal_day("2026-12-23") == "23rd")
+    assert(format_ordinal_day("2026-12-25") == "25th")
+
+    // Verify a flat half-cell bar (bottom 2 subpixel rows) paints U+28E4 ('⣤'), never a permuted zigzag.
+    let g = terminal.new_grid(4u64, 1u64)
+    let st = terminal.style_fg_bg(tui.Color.default().to_term(), tui.Color.default().to_term())
+    let bottom2: u8 = braille_dot_bit(0u64, 2u64) | braille_dot_bit(1u64, 2u64) | braille_dot_bit(0u64, 3u64) | braille_dot_bit(1u64, 3u64)
+    assert(bottom2 == 0xE4u8)
+    put_braille_safe(mut g, 0u64, 0u64, bottom2, st)
+    assert(terminal.cell_text(g, 0u64, 0u64) == "⣤")
+
+    // Verify Cloudflare chart paints Braille area + overlaid total + baseline + 3 ordinal X-axis dates.
+    let s = sample_populated_state()
+    let cg = terminal.new_grid(48u64, 6u64)
+    paint_cf_requests_chart(mut cg, ui.tokens.Area { x: 0u16, y: 0u16, w: 48u16, h: 6u16 }, s.cloudflare, s.pal)
+    let sb = std.text.Builder.new()
+    for y in 0u64..6u64 {
+        for x in 0u64..48u64 {
+            sb.push_str(terminal.cell_text(cg, x, y))
+        }
+        sb.push_str("\n")
+    }
+    let cf_txt = sb.finish()
+    assert(cf_txt.contains("942,180 reqs"))
+    assert(cf_txt.contains("─"))
+    assert(cf_txt.contains("19th"))
+    assert(cf_txt.contains("22nd"))
+    assert(cf_txt.contains("25th"))
+    assert(has_braille(cf_txt))
 }

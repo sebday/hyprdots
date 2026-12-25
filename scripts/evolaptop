@@ -87,7 +87,11 @@ ssh_run() {
 }
 
 ssh_tty() {
-  ssh -t -o ConnectTimeout=8 -- "$HOST" "$@"
+  if [[ -t 0 && -t 1 ]]; then
+    ssh -t -o ConnectTimeout=8 -- "$HOST" "$@"
+  else
+    ssh -o ConnectTimeout=8 -- "$HOST" "$@"
+  fi
 }
 
 usage() {
@@ -98,8 +102,9 @@ commands:
   status
       Show active laptop session, deployed git SHAs / binary timestamps,
       systemd user service states, windowMode, and pending Arch/AUR updates.
-  upgrade
-      Run interactive `yay -Syu` on laptop and flag if a kernel reboot is needed.
+  upgrade [--noconfirm]
+      Run `yay -Syu` on laptop (interactive on a TTY, or `--noconfirm`
+      automatically when non-interactive) and flag if a kernel reboot is needed.
   push [user|all] [--no-build]
       Build Blood release binaries locally (unless --no-build), sync
       libwgpu_native.so, snapshot .build -> .build.prev, rsync binaries +
@@ -130,7 +135,7 @@ build_local_binaries() {
   fi
   export BLOOD_CC="$blood_cc"
 
-  echo "==> Building evoshell Blood release binaries on $(hostname)..."
+  echo "==> Building evoshell Blood release binaries on $(uname -n)..."
   mkdir -p "${EVOSHELL_REPO}/.build"
   (
     cd "$EVOSHELL_REPO"
@@ -141,8 +146,7 @@ build_local_binaries() {
       "lock.main:evo-lock" \
       "evoctl.main:evoctl" \
       "evodash.main:evodash" \
-      "evoplayer.main:evoplayer-panel" \
-      "evotop.main:evotop-panel"
+      "evoplayer.main:evoplayer-panel"
     do
       target="${entry%%:*}"
       out="${entry#*:}"
@@ -224,7 +228,7 @@ cmd_status() {
   ssh_run bash -s -- "${TARGET_USERS[@]}" <<'REMOTE_STATUS'
 set -euo pipefail
 ssh_user="$(id -un)"
-echo "Host:     $(hostname) ($(uname -m))"
+echo "Host:     $(uname -n) ($(uname -m))"
 echo "Kernel:   $(uname -r)"
 echo "Uptime:   $(uptime -p 2>/dev/null || uptime)"
 if [[ -f /usr/local/lib/libwgpu_native.so ]]; then
@@ -247,7 +251,7 @@ for u in "$@"; do
   echo "=== Profile: ${u} ==="
   entry="$(getent passwd "$u" || true)"
   if [[ -z "$entry" ]]; then
-    echo "  user does not exist on $(hostname)"
+    echo "  user does not exist on $(uname -n)"
     continue
   fi
   uid="$(printf '%s' "$entry" | cut -d: -f3)"
@@ -285,7 +289,7 @@ for u in "$@"; do
   fi
 
   echo "  binaries (${uhome}/Projects/evoshell/.build):"
-  for b in evobar evo-overlays evo-lock evoctl evodash evoplayer-panel evotop-panel; do
+  for b in evobar evo-overlays evo-lock evoctl evodash evoplayer-panel; do
     p="${uhome}/Projects/evoshell/.build/${b}"
     if [[ -e "$p" ]]; then
       ts="$(stat -c '%y' "$p" 2>/dev/null | cut -d. -f1)"
@@ -303,7 +307,7 @@ for u in "$@"; do
     echo "  rollback:   none"
   fi
 
-  if [[ -S "/run/user/${uid}/bus" ]]; then
+  if [[ -S "/run/user/${uid}/bus" ]] || { [[ "$u" != "$ssh_user" ]] && sudo -n test -S "/run/user/${uid}/bus" 2>/dev/null; }; then
     echo "  services (uid ${uid}):"
     for svc in evoshell.service evobar.service evo-overlays.service evosync.service quickshell.service; do
       state="$(run_as env XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/bus" systemctl --user is-active "$svc" 2>/dev/null || true)"
@@ -320,13 +324,13 @@ done
 echo ""
 echo "Pending updates:"
 if command -v checkupdates >/dev/null 2>&1; then
-  repo_cnt="$(checkupdates 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
+  repo_cnt="$((checkupdates 2>/dev/null || true) | wc -l | tr -d ' ')"
   echo "  Arch repo (checkupdates): ${repo_cnt}"
 else
   echo "  Arch repo (checkupdates): unavailable (install pacman-contrib)"
 fi
 if command -v yay >/dev/null 2>&1; then
-  aur_cnt="$(yay -Qua 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
+  aur_cnt="$((yay -Qua 2>/dev/null || true) | wc -l | tr -d ' ')"
   echo "  AUR (yay -Qua):           ${aur_cnt}"
 else
   echo "  AUR (yay -Qua):           yay not installed"
@@ -335,8 +339,28 @@ REMOTE_STATUS
 }
 
 cmd_upgrade() {
-  echo "==> Upgrading packages on ${HOST} via yay -Syu..."
-  ssh_tty 'yay -Syu'
+  local noconfirm=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --noconfirm|-y|--yes) noconfirm=1 ;;
+      -h|--help) usage; exit 0 ;;
+      *)
+        echo "evolaptop upgrade: unknown option: $arg" >&2
+        exit 2
+        ;;
+    esac
+  done
+  if [[ ! -t 0 ]]; then
+    noconfirm=1
+  fi
+
+  if (( noconfirm == 1 )); then
+    echo "==> Upgrading packages on ${HOST} via yay -Syu --noconfirm..."
+    ssh_run 'yay -Syu --noconfirm'
+  else
+    echo "==> Upgrading packages on ${HOST} via yay -Syu..."
+    ssh_tty 'yay -Syu'
+  fi
 
   echo "==> Checking kernel version on ${HOST}..."
   ssh_run bash -s <<'REMOTE_KERNEL_CHECK'
@@ -361,7 +385,7 @@ else
   done < <(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
 fi
 if (( need_reboot == 1 )); then
-  echo "WARNING: Running kernel (${running}) modules are no longer on disk — REBOOT REQUIRED on $(hostname)!"
+  echo "WARNING: Running kernel (${running}) modules are no longer on disk — REBOOT REQUIRED on $(uname -n)!"
 else
   echo "Kernel matches on-disk modules (no kernel reboot required)."
 fi
@@ -400,7 +424,7 @@ cmd_push() {
   local stage_local stage_remote ssh_user need_sudo=0 u
   stage_local="$(mktemp -d "${TMPDIR:-/tmp}/evolaptop-stage.XXXXXXXXXX")"
   stage_remote="/tmp/evolaptop-stage.$$"
-  trap 'rm -rf -- "${stage_local:-}"; ssh_run "rm -rf -- ${stage_remote}" >/dev/null 2>&1 || true' EXIT
+  trap 'rm -rf -- "${stage_local:-}"; [[ -n "${stage_remote:-}" ]] && ssh_run "rm -rf -- ${stage_remote}" >/dev/null 2>&1 || true' EXIT
 
   mkdir -p "${stage_local}/evoshell/.build" \
            "${stage_local}/evoshell/evoshell" \
@@ -410,7 +434,7 @@ cmd_push() {
 
   echo "==> Staging release payload locally..."
   # Evoshell binaries & C bridges
-  for bin in evobar evo-overlays evo-lock evoctl evodash evoplayer-panel evotop-panel \
+  for bin in evobar evo-overlays evo-lock evoctl evodash evoplayer-panel \
              evo-idle-bridge evo-notify-bridge evo-polkit-bridge evo-tray-bridge; do
     if [[ -x "${EVOSHELL_REPO}/.build/${bin}" ]]; then
       cp -a "${EVOSHELL_REPO}/.build/${bin}" "${stage_local}/evoshell/.build/${bin}"
@@ -419,7 +443,7 @@ cmd_push() {
 
   cat >"${stage_local}/evoshell/.build/.deploy-meta" <<EOF
 deployed_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-source_host=$(hostname)
+source_host=$(uname -n)
 evoshell_sha=$(repo_sha "$EVOSHELL_REPO")
 dotfiles_sha=$(repo_sha "$DOTFILES_REPO")
 evosync_sha=$(repo_sha "$EVOSYNC_REPO")
@@ -427,8 +451,8 @@ evoplayer_sha=$(repo_sha "$EVOPLAYER_REPO")
 evotop_sha=$(repo_sha "$EVOTOP_REPO")
 EOF
 
-  # Runtime assets, themes, scripts, modules (excluding vendor symlink)
-  rsync -a --exclude='vendor/' --exclude='.git/' "${EVOSHELL_REPO}/evoshell/" "${stage_local}/evoshell/evoshell/"
+  # Runtime assets, themes, scripts, modules (excluding vendor symlink and host-local current theme)
+  rsync -a --exclude='vendor/' --exclude='.git/' --exclude='themes/current/' "${EVOSHELL_REPO}/evoshell/" "${stage_local}/evoshell/evoshell/"
   rsync -a "${EVOSHELL_REPO}/scripts/" "${stage_local}/evoshell/scripts/"
 
   # Shared dotfiles + laptop host profiles
@@ -534,8 +558,15 @@ for u in "$@"; do
   fi
 
   run_root rsync -a --delete "${stage}/evoshell/.build/" "${evoshell_dst}/.build/"
-  run_root rsync -a --delete --exclude='vendor/' "${stage}/evoshell/evoshell/" "${evoshell_dst}/evoshell/"
+  run_root rsync -a --delete --exclude='vendor/' --exclude='themes/current/' "${stage}/evoshell/evoshell/" "${evoshell_dst}/evoshell/"
   run_root rsync -a --delete "${stage}/evoshell/scripts/" "${evoshell_dst}/scripts/"
+
+  # Preserve each user's active theme when migrating from legacy hyprdots/evoshell
+  if ! run_root test -d "${evoshell_dst}/evoshell/themes/current"; then
+    if run_root test -d "${uhome}/.themes/current"; then
+      run_root cp -aL "${uhome}/.themes/current" "${evoshell_dst}/evoshell/themes/current"
+    fi
+  fi
 
   if [[ -d "${stage}/dotfiles/.config" ]]; then
     run_root rsync -a --delete "${stage}/dotfiles/.config/" "${dotfiles_dst}/.config/"
@@ -569,21 +600,53 @@ for u in "$@"; do
     sudo chown -R "${uid}:${gid}" "${uhome}/Projects"
   fi
 
+  # Preserve per-user bookmarks and XDG user-dirs on laptop (shared dotfiles contain shed paths)
+  preserved_files=()
+  for rel_keep in .config/gtk-3.0/bookmarks .config/user-dirs.dirs; do
+    kp="${uhome}/${rel_keep}"
+    if run_root test -f "$kp" && ! run_root test -L "$kp"; then
+      run_as cp -a "$kp" "${kp}.evolaptop-keep"
+      preserved_files+=("$kp")
+    fi
+  done
+
   # Apply shared dotfiles (non-destructive if already linked) and per-user host profile
-  if [[ -x "${dotfiles_dst}/scripts/link-dotfiles" ]]; then
+  if run_root test -x "${dotfiles_dst}/scripts/link-dotfiles"; then
     run_as bash "${dotfiles_dst}/scripts/link-dotfiles" || true
   fi
-  if [[ -x "${dotfiles_dst}/scripts/apply-host" && -d "${dotfiles_dst}/hosts/laptop/${u}" ]]; then
-    run_as bash "${dotfiles_dst}/scripts/apply-host" --force laptop "$u"
+  for kp in "${preserved_files[@]}"; do
+    if run_root test -f "${kp}.evolaptop-keep"; then
+      run_as rm -f "$kp" "${kp}.pre-link"
+      run_as mv -f "${kp}.evolaptop-keep" "$kp"
+    fi
+  done
+
+  if run_root test -x "${dotfiles_dst}/scripts/apply-host" && run_root test -d "${dotfiles_dst}/hosts/laptop/${u}"; then
+    run_as bash -c 'cd "$1" && bash "$2" --force laptop "$3"' _ "$uhome" "${dotfiles_dst}/scripts/apply-host" "$u"
+  fi
+
+  # If legacy quickshell evoshell.service is currently active, stop it before overwriting the unit
+  has_bus=0
+  if run_root test -S "/run/user/${uid}/bus"; then
+    has_bus=1
+    sysu() {
+      run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/bus" systemctl --user "$@"
+    }
+    if sysu cat evoshell.service 2>/dev/null | grep -qiE 'quickshell|evo system start'; then
+      echo "  stopping legacy quickshell evoshell.service for ${u}"
+      sysu stop evoshell.service >/dev/null 2>&1 || true
+    fi
+    run_as pkill -u "$u" -x quickshell >/dev/null 2>&1 || true
+    run_as pkill -u "$u" -f 'hyprdots/evoshell/modules/lock/bin/sleep-lock' >/dev/null 2>&1 || true
   fi
 
   # Link evoshell runtime + companion binaries for target user
   run_as env HOME="$uhome" bash "${evoshell_dst}/scripts/link-runtime"
 
   run_as mkdir -p "${uhome}/.local/bin" "${uhome}/.local/lib/evoplayer" "${uhome}/.config/systemd/user/evosync.service.d"
-  if [[ -x "${uhome}/Projects/evosync/bin/evosync" ]]; then
+  if run_root test -x "${uhome}/Projects/evosync/bin/evosync"; then
     run_as ln -sfn "${uhome}/Projects/evosync/bin/evosync" "${uhome}/.local/bin/evosync"
-    if [[ -f "${uhome}/Projects/evosync/share/evosync.service" ]]; then
+    if run_root test -f "${uhome}/Projects/evosync/share/evosync.service"; then
       run_as ln -sfn "${uhome}/Projects/evosync/share/evosync.service" "${uhome}/.config/systemd/user/evosync.service"
       run_as bash -c "cat >'${uhome}/.config/systemd/user/evosync.service.d/override.conf' <<'UNITEOF'
 [Service]
@@ -592,22 +655,19 @@ ExecStart=${uhome}/Projects/evosync/bin/evosync daemon
 UNITEOF"
     fi
   fi
-  if [[ -x "${uhome}/Projects/evoplayer/.build/evoplayer" ]]; then
+  if run_root test -x "${uhome}/Projects/evoplayer/.build/evoplayer"; then
     run_as ln -sfn "${uhome}/Projects/evoplayer/.build/evoplayer" "${uhome}/.local/lib/evoplayer/evoplayer"
     run_as ln -sfn "${uhome}/.local/lib/evoplayer/evoplayer" "${uhome}/.local/bin/evoplayer"
-    if [[ -x "${uhome}/Projects/evoplayer/.build/evoplayer-mpris" ]]; then
+    if run_root test -x "${uhome}/Projects/evoplayer/.build/evoplayer-mpris"; then
       run_as ln -sfn "${uhome}/Projects/evoplayer/.build/evoplayer-mpris" "${uhome}/.local/lib/evoplayer/evoplayer-mpris"
     fi
   fi
-  if [[ -x "${uhome}/Projects/evotop/.build/evotop" ]]; then
+  if run_root test -x "${uhome}/Projects/evotop/.build/evotop"; then
     run_as ln -sfn "${uhome}/Projects/evotop/.build/evotop" "${uhome}/.local/bin/evotop"
   fi
 
   # Reload systemd --user, disable legacy quickshell units, restart Blood services
-  if [[ -S "/run/user/${uid}/bus" ]]; then
-    sysu() {
-      run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/bus" systemctl --user "$@"
-    }
+  if (( has_bus == 1 )); then
     sysu daemon-reload || true
     for legacy in quickshell.service hyprdots-shell.service qs.service; do
       sysu disable --now "$legacy" >/dev/null 2>&1 || true
@@ -618,8 +678,14 @@ UNITEOF"
     done < <(sysu list-unit-files '*quickshell*' --no-legend 2>/dev/null | awk '{print $1}' || true)
 
     sysu enable evoshell.service evobar.service evo-overlays.service >/dev/null 2>&1 || true
-    sysu restart evobar.service evo-overlays.service || true
-    if [[ -e "${uhome}/.config/systemd/user/evosync.service" ]]; then
+    # Only start graphical services if the user's systemd environment has WAYLAND_DISPLAY
+    if sysu show-environment 2>/dev/null | grep -q '^WAYLAND_DISPLAY='; then
+      sysu restart evoshell.service evobar.service evo-overlays.service || true
+    else
+      echo "  (no WAYLAND_DISPLAY in systemd --user env for ${u}; Blood services enabled for next graphical login)"
+    fi
+    if run_root test -e "${uhome}/.config/systemd/user/evosync.service" && run_root test -d "${uhome}/.config/evosync"; then
+      sysu disable --now cloudsync.service >/dev/null 2>&1 || true
       sysu enable evosync.service >/dev/null 2>&1 || true
       sysu restart evosync.service >/dev/null 2>&1 || true
     fi
@@ -628,14 +694,8 @@ UNITEOF"
   fi
 
   # Reload Hyprland if an instance is active for this user
-  if [[ -d "/run/user/${uid}/hypr" ]]; then
-    sig=""
-    for d in "/run/user/${uid}/hypr"/*; do
-      if [[ -S "${d}/.socket.sock" ]]; then
-        sig="$(basename "$d")"
-        break
-      fi
-    done
+  if run_root test -d "/run/user/${uid}/hypr"; then
+    sig="$(run_as bash -c 'for d in "$1"/*; do [[ -S "${d}/.socket.sock" ]] && { basename "$d"; break; }; done' _ "/run/user/${uid}/hypr" 2>/dev/null || true)"
     if [[ -n "$sig" ]] && command -v hyprctl >/dev/null 2>&1; then
       echo "  reloading Hyprland for ${u} (${sig})"
       run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl reload >/dev/null 2>&1 || true
@@ -803,14 +863,9 @@ with open(tmp, "w", encoding="utf-8") as f:
 os.replace(tmp, path)
 PY
 
-if [[ -d "/run/user/${uid}/hypr" ]]; then
-  for d in "/run/user/${uid}/hypr"/*; do
-    if [[ -S "${d}/.socket.sock" ]]; then
-      sig="$(basename "$d")"
-      run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl reload >/dev/null 2>&1 || true
-      break
-    fi
-  done
+sig="$(run_as bash -c '[[ -d "$1" ]] && for d in "$1"/*; do [[ -S "${d}/.socket.sock" ]] && { basename "$d"; break; }; done' _ "/run/user/${uid}/hypr" 2>/dev/null || true)"
+if [[ -n "$sig" ]] && command -v hyprctl >/dev/null 2>&1; then
+  run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl reload >/dev/null 2>&1 || true
 fi
 echo "windowMode updated in ${looks}"
 REMOTE_WM
@@ -901,25 +956,22 @@ for u in "$@"; do
 
   run_as env HOME="$uhome" bash "${evoshell_dst}/scripts/link-runtime"
 
-  if [[ -S "/run/user/${uid}/bus" ]]; then
+  if run_as test -S "/run/user/${uid}/bus"; then
     sysu() {
       run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/bus" systemctl --user "$@"
     }
     sysu daemon-reload || true
-    sysu restart evobar.service evo-overlays.service || true
-    if [[ -e "${uhome}/.config/systemd/user/evosync.service" ]]; then
+    if sysu show-environment 2>/dev/null | grep -q '^WAYLAND_DISPLAY='; then
+      sysu restart evoshell.service evobar.service evo-overlays.service || true
+    fi
+    if run_as test -e "${uhome}/.config/systemd/user/evosync.service" && run_as test -d "${uhome}/.config/evosync"; then
       sysu restart evosync.service >/dev/null 2>&1 || true
     fi
   fi
 
-  if [[ -d "/run/user/${uid}/hypr" ]]; then
-    for d in "/run/user/${uid}/hypr"/*; do
-      if [[ -S "${d}/.socket.sock" ]]; then
-        sig="$(basename "$d")"
-        run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl reload >/dev/null 2>&1 || true
-        break
-      fi
-    done
+  sig="$(run_as bash -c '[[ -d "$1" ]] && for d in "$1"/*; do [[ -S "${d}/.socket.sock" ]] && { basename "$d"; break; }; done' _ "/run/user/${uid}/hypr" 2>/dev/null || true)"
+  if [[ -n "$sig" ]] && command -v hyprctl >/dev/null 2>&1; then
+    run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl reload >/dev/null 2>&1 || true
   fi
   echo "  rolled back ${u} successfully"
 done

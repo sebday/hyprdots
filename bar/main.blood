@@ -93,6 +93,7 @@ pub service BarFeed {
     fn trigger_watch_refresh(evoshell_root: str, home: str)
     fn watch_play(evoshell_root: str, path: str, is_folder: bool)
     fn github_commit_repos(evoshell_root: str, paths: Vec<str>)
+    fn query_github_committing() -> Vec<str>
     fn github_push_repos(evoshell_root: str, paths: Vec<str>)
     fn trigger_github_dirty_refresh(evoshell_root: str)
     fn query_bluetooth(evoshell_root: str) -> (str, str, str, str)
@@ -110,6 +111,7 @@ pub service BarFeed {
     fn trigger_radar_refresh(evoshell_root: str, lat: f64, lon: f64)
     fn trigger_market_refresh(evoshell_root: str, is_btc: bool)
     fn cursor_pos() -> (i64, i64, bool)
+    fn is_super_down() -> bool
     fn detach_panel_into_target(slug: str, ws_id: i64, target_addr: str, split_dir: str)
     fn close_detached_panel(slug: str)
     fn open_url(url: str)
@@ -172,6 +174,25 @@ priv fn hypr_sock1_path() -> str needs { std.sys.Env } {
     "${rt}/hypr/${sig}/.socket.sock"
 }
 
+priv fn github_commit_lock_dir() -> str needs { std.sys.Env } {
+    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
+    "${rt}/evo-github-committing"
+}
+
+priv fn lock_file_pid(name: str) -> str {
+    let dash = try { name.find("-")? } catch { std.NotFound { .. } => return "" }
+    if dash == 0u64 { return "" }
+    let out = ""
+    let i: u64 = 0u64
+    while i < dash {
+        let b = name.byte(i)
+        if b < 48u8 || b > 57u8 { return "" }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out
+}
+
 priv fn evoplayer_sock_path() -> str needs { std.sys.Env } {
     let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/run/user/1000"
     "${rt}/evoplayer.sock"
@@ -188,6 +209,44 @@ priv fn capture_quick(program: str, args: Vec<str>, limit: u64, timeout_ms: u64)
 
 priv fn read_sysfs_file(dir: str, name: str) -> str needs { std.sys.Fs } {
     try { std.sys.Fs.read_text("${dir}/${name}")? } catch { _ => "" }
+}
+
+priv fn wifi_uses_nmcli() -> bool needs { std.sys.Process } {
+    let raw = capture_quick("nmcli", ["-t", "-f", "DEVICE,TYPE", "device"], 8192u64, 1500u64)
+    raw.len() > 0u64
+}
+
+priv fn iwd_wifi_device() -> str needs { std.sys.Fs, std.sys.Process } {
+    let devices = strip_ansi(capture_quick("iwctl", ["device", "list"], 8192u64, 1500u64))
+    for line_v in devices.lines() {
+        let cols = split_iwctl_columns(line_v.trim())
+        if cols.len() >= 5u64 && cols[4] == "station" && cols[0].len() > 0u64 && cols[0] != "Name" {
+            return cols[0].clone()
+        }
+    }
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list("/sys/class/net")? } catch { _ => return "" }
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let nm = entries[i].name.clone()
+        let phy = "/sys/class/net/${nm}/phy80211"
+        if (try { std.sys.Fs.exists(phy)? } catch { _ => false }) {
+            return nm
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn query_wifi_iwd() -> WifiSnapshot needs { std.sys.Fs, std.sys.Process } {
+    let device_raw = capture_quick("iwctl", ["device", "list"], 8192u64, 1500u64)
+    let device = iwd_wifi_device()
+    if device.len() == 0u64 {
+        return WifiSnapshot.absent()
+    }
+    let station_raw = capture_quick("iwctl", ["station", device.clone(), "show"], 8192u64, 1500u64)
+    let networks_raw = capture_quick("iwctl", ["station", device.clone(), "get-networks", "rssi-dbms"], 32768u64, 2500u64)
+    let known_raw = capture_quick("iwctl", ["known-networks", "list"], 16384u64, 1500u64)
+    parse_wifi_iwd(device_raw, station_raw, networks_raw, known_raw, device)
 }
 
 priv fn parse_cursorpos(raw: str) -> (i64, i64, bool) {
@@ -456,20 +515,18 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
 
     fn github_commit_repos(evoshell_root: str, paths: Vec<str>) {
         if paths.len() == 0u64 { return }
-        let script = if paths.len() == 1u64 {
-            "${evoshell_root}/modules/github/bin/repo-agent-commit"
-        } else {
-            "${evoshell_root}/modules/github/bin/repo-agent-commit-all"
-        }
+        let single_script = "${evoshell_root}/modules/github/bin/repo-agent-commit"
         let status_script = "${evoshell_root}/modules/github/bin/repo-dirty-status"
+        let lock_dir = github_commit_lock_dir()
         let msg = if paths.len() == 1u64 { "Committing changes with agent…" } else { "Committing ${paths.len()} repos with agent…" }
         let args: Vec<str> = [
             "-c",
-            "s=$$1; st=$$2; msg=$$3; shift 3; notify-send -a evo.github -t 4000 'GitHub' \"$$msg\" >/dev/null 2>&1 || true; bash \"$$s\" \"$$@\"; bash \"$$st\" --refresh >/dev/null 2>&1 || true",
+            "s=$$1; st=$$2; msg=$$3; ldir=$$4; shift 4; mkdir -p \"$$ldir\"; locks=(); idx=0; for d in \"$$@\"; do lf=\"$$ldir/$$$$-$$idx.lock\"; printf '%s\\n' \"$$d\" > \"$$lf\"; locks+=(\"$$lf\"); idx=$$((idx + 1)); done; cleanup() { rm -f -- \"$${locks[@]}\" 2>/dev/null || true; }; trap cleanup EXIT; notify-send -a evo.github -t 4000 'GitHub' \"$$msg\" >/dev/null 2>&1 || true; idx=0; for d in \"$$@\"; do bash \"$$s\" \"$$d\" || true; rm -f -- \"$${locks[$$idx]}\" 2>/dev/null || true; bash \"$$st\" --refresh >/dev/null 2>&1 || true; idx=$$((idx + 1)); done",
             "_",
-            script,
+            single_script,
             status_script,
             msg,
+            lock_dir,
         ]
         let added: u64 = 0u64
         let i: u64 = 0u64
@@ -482,6 +539,41 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
         }
         if added == 0u64 { return }
         proc.spawn_detached("/usr/bin/bash", args)
+    }
+
+    fn query_github_committing() -> Vec<str> {
+        let dir = github_commit_lock_dir()
+        let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir.clone())? } catch { _ => return [] }
+        let out: Vec<str> = []
+        let i: u64 = 0u64
+        while i < entries.len() {
+            let name = entries[i].name.clone()
+            if !name.ends_with(".lock") {
+                i += 1u64
+                continue
+            }
+            let full = "${dir}/${name}"
+            let pid = lock_file_pid(name)
+            let alive = if pid.len() > 0u64 {
+                try { std.sys.Fs.exists("/proc/${pid}")? } catch { _ => false }
+            } else {
+                false
+            }
+            if !alive {
+                let _ = try { std.sys.Fs.remove(full)?; true } catch { _ => false }
+                i += 1u64
+                continue
+            }
+            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => "" }
+            for line_v in txt.lines() {
+                let p = line_v.trim()
+                if p.len() > 0u64 && !str_vec_contains(out, p) {
+                    out.push(p.clone())
+                }
+            }
+            i += 1u64
+        }
+        out
     }
 
     fn github_push_repos(evoshell_root: str, paths: Vec<str>) {
@@ -588,58 +680,85 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
 
     fn query_wifi() -> WifiSnapshot {
         let dev_raw = capture_quick("nmcli", ["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"], 8192u64, 1500u64)
-        if dev_raw.len() == 0u64 || !dev_raw.contains(":wifi") {
-            return WifiSnapshot.absent()
-        }
-        let radio_raw = capture_quick("nmcli", ["radio", "wifi"], 128u64, 1500u64)
-        let radio_on = radio_raw.trim() == "enabled" || radio_raw.trim() == "ENABLED"
-        let wifi_dev = ""
-        for line_v in dev_raw.lines() {
-            let parts = split_nmcli_terse_line(line_v.trim())
-            if parts.len() >= 2u64 && parts[1] == "wifi" && parts[0].len() > 0u64 {
-                wifi_dev = parts[0].clone()
-                break
+        if dev_raw.len() > 0u64 && dev_raw.contains(":wifi") {
+            let radio_raw = capture_quick("nmcli", ["radio", "wifi"], 128u64, 1500u64)
+            let radio_on = radio_raw.trim() == "enabled" || radio_raw.trim() == "ENABLED"
+            let wifi_dev = ""
+            for line_v in dev_raw.lines() {
+                let parts = split_nmcli_terse_line(line_v.trim())
+                if parts.len() >= 2u64 && parts[1] == "wifi" && parts[0].len() > 0u64 {
+                    wifi_dev = parts[0].clone()
+                    break
+                }
             }
+            let list_raw = if radio_on {
+                capture_quick("nmcli", ["-t", "-f", "IN-USE,SSID,SIGNAL,FREQ,SECURITY", "device", "wifi", "list"], 32768u64, 2500u64)
+            } else {
+                ""
+            }
+            let ip_raw = if radio_on && wifi_dev.len() > 0u64 {
+                capture_quick("nmcli", ["-t", "-f", "IP4.ADDRESS", "device", "show", wifi_dev], 4096u64, 1500u64)
+            } else {
+                ""
+            }
+            let saved_raw = if radio_on {
+                capture_quick("nmcli", ["-t", "-f", "NAME,TYPE", "connection", "show"], 16384u64, 1500u64)
+            } else {
+                ""
+            }
+            return parse_wifi_nmcli(radio_raw, dev_raw, list_raw, ip_raw, saved_raw)
         }
-        let list_raw = if radio_on {
-            capture_quick("nmcli", ["-t", "-f", "IN-USE,SSID,SIGNAL,FREQ,SECURITY", "device", "wifi", "list"], 32768u64, 2500u64)
-        } else {
-            ""
-        }
-        let ip_raw = if radio_on && wifi_dev.len() > 0u64 {
-            capture_quick("nmcli", ["-t", "-f", "IP4.ADDRESS", "device", "show", wifi_dev], 4096u64, 1500u64)
-        } else {
-            ""
-        }
-        let saved_raw = if radio_on {
-            capture_quick("nmcli", ["-t", "-f", "NAME,TYPE", "connection", "show"], 16384u64, 1500u64)
-        } else {
-            ""
-        }
-        parse_wifi_nmcli(radio_raw, dev_raw, list_raw, ip_raw, saved_raw)
+        query_wifi_iwd()
     }
 
     fn set_wifi_radio(on: bool) {
-        let arg = if on { "on" } else { "off" }
-        let _ = capture_quick("nmcli", ["radio", "wifi", arg], 256u64, 2500u64)
+        if wifi_uses_nmcli() {
+            let arg = if on { "on" } else { "off" }
+            let _ = capture_quick("nmcli", ["radio", "wifi", arg], 256u64, 2500u64)
+            return
+        }
+        let device = iwd_wifi_device()
+        if device.len() == 0u64 { return }
+        let powered = if on { "on" } else { "off" }
+        let _ = capture_quick("iwctl", ["device", device, "set-property", "Powered", powered], 256u64, 2500u64)
     }
 
     fn wifi_rescan() {
-        proc.spawn_detached("nmcli", ["device", "wifi", "rescan"])
+        if wifi_uses_nmcli() {
+            proc.spawn_detached("nmcli", ["device", "wifi", "rescan"])
+            return
+        }
+        let device = iwd_wifi_device()
+        if device.len() == 0u64 { return }
+        proc.spawn_detached("iwctl", ["station", device, "scan"])
     }
 
     fn wifi_connect(ssid: str, password: str) {
         if ssid.len() == 0u64 { return }
+        if wifi_uses_nmcli() {
+            if password.len() > 0u64 {
+                proc.spawn_detached("nmcli", ["device", "wifi", "connect", ssid.clone(), "password", password.clone()])
+            } else {
+                proc.spawn_detached("nmcli", ["device", "wifi", "connect", ssid.clone()])
+            }
+            return
+        }
+        let device = iwd_wifi_device()
+        if device.len() == 0u64 { return }
         if password.len() > 0u64 {
-            proc.spawn_detached("nmcli", ["device", "wifi", "connect", ssid.clone(), "password", password.clone()])
+            proc.spawn_detached("iwctl", ["--dont-ask", "--passphrase", password.clone(), "station", device, "connect", ssid.clone()])
         } else {
-            proc.spawn_detached("nmcli", ["device", "wifi", "connect", ssid.clone()])
+            proc.spawn_detached("iwctl", ["--dont-ask", "station", device, "connect", ssid.clone()])
         }
     }
 
     fn wifi_disconnect(device: str) {
         if device.len() == 0u64 { return }
-        let _ = capture_quick("nmcli", ["device", "disconnect", device.clone()], 256u64, 2500u64)
+        if wifi_uses_nmcli() {
+            let _ = capture_quick("nmcli", ["device", "disconnect", device.clone()], 256u64, 2500u64)
+            return
+        }
+        let _ = capture_quick("iwctl", ["station", device.clone(), "disconnect"], 256u64, 2500u64)
     }
 
     fn save_shell_placement(config_dir: str, bar_out: str, bar_pos: str, notif_out: str, notif_pos: str, notif_align: str) {
@@ -667,6 +786,13 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
         let sp = hypr_sock1_path()
         if sp.len() == 0u64 { return (0, 0, false) }
         parse_cursorpos(unix_roundtrip(sp, "cursorpos", 128u64))
+    }
+
+    fn is_super_down() -> bool {
+        let sp = hypr_sock1_path()
+        if sp.len() == 0u64 { return false }
+        let res = unix_roundtrip(sp, "eval if hl.is_key_down(\"Super_L\") or hl.is_key_down(\"Super_R\") then error(\"EVO_SUPER_DOWN\") end", 256u64)
+        res.contains("EVO_SUPER_DOWN")
     }
 
     fn detach_panel_into_target(slug: str, ws_id: i64, target_addr: str, split_dir: str) {
@@ -754,6 +880,8 @@ pub struct BarState {
     pub watch_show_idx: i64,
     pub watch_season_idx: i64,
     pub github: GithubSnapshot,
+    pub github_committing: Vec<str>,
+    pub github_commit_started_ns: Vec<i64>,
     pub secmon: SecmonSnapshot,
     pub bt: BluetoothSnapshot,
     pub battery: BatterySnapshot,
@@ -847,6 +975,13 @@ pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
         BarFeed.read_optional("${p.cache_dir}/github/github.json") ?? "",
         BarFeed.read_optional("${p.cache_dir}/github/repo-dirty.json") ?? "",
     )
+    let gh_committing = BarFeed.query_github_committing()
+    let gh_commit_ts: Vec<i64> = []
+    let gci: u64 = 0u64
+    while gci < gh_committing.len() {
+        gh_commit_ts.push(0)
+        gci += 1u64
+    }
     let secmon = parse_secmon_snapshot(BarFeed.read_optional("${p.cache_dir}/secmon/status.json") ?? "")
     let np = parse_evoplayer_state(BarFeed.query_evoplayer())
     let vol = parse_wpctl_volume(BarFeed.query_wpctl_volume())
@@ -940,6 +1075,8 @@ pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
         watch_show_idx: -1,
         watch_season_idx: -1,
         github: gh,
+        github_committing: gh_committing,
+        github_commit_started_ns: gh_commit_ts,
         secmon,
         bt: BluetoothSnapshot { powered: true, devices: [] },
         battery,
@@ -1014,12 +1151,41 @@ pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
     }
 }
 
+priv fn sync_github_committing(mut s: BarState) needs { BarFeed } {
+    let live = BarFeed.query_github_committing()
+    let now = BarFeed.wall_ns()
+    let next_paths: Vec<str> = []
+    let next_ts: Vec<i64> = []
+    let i: u64 = 0u64
+    while i < live.len() {
+        if !str_vec_contains(next_paths, live[i]) {
+            next_paths.push(live[i].clone())
+            next_ts.push(0)
+        }
+        i += 1u64
+    }
+    // Keep recently clicked repos during a 2.5s grace window while the detached bash wrapper creates its lock file.
+    let j: u64 = 0u64
+    while j < s.github_committing.len() {
+        let p = s.github_committing[j]
+        let ts = if j < s.github_commit_started_ns.len() { s.github_commit_started_ns[j] } else { 0 }
+        if ts > 0 && now >= ts && (now - ts) < 2500000000 && !str_vec_contains(next_paths, p) {
+            next_paths.push(p.clone())
+            next_ts.push(ts)
+        }
+        j += 1u64
+    }
+    s.github_committing = next_paths
+    s.github_commit_started_ns = next_ts
+}
+
 pub fn refresh_popout_data(mut s: BarState, id: u8) needs { BarFeed } {
     if id == POPOUT_GITHUB {
         s.github = parse_github_snapshot(
             BarFeed.read_optional("${s.paths.cache_dir}/github/github.json") ?? "",
             BarFeed.read_optional("${s.paths.cache_dir}/github/repo-dirty.json") ?? "",
         )
+        sync_github_committing(mut s)
         BarFeed.trigger_github_dirty_refresh(s.paths.evoshell_root)
     } else if id == POPOUT_STEAM {
         s.steam = parse_steam_snapshot(BarFeed.query_steam(s.paths.evoshell_root))
@@ -1280,6 +1446,17 @@ pub fn refresh_bar(mut s: BarState) needs { BarFeed } {
     s.net.prev_tx = tx
     s.net.initialized = true
 
+    let had_gh_committing = s.github_committing.len() > 0u64
+    if had_gh_committing || s.ctrl.active_popout == POPOUT_GITHUB {
+        sync_github_committing(mut s)
+        if had_gh_committing || s.github_committing.len() > 0u64 || s.ctrl.active_popout == POPOUT_GITHUB {
+            s.github = parse_github_snapshot(
+                BarFeed.read_optional("${s.paths.cache_dir}/github/github.json") ?? "",
+                BarFeed.read_optional("${s.paths.cache_dir}/github/repo-dirty.json") ?? "",
+            )
+        }
+    }
+
     if s.tick_count % 5u64 == 0u64 {
         s.pal = BarFeed.load_palette(s.paths.theme_dir, s.paths.state_dir, s.paths.config_dir)
         s.btc = parse_stock_quote(BarFeed.read_optional("${s.paths.cache_dir}/bar-history/btc-history.json") ?? "", "BTC")
@@ -1508,9 +1685,12 @@ pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
         Msg.GithubCommitRepo { path } => {
-            BarFeed.github_commit_repos(s.paths.evoshell_root, [path.clone()])
-            let _ = s.ctrl.dismiss_popout()
-            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            if path.len() > 0u64 && !str_vec_contains(s.github_committing, path) {
+                s.github_committing.push(path.clone())
+                s.github_commit_started_ns.push(BarFeed.wall_ns())
+                BarFeed.github_commit_repos(s.paths.evoshell_root, [path.clone()])
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
         },
         Msg.GithubPushRepo { path } => {
             BarFeed.github_push_repos(s.paths.evoshell_root, [path.clone()])
@@ -1519,16 +1699,21 @@ pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
         },
         Msg.GithubCommitAll => {
             let paths: Vec<str> = []
+            let now = BarFeed.wall_ns()
             let i: u64 = 0u64
             while i < s.github.dirty_repos.len() {
-                if s.github.dirty_repos[i].dirty_count > 0 && s.github.dirty_repos[i].path.len() > 0u64 {
-                    paths.push(s.github.dirty_repos[i].path.clone())
+                let p = s.github.dirty_repos[i].path
+                if s.github.dirty_repos[i].dirty_count > 0 && p.len() > 0u64 && !str_vec_contains(s.github_committing, p) {
+                    paths.push(p.clone())
+                    s.github_committing.push(p.clone())
+                    s.github_commit_started_ns.push(now)
                 }
                 i += 1u64
             }
-            BarFeed.github_commit_repos(s.paths.evoshell_root, paths)
-            let _ = s.ctrl.dismiss_popout()
-            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            if paths.len() > 0u64 {
+                BarFeed.github_commit_repos(s.paths.evoshell_root, paths)
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
         },
         Msg.GithubPushAll => {
             let paths: Vec<str> = []
@@ -1979,7 +2164,7 @@ priv fn bar_height_for(window_mode: bool) -> f32 {
     if window_mode { theme.BAR_HEIGHT_WIN } else { theme.BAR_HEIGHT }
 }
 
-priv fn open_popout_window(pw: f32, ph: f32, bar_h: f32, pos: str, out_idx: Option<u32>, anchor_x: i64, mon_w: i64) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+priv fn open_popout_window(pw: f32, ph: f32, bar_h: f32, pos: str, out_idx: Option<u32>, anchor_x: i64, mon_w: i64) -> ui.Window needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs } {
     let pwi = pw.to_i64()
     let raw_left = anchor_x - (pwi / 2)
     let max_left = if mon_w > pwi + 10 { mon_w - pwi - 10 } else { 10 }
@@ -2027,7 +2212,7 @@ priv fn open_dismiss_scrim_window(mw: f32, mh: f32, bar_h: f32, pos: str, out_id
     ui.Window.open_layer(mw, mh - bar_h, "evo-popout-dismiss", .Dark, .OverlayHud { ignores_mouse: false }, opts)
 }
 
-priv fn open_bar_window(mw: f32, bar_h: f32, pos: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+priv fn open_bar_window(mw: f32, bar_h: f32, pos: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs } {
     let bar_opts = if pos == "top" {
         ui.WaylandOptions {
             layer: .Some(.Top), top: .Some(0), left: .Some(0), right: .Some(0),
@@ -2046,7 +2231,7 @@ priv fn open_bar_window(mw: f32, bar_h: f32, pos: str, out_idx: Option<u32>) -> 
     w
 }
 
-priv fn open_drop_overlay_window(mw: f32, mh: f32, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+priv fn open_drop_overlay_window(mw: f32, mh: f32, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost, std.sys.Env, std.sys.Fs } {
     let opts = ui.WaylandOptions {
         layer: .Some(.Overlay),
         top: .Some(0),
@@ -2237,12 +2422,13 @@ fn pump_popout(
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
             return false
         }
-        // Single-drag wireframe drop-to-tile:
-        // - EV_DOWN on dead space snapshots monitors/clients and records compositor cursorpos.
+        // Super + drag wireframe drop-to-tile:
+        // - Super + EV_DOWN anywhere on the popout snapshots monitors/clients and records cursorpos.
         // - EV_MOVE >= 40px opens a transparent GPU wireframe previewing the exact tile half (l/r/u/d).
         // - EV_UP focuses the target window, preselects the exact split direction, and tiles in place!
         if ev.kind == ui.engine.EV_DOWN {
-            if sc.hovered().is_none() {
+            let super_held = ui.engine.mac_mods(ev.mods).cmd || BarFeed.is_super_down()
+            if super_held {
                 let (cx, cy, ok) = BarFeed.cursor_pos()
                 if ok {
                     s.drag_active = true
@@ -2252,6 +2438,8 @@ fn pump_popout(
                     s.drag_mons = parse_monitor_rects(BarFeed.query_hypr_monitors())
                     s.drag_clients = parse_tiled_clients(BarFeed.query_hypr_clients())
                 }
+                i += 1u64
+                continue
             }
         } else if ev.kind == ui.engine.EV_MOVE && s.drag_active {
             let (cx, cy, ok) = BarFeed.cursor_pos()
@@ -2281,8 +2469,10 @@ fn pump_popout(
                     s.ui_rev = s.ui_rev.wrapping_add(1u64)
                 }
             }
-        } else if ev.kind == ui.engine.EV_UP {
-            let do_detach = s.drag_active && s.drag_ready
+            i += 1u64
+            continue
+        } else if ev.kind == ui.engine.EV_UP && s.drag_active {
+            let do_detach = s.drag_ready
             let ws_id = s.drop_preview.ws_id
             let target_addr = s.drop_preview.target_addr.clone()
             let split_dir = s.drop_preview.split_dir.clone()
@@ -2300,6 +2490,8 @@ fn pump_popout(
                     return false
                 }
             }
+            i += 1u64
+            continue
         }
         // Coalesce back-to-back EV_MOVE events in a single poll batch (keeps 150+ row scroll views instant!)
         if ev.kind == ui.engine.EV_MOVE && !s.drag_active && (i + 1u64) < n && evs[i + 1u64].kind == ui.engine.EV_MOVE {
@@ -2668,60 +2860,126 @@ priv fn sync_taskbar_textures(mut win: ui.Window, mut s: BarState) needs { ui.Wi
     }
 }
 
-priv fn run_detached_panel(mut s: BarState, pid: u8) -> u8 needs { ui.WindowHost, BarFeed } {
+priv fn run_detached_panel(mut s: BarState, pid: u8) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.SysHost, BarFeed } {
     let _ = s.ctrl.toggle_popout(pid)
     refresh_popout_data(mut s, pid)
     let (pw, ph) = popout_size(pid)
     let title = popout_title(pid)
 
-    let r = ui.app.Runner.open<ui.app.Main, Msg>()
-    r.font(theme.FACE_REGULAR, theme.FONT_REGULAR_PATH, 0u8)
-    r.font(theme.FACE_BOLD, theme.FONT_BOLD_PATH, 3u8)
-    r.font(theme.FACE_ICON, theme.FONT_ICON_PATH, 0u8)
-    defer r.close()
+    let win = ui.Window.open(pw, ph, title, .Dark, .Standard {})
+    if !win.is_open() { return 1u8 }
+    theme.register_window_fonts(mut win)
+    defer win.close()
+
+    let theme_watcher = sys.DirWatcher.open()
+    let _ = theme_watcher.watch_dir(s.paths.theme_dir)
+    let _ = theme_watcher.watch_dir(s.paths.state_dir)
+    let _ = theme_watcher.watch_dir(s.paths.config_dir)
+    let theme_wake = if theme_watcher.is_open() { win.watch_fd(theme_watcher.raw_fd(), 901u32) } else { Option<ui.FdWake>.None }
+    defer {
+        match move theme_wake { .Some(w) => { let ww = move w; ww.close() }, .None => {} }
+        theme_watcher.close()
+    }
+
+    let sc = ui.Scene.open<Msg>(4096u64, pw, ph)
+    let evs: Vec<ui.engine.HostEvent> = []
+    let k: u64 = 0u64
+    while k < 32u64 {
+        evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+        k += 1u64
+    }
 
     let cur_w: f32 = pw
     let cur_h: f32 = ph
-    while !r.should_exit() && !s.quit {
+    let last_rev: u64 = 0u64
+    let last_tick_ns = std.sys.Clock.now()
+    let active_font = theme.load_font_family()
+
+    while win.is_open() && !s.quit {
         if pid == POPOUT_WEATHER {
             let (mw, mh) = radar_box_dims(cur_w, cur_h)
-            let _ = r.with_window(ui.app.MAIN) { mut win =>
-                sync_radar_texture(mut win, mut s, mw, mh)
-            }
+            sync_radar_texture(mut win, mut s, mw, mh)
         } else if pid == POPOUT_NOWPLAYING {
-            let _ = r.with_window(ui.app.MAIN) { mut win =>
-                sync_now_playing_textures(mut win, mut s)
-            }
+            sync_now_playing_textures(mut win, mut s)
         } else if pid == POPOUT_STEAM {
-            let _ = r.with_window(ui.app.MAIN) { mut win =>
-                sync_steam_textures(mut win, mut s)
-            }
+            sync_steam_textures(mut win, mut s)
         } else if pid == POPOUT_WATCH {
-            let _ = r.with_window(ui.app.MAIN) { mut win =>
-                sync_watch_textures(mut win, mut s)
-            }
+            sync_watch_textures(mut win, mut s)
         }
-        let keep = r.next(mut s, { _st, mut shell =>
-            shell.window(ui.app.MAIN, title, pw, ph)
-            shell.every("tick", std.time.millis(1000), Msg.Tick)
-        }, { _id, st, mut v =>
+
+        let gh_spinning = pid == POPOUT_GITHUB && s.github_committing.len() > 0u64
+        if last_rev != s.ui_rev || gh_spinning {
+            last_rev = s.ui_rev
+            sc.invalidate()
+        }
+        let kind = sc.step_host_with(s, mut win, { st, mut v =>
             cur_w = v.width()
             cur_h = v.height()
             draw_detached_panel(st, mut v, pid)
-        }, { mut st, move msg, mut cmds =>
-            if msg is Msg.Quit {
-                st.quit = true
-                cmds.quit()
-            } else {
-                st.pending_msgs.push(move msg)
-            }
         })
-        let prev_tick = s.tick_count
-        drain_pending_msgs(mut s)
-        if s.tick_count != prev_tick && s.tick_count % 5u64 == 0u64 && pid != POPOUT_WEATHER && pid != POPOUT_WATCH {
-            refresh_popout_data(mut s, pid)
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = ui.Window.present(mut win, mut sc, kind, false)
         }
-        if !keep { break }
+
+        let wait_ms: u64 = if s.watch_thumbs_pending { 4u64 } else if gh_spinning { 16u64 } else { 250u64 }
+        let n = win.poll(wait_ms, mut evs)
+        let theme_dirty = false
+        let i: u64 = 0u64
+        while i < n {
+            let ev = evs[i]
+            if ev.kind == ui.engine.EV_QUIT {
+                s.quit = true
+                break
+            }
+            if ev.kind == 901u32 {
+                theme_dirty = true
+                i += 1u64
+                continue
+            }
+            if ev.kind == ui.engine.EV_MOVE && (i + 1u64) < n && evs[i + 1u64].kind == ui.engine.EV_MOVE {
+                i += 1u64
+                continue
+            }
+            let _ = ui.engine.dispatch_host_event_with(ev, mut sc, mut s, { st, mut v =>
+                draw_detached_panel(st, mut v, pid)
+            }, { mut st, move msg, move cmds =>
+                if msg is Msg.Quit {
+                    st.quit = true
+                } else {
+                    st.pending_msgs.push(move msg)
+                }
+                move cmds
+            })
+            i += 1u64
+        }
+        if theme_dirty {
+            let _ = theme_watcher.drain()
+            s.pal = BarFeed.load_palette(s.paths.theme_dir, s.paths.state_dir, s.paths.config_dir)
+            let next_font = theme.load_font_family()
+            if next_font != active_font {
+                active_font = next_font.clone()
+                theme.register_window_fonts_family(mut win, next_font)
+            }
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            sc.invalidate()
+            match theme_wake { .Some(w) => { let _ = w.rearm() }, .None => {} }
+        }
+        let prev_rev = s.ui_rev
+        drain_pending_msgs(mut s)
+        if s.ui_rev != prev_rev {
+            sc.invalidate()
+        }
+        let cur = if !sc.hovered().is_none() { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default }
+        let _ = win.set_cursor(cur)
+
+        let now_ns = std.sys.Clock.now()
+        if now_ns >= last_tick_ns && (now_ns - last_tick_ns) >= 1000000000u64 {
+            last_tick_ns = now_ns
+            refresh_bar(mut s)
+            if s.tick_count % 5u64 == 0u64 && pid != POPOUT_WEATHER && pid != POPOUT_WATCH {
+                refresh_popout_data(mut s, pid)
+            }
+        }
     }
     0u8
 }
@@ -2844,6 +3102,7 @@ pub fn main() -> u8 {
         let last_taskbar_ns = last_tick_ns
         let last_bar_rev: u64 = 0u64
         let last_pop_rev: u64 = 0u64
+        let active_font = theme.load_font_family()
 
         while bar_win.is_open() && !s.quit {
             // Reconcile bar monitor / top-vs-bottom placement / windowMode height live
@@ -3040,9 +3299,10 @@ pub fn main() -> u8 {
                 }
             }
 
-            // Step & present popout when open (invalidate whenever state/textures advance so single clicks paint immediately!)
+            // Step & present popout when open (invalidate whenever state/textures advance or commit spinner is active!)
+            let gh_pop_spinning = opened_popout == POPOUT_GITHUB && s.github_committing.len() > 0u64
             if opened_popout != POPOUT_NONE && pop_win.is_open() {
-                if last_pop_rev != s.ui_rev {
+                if last_pop_rev != s.ui_rev || gh_pop_spinning {
                     last_pop_rev = s.ui_rev
                     pop_scene.invalidate()
                 }
@@ -3070,13 +3330,21 @@ pub fn main() -> u8 {
                 prewarm_watch_rgba(mut s, 4u64)
             }
 
-            // Poll events (4ms while streaming thumbnails, 20ms when popout open, 120ms in window mode, 250ms idle)
-            let wait_ms: u64 = if s.watch_thumbs_pending { 4u64 } else if opened_popout != POPOUT_NONE { 20u64 } else if s.window_mode { 120u64 } else { 250u64 }
+            // Poll events (4ms while streaming thumbnails, 16ms when spinning, 20ms when popout open, 120ms in window mode, 250ms idle)
+            let wait_ms: u64 = if s.watch_thumbs_pending { 4u64 } else if gh_pop_spinning { 16u64 } else if opened_popout != POPOUT_NONE { 20u64 } else if s.window_mode { 120u64 } else { 250u64 }
             let (_, bar_theme_dirty) = pump_bar(mut bar_win, mut bar_scene, mut s, if opened_popout != POPOUT_NONE { 0u64 } else { wait_ms })
             if bar_theme_dirty {
                 let _ = theme_watcher.drain()
                 s.pal = BarFeed.load_palette(s.paths.theme_dir, s.paths.state_dir, s.paths.config_dir)
                 sync_shell_placement(mut s)
+                let next_font = theme.load_font_family()
+                if next_font != active_font {
+                    active_font = next_font.clone()
+                    theme.register_window_fonts_family(mut bar_win, next_font.clone())
+                    if opened_popout != POPOUT_NONE && pop_win.is_open() {
+                        theme.register_window_fonts_family(mut pop_win, next_font)
+                    }
+                }
                 s.ui_rev = s.ui_rev.wrapping_add(1u64)
                 bar_scene.invalidate()
                 if opened_popout != POPOUT_NONE && pop_win.is_open() {

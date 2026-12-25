@@ -1,5 +1,40 @@
 namespace bar
 
+/// Smoothly rotating git-commit icon (`󰜘` geometry: hollow ring + two opposing stems)
+/// shown while a repo commit agent is running.
+priv fn draw_spinning_commit_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    box_sz: f32,
+    icon_pt: f32,
+    col: ui.Color,
+    base_bg: ui.Color,
+) {
+    let active_st = v.style(ui.Style {
+        radius: theme.RADIUS_SM,
+        bg: .Some(ui.Color.over_srgb(base_bg, col, 0.16)),
+    })
+    let r = icon_pt * 0.23
+    let r_out = icon_pt * 0.46
+    let stroke_w = if icon_pt >= 15.0 { 1.75 } else { 1.55 }
+    v.row(key, ui.Box { style: active_st, w: .Fixed(box_sz), h: .Fixed(box_sz), align: .Center, justify: .Center }) { mut v =>
+        v.canvas("spin", ui.Size { w: box_sz, h: box_sz }, { mut c, t =>
+            let phase = t.cycle_ms(1100u64)
+            let angle = phase * 6.2831853
+            let center = ui.canvas.Pt.new(box_sz * 0.5, box_sz * 0.5)
+            let st = ui.canvas.StrokeStyle { width: stroke_w, ink: col, caps: 1u32 }
+            c.arc(center, r, 0.0, 3.1415927, st)
+            c.arc(center, r, 3.1415927, 6.2831853, st)
+            let top_in = ui.canvas.Pt.rotate(ui.canvas.Pt.new(center.x, center.y - r), center, angle)
+            let top_out = ui.canvas.Pt.rotate(ui.canvas.Pt.new(center.x, center.y - r_out), center, angle)
+            let bot_in = ui.canvas.Pt.rotate(ui.canvas.Pt.new(center.x, center.y + r), center, angle)
+            let bot_out = ui.canvas.Pt.rotate(ui.canvas.Pt.new(center.x, center.y + r_out), center, angle)
+            c.line(top_in, top_out, st)
+            c.line(bot_in, bot_out, st)
+        })
+    }
+}
+
 priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
     let repo_st = v.style(theme.text_style(pal.fg, theme.TYPE_SUB, true))
@@ -9,10 +44,16 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
     let user_hdr = if s.github.username.len() > 0u64 { "@${s.github.username}" } else { "GitHub" }
     let dirty_n = s.github.dirty_repos.len().to_i64()
     let has_dirty = false
+    let has_uncommitted_idle = false
     let has_unpushed = false
     let ci0: u64 = 0u64
     while ci0 < s.github.dirty_repos.len() {
-        if s.github.dirty_repos[ci0].dirty_count > 0 { has_dirty = true }
+        if s.github.dirty_repos[ci0].dirty_count > 0 {
+            has_dirty = true
+            if !str_vec_contains(s.github_committing, s.github.dirty_repos[ci0].path) {
+                has_uncommitted_idle = true
+            }
+        }
         if s.github.dirty_repos[ci0].unpushed > 0 { has_unpushed = true }
         ci0 += 1u64
     }
@@ -25,39 +66,122 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
             }
             v.row("hr", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_SM, align: .Center }) { mut v =>
                 if has_dirty {
-                    theme.icon_btn<Msg>(mut v, "cm_all", "󰜘", theme.ICON_BTN_MD, theme.ICON_MD, pal.urgent, pal.bg, Msg.GithubCommitAll)
+                    if !has_uncommitted_idle {
+                        draw_spinning_commit_btn(mut v, "cm_all", theme.ICON_BTN_MD, theme.ICON_MD, pal.urgent, pal.bg)
+                    } else {
+                        theme.icon_btn<Msg>(mut v, "cm_all", "󰜘", theme.ICON_BTN_MD, theme.ICON_MD, pal.urgent, pal.bg, Msg.GithubCommitAll)
+                    }
                 }
                 if has_unpushed {
                     theme.icon_btn<Msg>(mut v, "ps_all", "󰁝", theme.ICON_BTN_MD, theme.ICON_MD, pal.accent, pal.bg, Msg.GithubPushAll)
                 }
-                theme.panel_header_badge<Msg>(mut v, "badge", "${s.github.today}", pal.accent, pal)
+                v.row("badge_hit", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                    v.on_click(Msg.OpenUrl { url: s.github.profile_url.clone() })
+                    theme.panel_header_badge<Msg>(mut v, "badge", "${s.github.today}", pal.accent, pal)
+                }
             }
         }
 
-        v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
-            let day_unit = if s.github.streak == 1 { "day" } else { "days" }
-            theme.fieldset_stat_unit<Msg>(mut v, "st_str", "Streak", "${s.github.streak}", day_unit, pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_SUB, pal)
-            theme.fieldset_stat_std<Msg>(mut v, "st_best", "Best day", "${s.github.best}", pal.accent, pal)
-            let d_col = if dirty_n > 0 { pal.accent } else { pal.green }
-            theme.fieldset_stat_std<Msg>(mut v, "st_dir", "Dirty repos", "${dirty_n}", d_col, pal)
-        }
+        v.stack("gh_mid_stack", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            let hovered_ci: Option<u64> = .None
+            let cell_n = s.github.cell_colors.len()
+            let cell_step: f32 = 10.5
 
-        // 30-day contribution heatmap strip (top pad matches Local repos's 6px legend offset below)
-        if s.github.cell_colors.len() > 0u64 {
-            v.row("heat", ui.Box {
-                w: .Fill,
-                h: .Hug,
-                gap: 2.5,
-                justify: .Center,
-                align: .Center,
-                pad: ui.Insets { left: 0.0, top: theme.SPACE_SM, right: 0.0, bottom: 0.0, specified: true },
-            }) { mut v =>
-                let ci: u64 = 0u64
-                while ci < s.github.cell_colors.len() {
-                    let col = ui.Color.from_rgb(s.github.cell_colors[ci], 1.0)
-                    let cell_st = v.style(ui.Style { radius: 2.0, bg: .Some(col) })
-                    v.rect("c_${ci}", ui.Box { style: cell_st, w: .Fixed(8.0), h: .Fixed(8.0) })
-                    ci += 1u64
+            v.col("gh_mid_col", ui.Box { w: .Fill, h: .Hug, gap: theme.SECTION_GAP }) { mut v =>
+                v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+                    let day_unit = if s.github.streak == 1 { "day" } else { "days" }
+                    theme.fieldset_stat_unit<Msg>(mut v, "st_str", "Streak", "${s.github.streak}", day_unit, pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_SUB, pal)
+                    theme.fieldset_stat_std<Msg>(mut v, "st_best", "Best day", "${s.github.best}", pal.accent, pal)
+                    let d_col = if dirty_n > 0 { pal.accent } else { pal.green }
+                    theme.fieldset_stat_std<Msg>(mut v, "st_dir", "Dirty repos", "${dirty_n}", d_col, pal)
+                }
+
+                // 30-day contribution heatmap strip with smooth hover targets & floating tooltip above
+                if cell_n > 0u64 {
+                    v.row("heat", ui.Box {
+                        w: .Fill,
+                        h: .Hug,
+                        gap: 0.0,
+                        justify: .Center,
+                        align: .Center,
+                        pad: ui.Insets { left: 0.0, top: theme.SPACE_XS, right: 0.0, bottom: 0.0, specified: true },
+                    }) { mut v =>
+                        let ci: u64 = 0u64
+                        while ci < cell_n {
+                            let col = ui.Color.from_rgb(s.github.cell_colors[ci], 1.0)
+                            let prof_c = s.github.profile_url.clone()
+                            v.row("c_${ci}", ui.Box { w: .Fixed(cell_step), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
+                                let is_h = v.hover_within(v.scope_id())
+                                if is_h { hovered_ci = .Some(ci) }
+                                v.on_click(Msg.OpenUrl { url: prof_c })
+                                let cell_st = if is_h {
+                                    v.style(ui.Style {
+                                        radius: 2.0,
+                                        bg: .Some(col),
+                                        border_w: 1.0,
+                                        border: .Some(pal.fg),
+                                    })
+                                } else {
+                                    v.style(ui.Style { radius: 2.0, bg: .Some(col) })
+                                }
+                                let dot_sz: f32 = if is_h { 9.0 } else { 8.0 }
+                                v.rect("dot", ui.Box { style: cell_st, w: .Fixed(dot_sz), h: .Fixed(dot_sz) })
+                            }
+                            ci += 1u64
+                        }
+                    }
+                }
+            }
+
+            if hovered_ci is .Some(hi) {
+                let cnt = if hi < s.github.cell_counts.len() { s.github.cell_counts[hi] } else { 0 }
+                let raw_d = if hi < s.github.cell_dates.len() { s.github.cell_dates[hi] } else { "" }
+                let date_lbl = if raw_d.len() > 0u64 {
+                    format_gh_cell_date(raw_d)
+                } else if hi + 1u64 == cell_n {
+                    "Today"
+                } else {
+                    "${cell_n - 1u64 - hi}d ago"
+                }
+                let cnt_s = "${cnt}"
+                let sep_date = " · ${date_lbl}"
+                let dot_col = ui.Color.from_rgb(s.github.cell_colors[hi], 1.0)
+                let vp_w = v.width()
+                let w_in = if vp_w > 60.0 { vp_w - theme.PANEL_PAD * 2.0 } else { theme.POPOUT_W_MD - theme.PANEL_PAD * 2.0 }
+                let strip_w = cell_n.to_f32() * cell_step
+                let strip_x0 = if w_in > strip_w { (w_in - strip_w) * 0.5 } else { 0.0 }
+                let dot_cx = strip_x0 + hi.to_f32() * cell_step + cell_step * 0.5
+                let tip_chars = (cnt_s.len() + sep_date.len()).to_f32()
+                let tip_w = tip_chars * 6.4 + 28.0
+                let raw_x = dot_cx - tip_w * 0.5
+                let max_x = if w_in > tip_w { w_in - tip_w } else { 0.0 }
+                let tip_x = if raw_x < 0.0 { 0.0 } else if raw_x > max_x { max_x } else { raw_x }
+
+                let tip_st = v.style(ui.Style {
+                    pad: ui.Insets.xy(8.0, 4.0),
+                    radius: theme.RADIUS_SM,
+                    bg: .Some(pal.surface),
+                    border_w: theme.BORDER_THIN,
+                    border: .Some(pal.divider),
+                })
+                let sw_st = v.style(ui.Style { radius: 1.5, bg: .Some(dot_col) })
+                let cnt_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, true))
+                let date_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
+
+                v.col("gh_tip_ov", ui.Box {
+                    w: .Fill,
+                    h: .Fill,
+                    align: .Start,
+                    justify: .End,
+                    pad: ui.Insets { left: tip_x, top: 0.0, right: 0.0, bottom: 18.0, specified: true },
+                }) { mut v =>
+                    v.row("gh_tip", ui.Box { style: tip_st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                        v.rect("sw", ui.Box { style: sw_st, w: .Fixed(6.0), h: .Fixed(6.0) })
+                        v.row("txt", ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+                            v.text("cnt", cnt_s, cnt_st)
+                            v.text("dt", sep_date, date_st)
+                        }
+                    }
                 }
             }
         }
@@ -84,7 +208,10 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                         if repo.unpushed > 0 {
                             theme.pill<Msg>(mut v, "pill_p", "${repo.unpushed}", pal.accent, true, pal)
                         }
-                        if repo.dirty_count > 0 {
+                        let is_committing = str_vec_contains(s.github_committing, repo.path)
+                        if is_committing {
+                            draw_spinning_commit_btn(mut v, "bc", theme.ICON_BTN_SM, theme.ICON_SM, pal.urgent, pal.mantle)
+                        } else if repo.dirty_count > 0 {
                             theme.icon_btn<Msg>(mut v, "bc", "󰜘", theme.ICON_BTN_SM, theme.ICON_SM, pal.urgent, pal.mantle, Msg.GithubCommitRepo { path: rpath_c })
                         }
                     }

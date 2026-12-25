@@ -1,163 +1,328 @@
 namespace evodash
 
-// ---- Verified Dashboard Controller FSM ----
-// Phase: 0 = Idle, 1 = Loading, 2 = Ready, 3 = Error.
-@derive(Copy, Eq, Ord, Hash)
-pub struct DashCtrl {
-    pub phase: u8,
-    pub active_token: u8,
-    pub store_count: u8,
-    pub store_idx: u8,
-    pub focused_idx: u8,   // 255 = unfocused
-    pub sync_throttled: bool,
+// ---- Canvas Tags & Section Constants ----
+
+pub const CANVAS_STORE_0: u32 = 1u32
+pub const CANVAS_STORE_1: u32 = 2u32
+pub const CANVAS_AI_USAGE: u32 = 3u32
+pub const CANVAS_CF_REQUESTS: u32 = 4u32
+
+pub const SECTION_COUNT: u8 = 5u8
+pub const SECTION_STORE_0: u8 = 0u8
+pub const SECTION_STORE_1: u8 = 1u8
+pub const SECTION_MONITOR: u8 = 2u8
+pub const SECTION_AI: u8 = 3u8
+pub const SECTION_CLOUDFLARE: u8 = 4u8
+pub const UNFOCUSED_STORE: u8 = 255u8
+
+// ---- Messages ----
+
+@derive(Eq)
+pub enum Msg {
+    Refresh
+    ManualRefresh
+    PollCaches
+    PollTheme
+    FocusNext
+    FocusPrev
+    FocusSection { idx: u8 }
+    StepStoreNext
+    StepStorePrev
+    ToggleStoreSolo { idx: u8 }
+    ScrollBy { delta: i32 }
+    OpenFocused
+    OpenUrl { url: str }
+    Quit
 }
 
-pub const UNFOCUSED: u8 = 255u8
-pub const MAX_STORES: u8 = 254u8
+// ---- Theme Bridge (Linear ui.Color -> 24-bit TrueColor tui.Color) ----
 
-@budget(max_heap_allocs: 0)
-pub fn clamp_store_count(n: u8) -> u8 {
-    if n > MAX_STORES { MAX_STORES } else { n }
+@derive(Copy, Eq)
+pub struct DashPalette {
+    pub bg: tui.Color,
+    pub mantle: tui.Color,
+    pub surface: tui.Color,
+    pub fg: tui.Color,
+    pub muted: tui.Color,
+    pub accent: tui.Color,
+    pub urgent: tui.Color,
+    pub green: tui.Color,
+    pub blue: tui.Color,
+    pub yellow: tui.Color,
+    pub cyan: tui.Color,
+    pub magenta: tui.Color,
+    pub orange: tui.Color,
+    pub divider: tui.Color,
+    pub is_light: bool,
 }
 
 @budget(max_heap_allocs: 0)
-pub fn DashCtrl.valid(c: DashCtrl) -> bool {
-    c.phase <= 3u8
-        && c.active_token < 4u8
-        && c.store_count <= MAX_STORES
-        && ((c.store_count == 0u8 && c.store_idx == 0u8) || (c.store_count > 0u8 && c.store_idx < c.store_count))
-        && (c.focused_idx == UNFOCUSED || c.focused_idx < c.store_count)
-}
-
-@budget(max_heap_allocs: 0)
-pub fn DashCtrl.new(store_count: u8) -> DashCtrl
-    ensures { r => DashCtrl.valid(r) }
-{
-    DashCtrl {
-        phase: 0u8,
-        active_token: 0u8,
-        store_count: clamp_store_count(store_count),
-        store_idx: 0u8,
-        focused_idx: UNFOCUSED,
-        sync_throttled: false,
-    }
-}
-
-@budget(max_heap_allocs: 0)
-pub fn DashCtrl.set_store_count(mut c: DashCtrl, n: u8)
-    requires DashCtrl.valid(c)
-    ensures { _ => DashCtrl.valid(c) }
-{
-    let sc = clamp_store_count(n)
-    c.store_count = sc
-    if sc == 0u8 {
-        c.store_idx = 0u8
-        c.focused_idx = UNFOCUSED
+priv fn linear_to_srgb_u8(lin: f32) -> u8 {
+    let c = if lin <= 0.0 { 0.0 } else if lin >= 1.0 { 1.0 } else { lin }
+    let s = if c <= 0.0031308 {
+        c * 12.92
     } else {
-        if c.store_idx >= sc {
-            c.store_idx = 0u8
-        }
-        if c.focused_idx != UNFOCUSED && c.focused_idx >= sc {
-            c.focused_idx = UNFOCUSED
-        }
+        1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055
+    }
+    let clamped = if s <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { s }
+    let v = (clamped * 255.0 + 0.5).to_i64()
+    if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ui_to_tui_color(c: ui.Color) -> tui.Color {
+    tui.Color.rgb(
+        linear_to_srgb_u8(c.r),
+        linear_to_srgb_u8(c.g),
+        linear_to_srgb_u8(c.b),
+    )
+}
+
+@budget(max_heap_allocs: 0)
+pub fn palette_from_theme(p: theme.Palette) -> DashPalette {
+    DashPalette {
+        bg: ui_to_tui_color(p.bg),
+        mantle: ui_to_tui_color(p.mantle),
+        surface: ui_to_tui_color(p.surface),
+        fg: ui_to_tui_color(p.fg),
+        muted: ui_to_tui_color(p.muted),
+        accent: ui_to_tui_color(p.accent),
+        urgent: ui_to_tui_color(p.urgent),
+        green: ui_to_tui_color(p.green),
+        blue: ui_to_tui_color(p.blue),
+        yellow: ui_to_tui_color(p.yellow),
+        cyan: ui_to_tui_color(p.cyan),
+        magenta: ui_to_tui_color(p.magenta),
+        orange: ui_to_tui_color(p.orange),
+        divider: ui_to_tui_color(p.divider),
+        is_light: theme.color_luma(p.bg) > 0.22,
+    }
+}
+
+pub fn default_dash_palette() -> DashPalette {
+    palette_from_theme(theme.default_palette())
+}
+
+@budget(max_heap_allocs: 0)
+pub fn palette_to_tui_theme(p: DashPalette) -> tui.Theme {
+    let mode = if p.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    tui.Theme {
+        sunken: p.mantle,
+        base: p.bg,
+        raised: p.surface,
+        overlay: p.surface,
+        selected: tui.Color.tint(p.surface, p.accent, 48u8),
+        text: tui.InkPen { foreground: p.fg, attributes: 0u16 },
+        title: tui.InkPen { foreground: p.fg, attributes: terminal.ATTR_BOLD.bits },
+        quiet: tui.InkPen { foreground: p.muted, attributes: 0u16 },
+        faint: tui.InkPen { foreground: p.divider, attributes: 0u16 },
+        accent: tui.InkPen { foreground: p.accent, attributes: terminal.ATTR_BOLD.bits },
+        link: tui.InkPen { foreground: p.blue, attributes: terminal.ATTR_UNDERLINE.bits },
+        ok: tui.InkPen { foreground: p.green, attributes: 0u16 },
+        warn: tui.InkPen { foreground: p.yellow, attributes: 0u16 },
+        danger: tui.InkPen { foreground: p.urgent, attributes: 0u16 },
+        border: p.divider,
+        border_focus: p.accent,
+        depth: terminal.ColorDepth.Truecolor,
+        mode,
     }
 }
 
 @budget(max_heap_allocs: 0)
-pub fn DashCtrl.start_refresh(mut c: DashCtrl) -> bool
-    requires DashCtrl.valid(c)
-    ensures { _ => DashCtrl.valid(c) }
-{
-    if c.phase == 1u8 || c.sync_throttled {
-        return false
-    }
-    c.phase = 1u8
-    c.active_token = (c.active_token + 1u8) % 4u8
-    c.sync_throttled = true
-    true
+pub fn store_accent(pal: DashPalette, index: u64) -> tui.Color {
+    let slot = index % 5u64
+    if slot == 0u64 { return pal.blue }
+    if slot == 1u64 { return pal.green }
+    if slot == 2u64 { return pal.cyan }
+    if slot == 3u64 { return pal.yellow }
+    pal.magenta
 }
 
+/// Refined btop-style per-section border color (muted pastel unfocused, bright lifted hue when focused).
 @budget(max_heap_allocs: 0)
-pub fn DashCtrl.complete_ok(mut c: DashCtrl, token: u8, next_stores: u8) -> bool
-    requires DashCtrl.valid(c)
-    ensures { _ => DashCtrl.valid(c) }
-{
-    if c.phase != 1u8 || token != c.active_token {
-        return false
-    }
-    c.phase = 2u8
-    c.set_store_count(next_stores)
-    true
-}
-
-@budget(max_heap_allocs: 0)
-pub fn DashCtrl.complete_err(mut c: DashCtrl, token: u8) -> bool
-    requires DashCtrl.valid(c)
-    ensures { _ => DashCtrl.valid(c) }
-{
-    if c.phase != 1u8 || token != c.active_token {
-        return false
-    }
-    c.phase = 3u8
-    true
-}
-
-@budget(max_heap_allocs: 0)
-pub fn DashCtrl.step_store(mut c: DashCtrl, forward: bool)
-    requires DashCtrl.valid(c)
-    ensures { _ => DashCtrl.valid(c) }
-{
-    if c.store_count == 0u8 {
-        c.store_idx = 0u8
-        c.focused_idx = UNFOCUSED
-        return
-    }
-    if c.focused_idx != UNFOCUSED {
-        let next_idx = if forward {
-            (c.focused_idx + 1u8) % c.store_count
-        } else if c.focused_idx == 0u8 {
-            c.store_count - 1u8
-        } else {
-            c.focused_idx - 1u8
-        }
-        c.focused_idx = next_idx
-        c.store_idx = next_idx
-        return
-    }
-    if forward {
-        c.store_idx = (c.store_idx + 1u8) % c.store_count
-    } else if c.store_idx == 0u8 {
-        c.store_idx = c.store_count - 1u8
+pub fn section_border_color(hue: tui.Color, focused: bool, pal: DashPalette) -> tui.Color {
+    if focused {
+        tui.Color.tint(hue, pal.fg, 44u8)
     } else {
-        c.store_idx = c.store_idx - 1u8
+        let base_border = tui.Color.tint(pal.bg, pal.fg, 58u8)
+        tui.Color.tint(base_border, hue, 184u8)
     }
 }
 
 @budget(max_heap_allocs: 0)
-pub fn DashCtrl.toggle_focus(mut c: DashCtrl, idx: u8)
-    requires DashCtrl.valid(c)
-    ensures { _ => DashCtrl.valid(c) }
-{
-    if idx >= c.store_count {
-        return
-    }
-    if c.focused_idx == idx {
-        c.focused_idx = UNFOCUSED
+pub fn section_title_color(hue: tui.Color, focused: bool, pal: DashPalette) -> tui.Color {
+    if focused {
+        tui.Color.tint(hue, pal.fg, 48u8)
     } else {
-        c.focused_idx = idx
-        c.store_idx = idx
+        hue
     }
 }
 
 @budget(max_heap_allocs: 0)
-pub fn DashCtrl.expire_sync_cooldown(mut c: DashCtrl)
-    requires DashCtrl.valid(c)
-    ensures { _ => DashCtrl.valid(c) }
-{
-    c.sync_throttled = false
+pub fn apps_border_hue(pal: DashPalette) -> tui.Color {
+    pal.yellow
 }
 
-// ---- KPI & Formatting Helpers ----
+@budget(max_heap_allocs: 0)
+pub fn scraping_border_hue(pal: DashPalette) -> tui.Color {
+    pal.cyan
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ai_border_hue(pal: DashPalette) -> tui.Color {
+    pal.magenta
+}
+
+@budget(max_heap_allocs: 0)
+pub fn cf_border_hue(pal: DashPalette) -> tui.Color {
+    pal.orange
+}
+
+@budget(max_heap_allocs: 0)
+pub fn tone_color(tone: i8, pal: DashPalette) -> tui.Color {
+    if tone > 0i8 { return pal.green }
+    if tone < 0i8 { return pal.urgent }
+    pal.muted
+}
+
+@budget(max_heap_allocs: 0)
+pub fn on_fill_color(fill: tui.Color, pal: DashPalette) -> tui.Color {
+    let tc = fill.to_term()
+    match tc {
+        .Rgb { r, g, b } => {
+            let luma = (299u32 * r.to_u32() + 587u32 * g.to_u32() + 114u32 * b.to_u32()) / 1000u32
+            if luma > 135u32 { pal.bg } else { pal.fg }
+        },
+        _ => pal.fg,
+    }
+}
+
+// ---- Data Models ----
+
+pub struct ChartPoint {
+    pub date: str,
+    pub value: f64,
+}
+
+pub struct ComparePoint {
+    pub date: str,
+    pub value: Option<f64>,
+}
+
+pub struct KpiCard {
+    pub id: str,
+    pub label: str,
+    pub value: str,
+    pub delta: str,
+    pub compare: str,
+    pub tone: i8,
+    pub url: str,
+}
+
+pub struct StoreData {
+    pub key: str,
+    pub title: str,
+    pub ok: bool,
+    pub error: str,
+    pub symbol: str,
+    pub orders_today: i64,
+    pub revenue_today: f64,
+    pub sessions_today: i64,
+    pub cos_today: str,
+    pub spend_today: Option<f64>,
+    pub url: str,
+    pub cards: Vec<KpiCard>,
+    pub extra_cards: Vec<KpiCard> = [],
+    pub bars: Vec<ChartPoint>,
+    pub prev_bars: Vec<ChartPoint>,
+    pub aligned_prev: Vec<Option<f64>>,
+    pub chart_top: f64,
+    pub chart_hero: str,
+    pub chart_compare: str,
+    pub chart_delta: str,
+    pub chart_tone: i8,
+    pub range_cur: str,
+    pub range_prev: str,
+}
+
+pub struct ShopifySnapshot {
+    pub stores: Vec<StoreData>,
+    pub error: str,
+}
+
+pub struct MonitorSnapshot {
+    pub ok: bool,
+    pub error: str,
+    pub apps_pill: str,
+    pub scraping_pill: str,
+    pub apps: Vec<KpiCard>,
+    pub scraping: Vec<KpiCard>,
+}
+
+pub struct CloudflareSnapshot {
+    pub ok: bool,
+    pub account_id: str,
+    pub zone_requests: i64,
+    pub worker_requests: i64,
+    pub r2_bytes: i64,
+    pub r2_objects: i64,
+    pub d1_reads: i64,
+    pub ai_neurons: i64,
+    pub ai_free_neurons: i64,
+    pub spend_usd: f64,
+    pub workers: i64,
+    pub pages: i64,
+    pub buckets: i64,
+    pub databases: i64,
+    pub namespaces: i64,
+    pub queues: i64,
+    pub daily_bars: Vec<f64>,
+    pub daily_dates: Vec<str>,
+}
+
+pub struct UsageSnapshot {
+    pub ok: bool,
+    pub tokens_total: i64,
+    pub cursor_left_pct: i64,   // -1 = unavailable
+    pub grok_days_left: i64,
+    pub usage_period_end: str,
+    pub gemini_week_pct: i64,
+    pub gemini_week_reset: str,
+    pub gemini_5h_pct: i64,
+    pub gemini_5h_reset: str,
+    pub claude_week_pct: i64,
+    pub claude_week_reset: str,
+    pub claude_5h_pct: i64,
+    pub claude_5h_reset: str,
+    pub daily_bars: Vec<f64>,
+    pub daily_dates: Vec<str>,
+}
+
+pub struct DashTuiState {
+    pub paths: config.Paths,
+    pub cfg: config.ShopifyConfig,
+    pub monitor_url: str,
+    pub pal: DashPalette,
+    pub shopify: ShopifySnapshot,
+    pub monitor: MonitorSnapshot,
+    pub cloudflare: CloudflareSnapshot,
+    pub usage: UsageSnapshot,
+    pub raw_shop: str,
+    pub raw_mon: str,
+    pub raw_cf: str,
+    pub raw_usage: str,
+    pub focused_section: u8,
+    pub store_offset: u8,
+    pub solo_store: u8,
+    pub scroll_y: u32,
+    pub refreshing: bool,
+    pub status_text: str,
+    pub now_ns: i64,
+    pub last_refresh_ns: i64,
+    pub ui_rev: u64,
+}
+
+// ---- Formatting & Date/Chart Helpers ----
 
 pub fn format_commas(n: i64) -> str {
     if n == std.i64.MIN {
@@ -282,7 +447,6 @@ pub fn format_bytes(b: i64) -> str {
     "${b} B"
 }
 
-// Returns `(delta_text, tone)` where tone is `1` (up/good), `-1` (down/bad), `0` (flat).
 pub fn compute_delta(current: f64, prev: Option<f64>, higher_is_worse: bool) -> (str, i8) {
     let .Some(p) = prev else { return ("", 0i8) }
     if !std.f64.is_finite(current) || !std.f64.is_finite(p) {
@@ -316,89 +480,192 @@ pub fn count_label(n: i64, singular: str, plural: str) -> str {
     "${format_commas(n)} ${word}"
 }
 
-// ---- Data Models ----
-
-pub struct KpiCard {
-    pub id: str,
-    pub label: str,
-    pub value: str,
-    pub delta: str,
-    pub compare: str,
-    pub tone: i8,
-    pub url: str,
+@budget(max_heap_allocs: 0)
+priv fn parse_dec_slice(s: str, lo: u64, hi: u64) -> Option<i64> {
+    if lo >= hi || hi > s.len() {
+        return .None
+    }
+    let acc: i64 = 0
+    for i in lo..hi {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+        acc = acc * 10 + (b - 48u8).to_i64()
+    }
+    .Some(acc)
 }
 
-pub struct StoreData {
-    pub key: str,
-    pub title: str,
-    pub ok: bool,
-    pub error: str,
-    pub symbol: str,
-    pub orders_today: i64,
-    pub revenue_today: f64,
-    pub sessions_today: i64,
-    pub cos_today: str,
-    pub spend_today: Option<f64>,
-    pub cards: Vec<KpiCard>,
-    pub bars: Vec<charts.ChartPoint>,
-    pub prev_bars: Vec<charts.ChartPoint>,
-    pub chart_hero: str,
-    pub chart_compare: str,
-    pub chart_delta: str,
-    pub chart_tone: i8,
-    pub range_cur: str,
-    pub range_prev: str,
+@budget(max_heap_allocs: 0)
+pub fn parse_iso_date(iso: str) -> Option<std.time.Date> {
+    if iso.len() != 10u64 {
+        return .None
+    }
+    if iso.byte(4u64) != 45u8 || iso.byte(7u64) != 45u8 {
+        return .None
+    }
+    let y = parse_dec_slice(iso, 0u64, 4u64)?
+    let m = parse_dec_slice(iso, 5u64, 7u64)?
+    let d = parse_dec_slice(iso, 8u64, 10u64)?
+    let mo = std.time.Month.check(m.to_u8())?
+    let da = std.time.Day.check(d.to_u8())?
+    try {
+        .Some(std.time.date(y.to_i32(), mo, da)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
 }
 
-pub struct ShopifySnapshot {
-    pub stores: Vec<StoreData>,
-    pub error: str,
+@budget(max_heap_allocs: 0)
+pub fn iso_weekday_sun0(iso: str) -> Option<i64> {
+    let d = parse_iso_date(iso)?
+    match std.time.weekday(d) {
+        .Sun => .Some(0),
+        .Mon => .Some(1),
+        .Tue => .Some(2),
+        .Wed => .Some(3),
+        .Thu => .Some(4),
+        .Fri => .Some(5),
+        .Sat => .Some(6),
+    }
 }
 
-pub struct MonitorSnapshot {
-    pub ok: bool,
-    pub error: str,
-    pub apps_pill: str,
-    pub scraping_pill: str,
-    pub apps: Vec<KpiCard>,
-    pub scraping: Vec<KpiCard>,
+pub fn format_ordinal_day(iso: str) -> str {
+    let .Some(d) = parse_iso_date(iso) else { return "" }
+    let day = d.day.to_i64()
+    let mod100 = day % 100
+    let suffix = if mod100 >= 11 && mod100 <= 13 {
+        "th"
+    } else {
+        match day % 10 {
+            1 => "st",
+            2 => "nd",
+            3 => "rd",
+            _ => "th",
+        }
+    }
+    "${day}${suffix}"
 }
 
-pub struct CloudflareSnapshot {
-    pub ok: bool,
-    pub account_id: str,
-    pub zone_requests: i64,
-    pub worker_requests: i64,
-    pub r2_bytes: i64,
-    pub r2_objects: i64,
-    pub d1_reads: i64,
-    pub ai_neurons: i64,
-    pub ai_free_neurons: i64,
-    pub spend_usd: f64,
-    pub workers: i64,
-    pub pages: i64,
-    pub buckets: i64,
-    pub databases: i64,
-    pub namespaces: i64,
-    pub queues: i64,
+pub fn format_short_day(iso: str) -> str {
+    let .Some(d) = parse_iso_date(iso) else { return "" }
+    let mon = match d.month {
+        1u8 => "Jan",
+        2u8 => "Feb",
+        3u8 => "Mar",
+        4u8 => "Apr",
+        5u8 => "May",
+        6u8 => "Jun",
+        7u8 => "Jul",
+        8u8 => "Aug",
+        9u8 => "Sep",
+        10u8 => "Oct",
+        11u8 => "Nov",
+        _ => "Dec",
+    }
+    let day_num = d.day.to_i64()
+    "${mon} ${day_num}"
 }
 
-pub struct UsageSnapshot {
-    pub ok: bool,
-    pub tokens_total: i64,
-    pub cursor_left_pct: i64,   // -1 = unavailable
-    pub grok_days_left: i64,
-    pub usage_period_end: str,
-    pub gemini_week_pct: i64,
-    pub gemini_week_reset: str,
-    pub gemini_5h_pct: i64,
-    pub gemini_5h_reset: str,
-    pub claude_week_pct: i64,
-    pub claude_week_reset: str,
-    pub claude_5h_pct: i64,
-    pub claude_5h_reset: str,
-    pub daily_bars: Vec<f64>,
-    pub daily_dates: Vec<str>,
+pub fn weekday_align(current: Vec<ChartPoint>, previous: Vec<ChartPoint>) -> Vec<ComparePoint> {
+    let out: Vec<ComparePoint> = []
+    if current.len() == 0u64 || previous.len() == 0u64 {
+        return out
+    }
+    let .Some(cur_w) = iso_weekday_sun0(current[0].date) else { return out }
+    let .Some(prev_w) = iso_weekday_sun0(previous[0].date) else { return out }
+    let shift = ((cur_w - prev_w + 7) % 7).to_u64()
+    for i in 0u64..current.len() {
+        let src_ix = i + shift
+        let val: Option<f64> = if src_ix < previous.len() {
+            .Some(previous[src_ix].value)
+        } else {
+            .None
+        }
+        out.push(ComparePoint { date: current[i].date.clone(), value: val })
+    }
+    out
+}
+
+@budget(max_heap_allocs: 0)
+pub fn series_sum(series: [ChartPoint]) -> Option<f64> {
+    if series.len() == 0u64 {
+        return .None
+    }
+    let total: f64 = 0.0
+    for i in 0u64..series.len() {
+        let v = series[i].value
+        if std.f64.is_finite(v) {
+            total = total + v
+        }
+    }
+    .Some(total)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn nice_ceil(value: f64, ticks: i64) -> f64 {
+    let t = if ticks <= 0 { 4 } else if ticks > 1000 { 1000 } else { ticks }
+    let tf = t.to_f64()
+    if !std.f64.is_finite(value) || !(value > 0.0) {
+        return tf
+    }
+    let bumped = value * 1.05
+    let raw = if std.f64.is_finite(bumped) { bumped / tf } else { value / tf }
+    let scale: f64 = 1.0
+    while raw / scale >= 10.0 && std.f64.is_finite(scale * 10.0) {
+        scale = scale * 10.0
+    }
+    while raw / scale < 1.0 && scale > 0.000001 {
+        scale = scale / 10.0
+    }
+    let frac = raw / scale
+    let nice = if frac <= 1.0 { 1.0 }
+        else if frac <= 1.5 { 1.5 }
+        else if frac <= 2.0 { 2.0 }
+        else if frac <= 2.5 { 2.5 }
+        else if frac <= 3.0 { 3.0 }
+        else if frac <= 4.0 { 4.0 }
+        else if frac <= 5.0 { 5.0 }
+        else if frac <= 6.0 { 6.0 }
+        else if frac <= 8.0 { 8.0 }
+        else { 10.0 }
+    let out = nice * scale * tf
+    if std.f64.is_finite(out) && out > 0.0 { out } else { value }
+}
+
+priv fn format_1dp_trimmed_abs(a: f64) -> str {
+    let tenths = (a * 10.0 + 0.5).to_i64()
+    let whole = tenths / 10
+    let frac = tenths % 10
+    if frac == 0 {
+        "${whole}"
+    } else {
+        "${whole}.${frac}"
+    }
+}
+
+pub fn axis_label_currency(value: f64, symbol: str) -> str {
+    let v = if std.f64.is_finite(value) { value } else { 0.0 }
+    let neg = v < 0.0
+    let abs = if neg { -v } else { v }
+    let nonzero = true
+    let body = if abs >= 999500.0 {
+        "${format_1dp_trimmed_abs(abs / 1000000.0)}M"
+    } else if abs >= 10000.0 {
+        let k = (abs / 1000.0 + 0.5).to_i64()
+        "${k}k"
+    } else if abs >= 1000.0 {
+        "${format_1dp_trimmed_abs(abs / 1000.0)}k"
+    } else {
+        let r = (abs + 0.5).to_i64()
+        if r == 0 {
+            nonzero = false
+        }
+        if r >= 1000 { "1k" } else { "${r}" }
+    }
+    let sign = if neg && nonzero { "-" } else { "" }
+    let sym = if symbol.len() > 0u64 { symbol } else { "£" }
+    "${sign}${sym}${body}"
 }
 
 @budget(max_heap_allocs: 0)
@@ -426,7 +693,6 @@ pub fn days_until_iso(iso: str, now_ns: i64) -> i64 {
     if rem > 0 { whole + 1 } else { whole }
 }
 
-/// Remaining seconds for an active `<48h` RFC3339 reset timestamp, or `0` if invalid/past/far.
 @budget(max_heap_allocs: 0)
 pub fn reset_remain_secs(iso: str, now_ns: i64) -> i64 {
     let trimmed = std.text.trim_view(iso)
@@ -523,6 +789,12 @@ priv struct CloudflareZoneWire {
 }
 
 @derive(std.Json)
+priv struct CloudflareDayWire {
+    date: Option<str> = .None,
+    requests: Option<f64> = .None,
+}
+
+@derive(std.Json)
 priv struct CloudflareAccountWire {
     loaded: Option<bool> = .None,
     id: Option<str> = .None,
@@ -533,6 +805,7 @@ priv struct CloudflareAccountWire {
     aiNeurons: Option<f64> = .None,
     aiFreeNeurons: Option<f64> = .None,
     spendUsd: Option<f64> = .None,
+    dailyRequests: Option<Vec<CloudflareDayWire>> = .None,
     workerRows: Option<Vec<std.json.Value>> = .None,
     pageRows: Option<Vec<std.json.Value>> = .None,
     bucketRows: Option<Vec<std.json.Value>> = .None,
@@ -634,8 +907,8 @@ priv fn json_str(v: std.json.Value, key: str) -> str {
     x.as_str() ?? ""
 }
 
-priv fn parse_bars(v: std.json.Value, key: str) -> Vec<charts.ChartPoint> {
-    let out: Vec<charts.ChartPoint> = []
+priv fn parse_bars(v: std.json.Value, key: str) -> Vec<ChartPoint> {
+    let out: Vec<ChartPoint> = []
     let .Some(arr) = v.get_view(key) else { return out }
     if !arr.is_array() {
         return out
@@ -647,18 +920,18 @@ priv fn parse_bars(v: std.json.Value, key: str) -> Vec<charts.ChartPoint> {
             let d = config.plain_text(json_str(item, "date"), 16u64)
             let raw_val = json_f64(item, "value") ?? 0.0
             let val = if !std.f64.is_finite(raw_val) || raw_val < 0.0 { 0.0 } else { raw_val }
-            out.push(charts.ChartPoint { date: d, value: val })
+            out.push(ChartPoint { date: d, value: val })
         }
     }
     out
 }
 
-priv fn range_text(bars: [charts.ChartPoint]) -> str {
+priv fn range_text(bars: [ChartPoint]) -> str {
     if bars.len() == 0u64 {
         return ""
     }
-    let first = charts.format_short_day(bars[0].date)
-    let last = charts.format_short_day(bars[bars.len() - 1u64].date)
+    let first = format_short_day(bars[0].date)
+    let last = format_short_day(bars[bars.len() - 1u64].date)
     if first.len() == 0u64 || last.len() == 0u64 {
         return ""
     }
@@ -674,7 +947,7 @@ priv fn parse_store_payload(key: str, title: str, p: view std.json.Value, monito
     let sym = config.plain_text(json_str(p, "symbol"), 4u64)
     let symbol = if sym.len() > 0u64 { sym } else { "£" }
     let bars = parse_bars(p, "bars")
-    let prev_bars: Vec<charts.ChartPoint> = if p.get_view("prevDaily") is .Some(pd) {
+    let prev_bars: Vec<ChartPoint> = if p.get_view("prevDaily") is .Some(pd) {
         parse_bars(pd, "revenue")
     } else {
         []
@@ -698,11 +971,21 @@ priv fn parse_store_payload(key: str, title: str, p: view std.json.Value, monito
     let prev_cos: Option<f64> = .None
     let prev_sess: Option<f64> = .None
     let prev_spend: Option<f64> = .None
+    let prev_cvr: Option<f64> = .None
+    let prev_aov: Option<f64> = .None
+    let prev_orders: Option<f64> = .None
+    let prev_refunds: Option<f64> = .None
+    let prev_margin: Option<f64> = .None
     if td.get_view("prev") is .Some(pv) && pv.is_object() {
         prev_rev = json_f64(pv, "revenue")
         prev_cos = json_f64(pv, "cos")
         prev_sess = json_f64(pv, "sessions")
         prev_spend = json_f64(pv, "spend")
+        prev_cvr = json_f64(pv, "cvr")
+        prev_aov = json_f64(pv, "aov")
+        prev_orders = json_f64(pv, "orders")
+        prev_refunds = json_f64(pv, "refunds")
+        prev_margin = json_f64(pv, "grossMargin")
     }
 
     let base_url = effective_monitor_url(monitor_url)
@@ -735,12 +1018,70 @@ priv fn parse_store_payload(key: str, title: str, p: view std.json.Value, monito
         KpiCard { id: "revenue", label: "Revenue", value: format_revenue(rev, symbol), delta: rev_d.0, compare: rev_cmp, tone: rev_d.1, url: store_url.clone() },
         KpiCard { id: "cos", label: "Cost of sales", value: cos.clone(), delta: cos_d.0, compare: cos_cmp, tone: cos_d.1, url: store_url.clone() },
         KpiCard { id: "sessions", label: "Sessions", value: format_commas(sessions), delta: sess_d.0, compare: sess_cmp, tone: sess_d.1, url: store_url.clone() },
-        KpiCard { id: "spend", label: "Ad spend", value: format_money_or_dash(spend, symbol), delta: spend_d.0, compare: spend_cmp, tone: spend_d.1, url: store_url },
+        KpiCard { id: "spend", label: "Ad spend", value: format_money_or_dash(spend, symbol), delta: spend_d.0, compare: spend_cmp, tone: spend_d.1, url: store_url.clone() },
     ]
 
-    let cur_sum_opt = charts.series_sum(bars.view_of())
+    let cvr_val = match json_f64(td, "cvr") {
+        .Some(v) => if std.f64.is_finite(v) { v } else { 0.0 },
+        .None => if sessions > 0 && orders > 0 { orders.to_f64() / sessions.to_f64() } else { 0.0 },
+    }
+    let cvr_d = compute_delta(cvr_val, prev_cvr, false)
+    let cvr_cmp = if prev_cvr is .Some(v) { "vs ${format_pct(v)}" } else { "" }
+
+    let aov_val = match json_f64(td, "aov") {
+        .Some(v) => if std.f64.is_finite(v) { v } else { 0.0 },
+        .None => if orders > 0 && rev > 0.0 { rev / orders.to_f64() } else { 0.0 },
+    }
+    let aov_d = compute_delta(aov_val, prev_aov, false)
+    let aov_cmp = if prev_aov is .Some(v) { "vs ${format_revenue(v, symbol)}" } else { "" }
+
+    let ord_d = compute_delta(orders.to_f64(), prev_orders, false)
+    let ord_cmp = if prev_orders is .Some(v) { "vs ${format_commas(round_f64_i64(v))}" } else { "" }
+
+    let fourth_card = match json_f64(td, "grossMargin") {
+        .Some(gm) => {
+            let gm_d = compute_delta(gm, prev_margin, false)
+            let gm_cmp = if prev_margin is .Some(v) { "vs ${format_pct(v)}" } else { "" }
+            KpiCard { id: "margin", label: "Gross margin", value: format_pct(gm), delta: gm_d.0, compare: gm_cmp, tone: gm_d.1, url: store_url.clone() }
+        },
+        .None => {
+            let ref_opt = json_f64(td, "refunds")
+            let ref_val = match ref_opt {
+                .Some(v) => if std.f64.is_finite(v) { v } else { 0.0 },
+                .None => 0.0,
+            }
+            let ref_d = compute_delta(ref_val, prev_refunds, true)
+            let ref_cmp = if prev_refunds is .Some(v) { "vs ${format_revenue(v, symbol)}" } else { "" }
+            KpiCard { id: "refunds", label: "Refunds", value: format_revenue(ref_val, symbol), delta: ref_d.0, compare: ref_cmp, tone: ref_d.1, url: store_url.clone() }
+        },
+    }
+
+    let extra_cards: Vec<KpiCard> = [
+        KpiCard { id: "cvr", label: "CvR", value: format_pct(cvr_val), delta: cvr_d.0, compare: cvr_cmp, tone: cvr_d.1, url: store_url.clone() },
+        KpiCard { id: "aov", label: "AoV", value: format_revenue(aov_val, symbol), delta: aov_d.0, compare: aov_cmp, tone: aov_d.1, url: store_url.clone() },
+        KpiCard { id: "orders", label: "Orders", value: format_commas(orders), delta: ord_d.0, compare: ord_cmp, tone: ord_d.1, url: store_url.clone() },
+        fourth_card,
+    ]
+
+    let max_v: f64 = 0.0
+    for bi in 0u64..bars.len() {
+        if bars[bi].value > max_v { max_v = bars[bi].value }
+    }
+    let aligned = weekday_align(bars.clone(), prev_bars.clone())
+    let aligned_prev: Vec<Option<f64>> = []
+    for ai in 0u64..aligned.len() {
+        if aligned[ai].value is .Some(pv) {
+            aligned_prev.push(.Some(pv))
+            if pv > max_v { max_v = pv }
+        } else {
+            aligned_prev.push(.None)
+        }
+    }
+    let chart_top = nice_ceil(max_v, 4)
+
+    let cur_sum_opt = series_sum(bars.view_of())
     let cur_sum = cur_sum_opt ?? 0.0
-    let prev_sum = charts.series_sum(prev_bars.view_of())
+    let prev_sum = series_sum(prev_bars.view_of())
     let ch = compute_delta(cur_sum, prev_sum, false)
     let chart_hero = if cur_sum_opt is .Some(v) { format_revenue(v, symbol) } else { "—" }
     let chart_compare = if prev_sum is .Some(v) { "vs ${format_revenue(v, symbol)}" } else { "" }
@@ -758,9 +1099,13 @@ priv fn parse_store_payload(key: str, title: str, p: view std.json.Value, monito
         sessions_today: if sessions < 0 { 0 } else { sessions },
         cos_today: cos,
         spend_today: spend,
+        url: store_url,
         cards,
+        extra_cards,
         bars,
         prev_bars,
+        aligned_prev,
+        chart_top,
         chart_hero,
         chart_compare,
         chart_delta: ch.0,
@@ -820,9 +1165,12 @@ pub fn parse_shopify_snapshot_with_url(raw: str, monitor_url: str) -> ShopifySna
                         sessions_today: 0,
                         cos_today: "—",
                         spend_today: .None,
+                        url: "",
                         cards: [],
                         bars: [],
                         prev_bars: [],
+                        aligned_prev: [],
+                        chart_top: 4.0,
                         chart_hero: "—",
                         chart_compare: "",
                         chart_delta: "",
@@ -835,10 +1183,6 @@ pub fn parse_shopify_snapshot_with_url(raw: str, monitor_url: str) -> ShopifySna
         }
     }
     ShopifySnapshot { stores: stores_out, error: top_err }
-}
-
-pub fn parse_shopify_snapshot(raw: str) -> ShopifySnapshot {
-    parse_shopify_snapshot_with_url(raw, config.DEFAULT_MONITOR_URL)
 }
 
 pub fn parse_monitor_snapshot_with_url(raw: str, monitor_url: str) -> MonitorSnapshot {
@@ -892,23 +1236,24 @@ pub fn parse_monitor_snapshot_with_url(raw: str, monitor_url: str) -> MonitorSna
             id: "liveShops", label: "Active shops", value: format_commas(shops),
             delta: shop_d.0,
             compare: if shops_then is .Some(x) { "vs ${format_commas(x)}" } else { "" },
-            tone: shop_d.1, url: "${base_url}/apps#liveShops",
+            tone: shop_d.1, url: if base_url.len() > 0u64 { "${base_url}/apps#liveShops" } else { "" },
         },
         KpiCard {
             id: "apps", label: "Apps", value: format_commas(monitored),
-            delta: "", compare: "Monitored", tone: 0i8, url: "${base_url}/apps#apps",
+            delta: "", compare: "Monitored", tone: 0i8,
+            url: if base_url.len() > 0u64 { "${base_url}/apps#apps" } else { "" },
         },
         KpiCard {
             id: "uninstalls", label: "Uninstalls", value: format_commas(uninstalls),
             delta: uninst_d.0,
             compare: if uninstalls_prev is .Some(x) { "vs ${format_commas(x)}" } else { "" },
-            tone: uninst_d.1, url: "${base_url}/apps#uninstalls",
+            tone: uninst_d.1, url: if base_url.len() > 0u64 { "${base_url}/apps#uninstalls" } else { "" },
         },
         KpiCard {
             id: "errors", label: "Errors", value: format_commas(errors),
             delta: err_d.0,
             compare: if errors_prev is .Some(x) { "vs ${format_commas(x)}" } else { "" },
-            tone: err_d.1, url: "${base_url}/apps#errors",
+            tone: err_d.1, url: if base_url.len() > 0u64 { "${base_url}/apps#errors" } else { "" },
         },
     ]
 
@@ -927,21 +1272,21 @@ pub fn parse_monitor_snapshot_with_url(raw: str, monitor_url: str) -> MonitorSna
             id: "failures", label: "Failures", value: format_commas(failures),
             delta: fail_d.0,
             compare: if failures_prev is .Some(x) { "vs ${format_commas(x)}" } else { "" },
-            tone: fail_d.1, url: "${base_url}/scraping#open-failures",
+            tone: fail_d.1, url: if base_url.len() > 0u64 { "${base_url}/scraping#open-failures" } else { "" },
         },
         KpiCard {
             id: "ebay", label: "eBay API",
             value: if ebay_used is .Some(x) { format_commas(x) } else { "—" },
             delta: "",
             compare: if ebay_limit is .Some(l) { "of ${format_commas(l)} today" } else { "" },
-            tone: 0i8, url: "${base_url}/scraping#open-ebay",
+            tone: 0i8, url: if base_url.len() > 0u64 { "${base_url}/scraping#open-ebay" } else { "" },
         },
         KpiCard {
             id: "bee", label: "ScrapingBee",
             value: if bee_used is .Some(x) { format_commas(x) } else { "—" },
             delta: "",
             compare: if bee_limit is .Some(l) { "of ${format_commas(l)}" } else { "" },
-            tone: 0i8, url: "${base_url}/scraping#open-bee",
+            tone: 0i8, url: if base_url.len() > 0u64 { "${base_url}/scraping#open-bee" } else { "" },
         },
     ]
 
@@ -955,16 +1300,13 @@ pub fn parse_monitor_snapshot_with_url(raw: str, monitor_url: str) -> MonitorSna
     }
 }
 
-pub fn parse_monitor_snapshot(raw: str) -> MonitorSnapshot {
-    parse_monitor_snapshot_with_url(raw, config.DEFAULT_MONITOR_URL)
-}
-
 pub fn parse_cloudflare_snapshot(raw: str) -> CloudflareSnapshot {
     let empty = CloudflareSnapshot {
         ok: false, account_id: "", zone_requests: 0, worker_requests: 0,
         r2_bytes: 0, r2_objects: 0, d1_reads: 0, ai_neurons: 0, ai_free_neurons: 10000,
         spend_usd: 0.0, workers: 0, pages: 0, buckets: 0,
         databases: 0, namespaces: 0, queues: 0,
+        daily_bars: [], daily_dates: [],
     }
     let trimmed = std.text.trim_view(raw)
     if trimmed.len() == 0u64 {
@@ -991,6 +1333,19 @@ pub fn parse_cloudflare_snapshot(raw: str) -> CloudflareSnapshot {
     let raw_neurons = opt_f64_to_i64(acc.aiNeurons) ?? 0
     let raw_free = opt_f64_to_i64(acc.aiFreeNeurons) ?? 10000
     let raw_spend = acc.spendUsd ?? 0.0
+    let daily_bars: Vec<f64> = []
+    let daily_dates: Vec<str> = []
+    if acc.dailyRequests is .Some(days) {
+        for dw in days {
+            let dt = config.plain_text(dw.date ?? "", 16u64)
+            let rv = dw.requests ?? 0.0
+            let clean_v = if std.f64.is_finite(rv) && rv >= 0.0 { rv } else { 0.0 }
+            if dt.len() > 0u64 {
+                daily_dates.push(dt)
+                daily_bars.push(clean_v)
+            }
+        }
+    }
     CloudflareSnapshot {
         ok: true,
         account_id: config.plain_text(acc.id ?? "", 64u64),
@@ -1008,6 +1363,8 @@ pub fn parse_cloudflare_snapshot(raw: str) -> CloudflareSnapshot {
         databases: opt_vec_len(acc.databaseRows),
         namespaces: opt_vec_len(acc.namespaceRows),
         queues: opt_vec_len(acc.queueRows),
+        daily_bars,
+        daily_dates,
     }
 }
 
@@ -1138,5 +1495,309 @@ pub fn parse_usage_snapshot(raw: str) -> UsageSnapshot {
         claude_5h_reset: cla_5h_reset,
         daily_bars: bars,
         daily_dates: dates,
+    }
+}
+
+// ---- Live Loaders, Refresh Scripts, and Navigation Helpers ----
+
+pub fn shopify_cache_path(p: config.Paths, api_url: str) -> str {
+    let slug = ""
+    for i in 0u64..api_url.len() {
+        let b = api_url.byte(i)
+        if b == 47u8 || b == 58u8 || b == 64u8 || b == 126u8 || b == 32u8 {
+            slug.push_byte(95u8)
+        } else {
+            slug.push_byte(b)
+        }
+    }
+    "${p.cache_dir}/shopify/bar/shopify-${slug}-dashboard.json"
+}
+
+priv fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
+    if path.len() == 0u64 {
+        return .None
+    }
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        _ => .None,
+    }
+}
+
+pub fn empty_state(pal: DashPalette) -> DashTuiState {
+    DashTuiState {
+        paths: config.Paths {
+            home: "",
+            evoshell_root: "",
+            config_dir: "",
+            state_dir: "",
+            cache_dir: "",
+            theme_dir: "",
+        },
+        cfg: config.default_shopify(),
+        monitor_url: "",
+        pal,
+        shopify: ShopifySnapshot { stores: [], error: "" },
+        monitor: MonitorSnapshot {
+            ok: false,
+            error: "Monitor unavailable",
+            apps_pill: "",
+            scraping_pill: "",
+            apps: [],
+            scraping: [],
+        },
+        cloudflare: CloudflareSnapshot {
+            ok: false,
+            account_id: "",
+            zone_requests: 0,
+            worker_requests: 0,
+            r2_bytes: 0,
+            r2_objects: 0,
+            d1_reads: 0,
+            ai_neurons: 0,
+            ai_free_neurons: 10000,
+            spend_usd: 0.0,
+            workers: 0,
+            pages: 0,
+            buckets: 0,
+            databases: 0,
+            namespaces: 0,
+            queues: 0,
+            daily_bars: [],
+            daily_dates: [],
+        },
+        usage: UsageSnapshot {
+            ok: false,
+            tokens_total: 0,
+            cursor_left_pct: -1,
+            grok_days_left: -1,
+            usage_period_end: "",
+            gemini_week_pct: -1,
+            gemini_week_reset: "",
+            gemini_5h_pct: -1,
+            gemini_5h_reset: "",
+            claude_week_pct: -1,
+            claude_week_reset: "",
+            claude_5h_pct: -1,
+            claude_5h_reset: "",
+            daily_bars: [],
+            daily_dates: [],
+        },
+        raw_shop: "",
+        raw_mon: "",
+        raw_cf: "",
+        raw_usage: "",
+        focused_section: SECTION_STORE_0,
+        store_offset: 0u8,
+        solo_store: UNFOCUSED_STORE,
+        scroll_y: 0u32,
+        refreshing: false,
+        status_text: "cached",
+        now_ns: 0,
+        last_refresh_ns: 0,
+        ui_rev: 1u64,
+    }
+}
+
+pub fn load_cached_state(p: config.Paths, cfg: config.ShopifyConfig) -> DashTuiState needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let pal = palette_from_theme(theme.load_live_with_looks(p.theme_dir, p.state_dir, p.config_dir))
+    let mon_url = config.load_monitor_url()
+    let shop_raw = read_optional(shopify_cache_path(p, cfg.api_url)) ?? ""
+    let mon_raw = read_optional("${p.cache_dir}/shopify/bar/monitor-status.json") ?? ""
+    let cf_raw = read_optional("${p.cache_dir}/cloudflare/status.json") ?? ""
+    let usage_raw = read_optional("${p.cache_dir}/cursor/panel.json") ?? ""
+
+    let shop = parse_shopify_snapshot_with_url(shop_raw, mon_url)
+    let mon = parse_monitor_snapshot_with_url(mon_raw, mon_url)
+    let cf = parse_cloudflare_snapshot(cf_raw)
+    let usage = parse_usage_snapshot(usage_raw)
+    let now_ns = std.sys.Clock.wall().ns
+    let has_data = shop.stores.len() > 0u64 || mon.ok || cf.ok || usage.ok
+
+    DashTuiState {
+        paths: p.clone(),
+        cfg: cfg.clone(),
+        monitor_url: mon_url,
+        pal,
+        shopify: shop,
+        monitor: mon,
+        cloudflare: cf,
+        usage,
+        raw_shop: shop_raw,
+        raw_mon: mon_raw,
+        raw_cf: cf_raw,
+        raw_usage: usage_raw,
+        focused_section: SECTION_STORE_0,
+        store_offset: 0u8,
+        solo_store: UNFOCUSED_STORE,
+        scroll_y: 0u32,
+        refreshing: false,
+        status_text: if has_data { "live" } else { "loading…" },
+        now_ns,
+        last_refresh_ns: 0,
+        ui_rev: 1u64,
+    }
+}
+
+pub fn reload_theme(mut s: DashTuiState) -> bool needs { std.sys.Fs } {
+    let next = palette_from_theme(theme.load_live_with_looks(s.paths.theme_dir, s.paths.state_dir, s.paths.config_dir))
+    if next != s.pal {
+        s.pal = next
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        return true
+    }
+    false
+}
+
+pub fn reload_caches(mut s: DashTuiState) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    s.now_ns = std.sys.Clock.wall().ns
+    let changed = false
+
+    let shop_raw = read_optional(shopify_cache_path(s.paths, s.cfg.api_url)) ?? ""
+    if shop_raw.len() > 0u64 && shop_raw != s.raw_shop {
+        let parsed = parse_shopify_snapshot_with_url(shop_raw, s.monitor_url)
+        if parsed.stores.len() > 0u64 || parsed.error.len() > 0u64 {
+            s.shopify = parsed
+            s.raw_shop = shop_raw
+            changed = true
+        }
+    }
+
+    let mon_raw = read_optional("${s.paths.cache_dir}/shopify/bar/monitor-status.json") ?? ""
+    if mon_raw.len() > 0u64 && mon_raw != s.raw_mon {
+        let parsed = parse_monitor_snapshot_with_url(mon_raw, s.monitor_url)
+        if parsed.ok {
+            s.monitor = parsed
+            s.raw_mon = mon_raw
+            changed = true
+        }
+    }
+
+    let cf_raw = read_optional("${s.paths.cache_dir}/cloudflare/status.json") ?? ""
+    if cf_raw.len() > 0u64 && cf_raw != s.raw_cf {
+        let parsed = parse_cloudflare_snapshot(cf_raw)
+        if parsed.ok {
+            s.cloudflare = parsed
+            s.raw_cf = cf_raw
+            changed = true
+        }
+    }
+
+    let usage_raw = read_optional("${s.paths.cache_dir}/cursor/panel.json") ?? ""
+    if usage_raw.len() > 0u64 && usage_raw != s.raw_usage {
+        let parsed = parse_usage_snapshot(usage_raw)
+        if parsed.ok {
+            s.usage = parsed
+            s.raw_usage = usage_raw
+            changed = true
+        }
+    }
+
+    let n = s.shopify.stores.len()
+    if n == 0u64 {
+        s.store_offset = 0u8
+        s.solo_store = UNFOCUSED_STORE
+    } else {
+        if s.store_offset.to_u64() >= n {
+            s.store_offset = 0u8
+        }
+        if s.solo_store != UNFOCUSED_STORE && s.solo_store.to_u64() >= n {
+            s.solo_store = UNFOCUSED_STORE
+        }
+    }
+
+    if changed {
+        s.refreshing = false
+        s.status_text = "live"
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    }
+    changed
+}
+
+pub fn trigger_refresh_scripts(paths: config.Paths, force: bool) needs { std.sys.Process } {
+    if paths.evoshell_root.len() == 0u64 {
+        return
+    }
+    let shop_script = "${paths.evoshell_root}/modules/shopify/bin/shopify-status"
+    let mon_script = "${paths.evoshell_root}/modules/shopify/bin/monitor-status"
+    let cf_script = "${paths.evoshell_root}/modules/cloudflare/bin/cloudflare-status"
+    let usage_script = "${paths.evoshell_root}/modules/grok/bin/cursor-usage"
+    let cf_arg = if force { "--fresh" } else { "status" }
+    let cmd = if force {
+        "bash \"$1\" refresh >/dev/null 2>&1 & bash \"$2\" refresh >/dev/null 2>&1 & bash \"$3\" \"$5\" >/dev/null 2>&1 & bash \"$4\" --force >/dev/null 2>&1 &"
+    } else {
+        "bash \"$1\" refresh >/dev/null 2>&1 & bash \"$2\" refresh >/dev/null 2>&1 & bash \"$3\" \"$5\" >/dev/null 2>&1 & bash \"$4\" >/dev/null 2>&1 &"
+    }
+    proc.spawn_detached("bash", [
+        "-c",
+        cmd,
+        "_",
+        shop_script,
+        mon_script,
+        cf_script,
+        usage_script,
+        cf_arg,
+    ])
+}
+
+pub fn open_url_brave(url: str) needs { std.sys.Process } {
+    if !url.starts_with("https://") {
+        return
+    }
+    proc.spawn_detached("/usr/bin/brave", ["--app=${url}"])
+}
+
+pub fn monitor_base_url(s: DashTuiState) -> str {
+    effective_monitor_url(s.monitor_url)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn visible_store_indices(s: DashTuiState) -> (Option<u64>, Option<u64>) {
+    let n = s.shopify.stores.len()
+    if n == 0u64 {
+        return (.None, .None)
+    }
+    if s.solo_store != UNFOCUSED_STORE && s.solo_store.to_u64() < n {
+        return (.Some(s.solo_store.to_u64()), .None)
+    }
+    let first = s.store_offset.to_u64() % n
+    if n == 1u64 {
+        return (.Some(first), .None)
+    }
+    let second = (first + 1u64) % n
+    (.Some(first), .Some(second))
+}
+
+pub fn cf_dash_url(account_id: str, path: str) -> str {
+    if account_id.len() > 0u64 {
+        if path.len() > 0u64 {
+            "https://dash.cloudflare.com/${account_id}/${path}"
+        } else {
+            "https://dash.cloudflare.com/${account_id}"
+        }
+    } else {
+        "https://dash.cloudflare.com/"
+    }
+}
+
+pub fn focused_section_url(s: DashTuiState) -> str {
+    let (s0, s1) = visible_store_indices(s)
+    let mon_base = monitor_base_url(s)
+    match s.focused_section {
+        0u8 => match s0 {
+            .Some(ix) => s.shopify.stores[ix].url.clone(),
+            .None => "",
+        },
+        1u8 => match s1 {
+            .Some(ix) => s.shopify.stores[ix].url.clone(),
+            .None => match s0 {
+                .Some(ix) => s.shopify.stores[ix].url.clone(),
+                .None => "",
+            },
+        },
+        2u8 => if mon_base.len() > 0u64 { "${mon_base}/apps" } else { "" },
+        3u8 => "https://gemini.google.com/u/1/usage",
+        4u8 => cf_dash_url(s.cloudflare.account_id, "home"),
+        _ => "",
     }
 }

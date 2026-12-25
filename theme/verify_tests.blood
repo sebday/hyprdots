@@ -102,4 +102,10 @@ test "design tokens maintain strictly monotonic scales and legibility floor" {
     assert p2.corner_radius == 9.0
     let p3 = parse_hypr_looks_json("{\"activeOpacity\":0.01,\"inactiveOpacity\":5.0,\"roundingOn\":false,\"rounding\":12}", default_palette())
     assert p3.active_opacity == 0.25 && p3.inactive_opacity == 1.0 && p3.corner_radius == 0.0
+
+    // font.json / theme.json font family parsing
+    assert parse_font_family_json("{\"family\":\"Inter\"}", "family") == "Inter"
+    assert parse_font_family_json("{\"fontFamily\":\" Inter \"}", "fontFamily") == "Inter"
+    assert parse_font_family_json("{\"family\":\"/etc/passwd\"}", "family") == ""
+    assert parse_font_family_json("not json", "family") == ""
 }

@@ -10,80 +10,9 @@ Thank you to [DHH](https://world.hey.com/dhh) for Omarchy with loads of cool ide
 
 Thank you to [Bjarne](https://github.com/bjarneo) for some gorgeous themes.
 
-## Ecosystem
-
-| Repo | Role | Stack |
-| --- | --- | --- |
-| **[sebday/evoshell](https://github.com/sebday/evoshell)** *(this repo)* | Desktop shell, bar, popouts, themes, Dashboard (`evodash`), Evoplayer UI panel (`evoplayer-panel`) | Blood `0.0.21` (`pkg/ui` + `wgpu-native`) + themes/scripts |
-| **[sebday/evoplayer](https://github.com/sebday/evoplayer)** | Headless local music daemon, CLI, 10-band EQ/DSP, `bsqlite` FTS5 library, MPRIS2 bridge | Blood `0.0.21` (pure headless) |
-| **[sebday/evosync](https://github.com/sebday/evosync)** | Headless two-way Google Drive sync daemon & CLI | Blood `0.0.21` (pure headless) |
-| **[sebday/evotop](https://github.com/sebday/evotop)** | Native multi-host GPU system monitor (`btop` replacement) | Blood `0.0.21` (`pkg/ui` + `wgpu-native`) |
-| **[sebday/dotfiles](https://github.com/sebday/dotfiles)** | Personal Arch/Hyprland/Ghostty/Bash configs & machine installer | Lua / Bash / Arch |
-
-## Layout
-
-```
-workspace.blood     Native Blood v0.0.21 desktop workspace at repo root (13 packages)
-  bar/              Wayland layer-shell status bar & 14 popouts (evobar)
-  overlays/         Single-process overlays, launchers, 4-output wallpaper, OSD, notifications & polkit (evo-overlays)
-  lock/             Native ext-session-lock-v1 + libpam + blurred-wallpaper lock screen (evo-lock)
-  evodash/          Shopify, Monitor, AI & Cloudflare dashboard (evodash)
-  evoplayer/        Native GPU music player panel (evoplayer-panel)
-  evotop/           Native GPU multi-host system monitor panel (evotop-panel)
-  core/             Shell daemon & Unix IPC router (evodaemon)
-  evoctl/           Native Blood IPC CLI (evoctl)
-  bridges/          Tiny C bridges (notify, polkit, tray, ext-idle-notify)
-  theme/            Live colors.toml + theme.json token loader shared across all UI apps
-  charts/           Reusable canvas charts & sparklines
-  config/           shell.json / ui.json / hypr-looks.json loaders
-  proc/             Bounded subprocess execution
-  sys/              Linux / Wayland / Hyprland / inotify / libcurl shims
-evoshell/           Desktop themes, runtime helper scripts (bin/), systemd units, webtheme
-scripts/            install, link-runtime, link-evoplayer, link-evosync, link-evotop
-docs/               Blood migration plan & architecture notes
-```
-
-## Install
-
-### Requirements
-
-- [Blood](https://github.com/anomalyco/blood) `v0.0.21+` on `PATH`
-- Clang 19+, `jq`, `pass`, Hyprland
-- `wgpu-native` v29 installed in `/usr/local` and a Vulkan driver for GPU apps (`evobar`, `evodash`, `evoplayer-panel`)
-- `BLOOD_CC` wrapper (`~/.local/libexec/blood-cc`) when building `pkg/ui` targets
-
-### Link & build
-
-From a checkout at `$HOME/Projects/evoshell`:
-
-```bash
-bash scripts/install
-```
-
-`scripts/install` links `evoshell/` runtime helpers, built `.build/*` binaries (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evotop-panel`, `evodaemon`, `evoctl`, and C desktop bridges), `~/.themes`, systemd units, and companion repos (`evoplayer`, `evosync`, `evotop`, `trading`).
-
-The previous Quickshell/QML implementation is preserved on the [`quickshell`](https://github.com/sebday/evoshell/tree/quickshell) branch.
-
-To build and test the Blood workspace:
-
-```bash
-export BLOOD_CC="$HOME/.local/libexec/blood-cc"
-blood check
-blood test
-blood build --release --lto thin bar.main -o .build/evobar
-blood build --release --lto thin evodash.main -o .build/evodash
-blood build --release --lto thin evoplayer.main -o .build/evoplayer-panel
-blood build --release --lto thin evotop.main -o .build/evotop-panel
-```
-
-## Brave
-
-In `brave://settings/` search for "fonts" and set the default to *Caskaydia*.
-In `brave://settings/appearance` set the theme to *GTK*.
-
-The companion `webthemes` extension themes websites in Brave to the system colours. `evo-theme` also paints Grok Bot from the same palette.
-
 ## Themed websites, X, Obsidian & more
+
+The companion `webthemes` extension themes websites in Brave to the system colours; `evo-theme` also paints Brave chrome via managed policy and Grok Bot from the same palette.
 
 [![Themed websites, X, Obsidian & more](evoshell/themes/shared/screenshots/themed-apps.jpg)](evoshell/themes/shared/screenshots/themed-apps.jpg)
 
@@ -124,6 +53,41 @@ The companion `webthemes` extension themes websites in Brave to the system colou
 
 ## Windows mode
 [![screenshot](evoshell/themes/shared/screenshots/windows-mode.png)](evoshell/themes/shared/screenshots/windows-mode.png)
+
+## Install
+
+### Requirements
+
+- [Blood](https://github.com/anomalyco/blood) `v0.0.21+` on `PATH`
+- Clang 19+, `jq`, `pass`, Hyprland
+- `mise` and `gh` (`gh` comes from mise; the GitHub panel uses it)
+- `wgpu-native` v29 installed in `/usr/local` and a Vulkan driver for GPU apps (`evobar`, `evo-overlays`, `evoplayer-panel`)
+- `BLOOD_CC` wrapper (`~/.local/libexec/blood-cc`) when building `pkg/ui` targets
+
+The rest of the personal mise tools (`python`, `node`, `yt-dlp`, Shopify CLI, Wrangler, and the others) are listed in [sebday/dotfiles](https://github.com/sebday/dotfiles) `.config/mise/config.toml`. The machine installer runs `mise install` from that config.
+
+### Link & build
+
+From a checkout at `$HOME/Projects/evoshell`:
+
+```bash
+bash scripts/install
+```
+
+`scripts/install` links `evoshell/` runtime helpers, built `.build/*` binaries (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evodaemon`, `evoctl`, and C desktop bridges), `~/.themes`, systemd units, and companion repos (`evoplayer`, `evosync`, `evotop`, `trading`).
+
+The previous Quickshell/QML implementation is preserved on the [`quickshell`](https://github.com/sebday/evoshell/tree/quickshell) branch, and the archived GPU dashboard panel on `evodash-gui`. Evotop is the Blood terminal UI in `~/Projects/evotop`.
+
+To build and test the Blood workspace:
+
+```bash
+export BLOOD_CC="$HOME/.local/libexec/blood-cc"
+blood check
+blood test
+blood build --release --lto thin bar.main -o .build/evobar
+blood build --release --lto thin evodash.main -o .build/evodash
+blood build --release --lto thin evoplayer.main -o .build/evoplayer-panel
+```
 
 ## Configuration
 

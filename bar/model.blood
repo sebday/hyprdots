@@ -265,6 +265,8 @@ pub struct GithubSnapshot {
     pub best: i64,
     pub total_30: i64,
     pub cell_colors: Vec<u32>,
+    pub cell_counts: Vec<i64> = [],
+    pub cell_dates: Vec<str> = [],
     pub dirty_repos: Vec<DirtyRepo>,
 }
 
@@ -1029,10 +1031,40 @@ pub fn parse_watch_snapshot(raw: str) -> WatchSnapshot {
     }
 }
 
+priv fn parse_2d_ascii(s: str, off: u64) -> i64 {
+    if off + 2u64 > s.len() { return 0 }
+    let b0 = s.byte(off)
+    let b1 = s.byte(off + 1u64)
+    if b0 < 48u8 || b0 > 57u8 || b1 < 48u8 || b1 > 57u8 { return 0 }
+    ((b0 - 48u8).to_i64() * 10) + (b1 - 48u8).to_i64()
+}
+
+pub fn format_gh_cell_date(iso: str) -> str {
+    if iso.len() < 10u64 { return iso.clone() }
+    let mon = parse_2d_ascii(iso, 5u64)
+    let day = parse_2d_ascii(iso, 8u64)
+    if day <= 0 || mon < 1 || mon > 12 { return iso.clone() }
+    let mname = match mon {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    }
+    "${day} ${mname}"
+}
+
 pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
     let empty = GithubSnapshot {
         ok: false, username: "", profile_url: "https://github.com",
-        today: 0, streak: 0, best: 0, total_30: 0, cell_colors: [], dirty_repos: [],
+        today: 0, streak: 0, best: 0, total_30: 0, cell_colors: [], cell_counts: [], cell_dates: [], dirty_repos: [],
     }
     let trimmed = gh_raw.trim()
     if trimmed.len() == 0u64 { return empty }
@@ -1040,6 +1072,8 @@ pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
     if !doc.is_object() { return empty }
 
     let colors: Vec<u32> = []
+    let counts: Vec<i64> = []
+    let dates: Vec<str> = []
     match doc.get_view("cells") {
         .Some(arr) => {
             if arr.is_array() {
@@ -1051,6 +1085,8 @@ pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
                             let c_hex = j_str(cell, "color")
                             let rgb = theme.parse_hex_rgb(c_hex) ?? 0x45475au32
                             colors.push(rgb)
+                            counts.push(j_i64(cell, "count"))
+                            dates.push(config.plain_text(j_str(cell, "date"), 16u64))
                         },
                         .None => {},
                     }
@@ -1093,15 +1129,18 @@ pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
 
     let user = config.plain_text(j_str(doc, "username"), 40u64)
     let prof = config.sanitize_https_url(j_str(doc, "profileUrl"))
+    let fallback_prof = if user.len() > 0u64 { "https://github.com/${user}" } else { "https://github.com" }
     GithubSnapshot {
         ok: user.len() > 0u64 || colors.len() > 0u64,
         username: user,
-        profile_url: if prof.len() > 0u64 { prof } else { "https://github.com" },
+        profile_url: if prof.len() > 0u64 { prof } else { fallback_prof },
         today: j_i64(doc, "today"),
         streak: j_i64(doc, "streak"),
         best: j_i64(doc, "best"),
         total_30: j_i64(doc, "total30"),
         cell_colors: colors,
+        cell_counts: counts,
+        cell_dates: dates,
         dirty_repos: repos,
     }
 }
@@ -2986,6 +3025,248 @@ pub fn parse_wifi_nmcli(
         active_freq,
         active_ip,
         networks: capped,
+    }
+}
+
+/// Drops ANSI CSI color sequences that `iwctl` writes even when stdout is not a TTY.
+pub fn strip_ansi(raw: str) -> str {
+    let out = ""
+    let i: u64 = 0u64
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        if b == 27u8 {
+            i += 1u64
+            if i < n && raw.byte(i) == 91u8 {
+                i += 1u64
+                while i < n {
+                    let c = raw.byte(i)
+                    i += 1u64
+                    if c >= 64u8 && c <= 126u8 { break }
+                }
+            }
+            continue
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out
+}
+
+/// Splits an `iwctl` table row on runs of two or more spaces.
+pub fn split_iwctl_columns(line: str) -> Vec<str> {
+    let clean = strip_ansi(line)
+    let out: Vec<str> = []
+    let cur: Vec<u8> = []
+    let i: u64 = 0u64
+    let n = clean.len()
+    while i < n {
+        let b = clean.byte(i)
+        if b == 32u8 {
+            let start = i
+            while i < n && clean.byte(i) == 32u8 {
+                i += 1u64
+            }
+            let spaces = i - start
+            if spaces >= 2u64 {
+                if cur.len() > 0u64 {
+                    let s = try { std.bytes.to_str(cur.view_of())? } catch { std.Malformed { .. } => "" }
+                    out.push(s)
+                    cur = []
+                }
+            } else if cur.len() > 0u64 {
+                cur.push(32u8)
+            }
+        } else {
+            cur.push(b)
+            i += 1u64
+        }
+    }
+    if cur.len() > 0u64 {
+        let s = try { std.bytes.to_str(cur.view_of())? } catch { std.Malformed { .. } => "" }
+        out.push(s)
+    }
+    out
+}
+
+fn iwctl_show_value(raw: str, key: str) -> str {
+    for line_v in raw.lines() {
+        let line = strip_ansi(line_v).trim()
+        if line.starts_with(key) {
+            return line[key.len()..].trim()
+        }
+    }
+    ""
+}
+
+fn wifi_percent_from_iwd_signal(raw: str) -> i64 {
+    let t = raw.trim()
+    if t.len() == 0u64 { return 0 }
+    if t.starts_with("*") {
+        let stars: i64 = 0
+        let i: u64 = 0u64
+        while i < t.len() {
+            if t.byte(i) == 42u8 { stars += 1 }
+            i += 1u64
+        }
+        let pct = stars * 25
+        if pct > 100 { return 100 }
+        return pct
+    }
+    let num = ""
+    let i: u64 = 0u64
+    while i < t.len() {
+        let b = t.byte(i)
+        if (b >= 48u8 && b <= 57u8) || b == 45u8 {
+            num.push_byte(b)
+        } else if num.len() > 0u64 {
+            break
+        }
+        i += 1u64
+    }
+    let n = parse_sysfs_i64(num) ?? 0
+    let dbm = if n <= -200 || n >= 200 { n / 100 } else { n }
+    let pct = 2 * (dbm + 100)
+    if pct < 0 { return 0 }
+    if pct > 100 { return 100 }
+    pct
+}
+
+fn wifi_network_saved(ssid: str, saved_names: Vec<str>) -> bool {
+    let i: u64 = 0u64
+    while i < saved_names.len() {
+        if saved_names[i] == ssid { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn sort_wifi_networks(mut nets: Vec<WifiNetwork>) -> Vec<WifiNetwork> {
+    let a: u64 = 1u64
+    while a < nets.len() {
+        let key = nets[a].clone()
+        let b = a
+        while b > 0u64 {
+            let prev = nets[b - 1u64]
+            let key_before = (key.active && !prev.active)
+                || (key.active == prev.active && key.signal > prev.signal)
+            if !key_before { break }
+            nets[b] = nets[b - 1u64].clone()
+            b -= 1u64
+        }
+        nets[b] = key
+        a += 1u64
+    }
+    let capped: Vec<WifiNetwork> = []
+    let lim = if nets.len() > 10u64 { 10u64 } else { nets.len() }
+    let ci: u64 = 0u64
+    while ci < lim {
+        capped.push(nets[ci].clone())
+        ci += 1u64
+    }
+    capped
+}
+
+/// Parses `iwctl` device, station, scan, and known-network tables into a `WifiSnapshot`.
+pub fn parse_wifi_iwd(
+    device_raw: str,
+    station_raw: str,
+    networks_raw: str,
+    known_raw: str,
+    fallback_device: str,
+) -> WifiSnapshot {
+    let device = config.plain_text(fallback_device, 32u64)
+    let radio_on = true
+    let found_device = device.len() > 0u64
+    for line_v in device_raw.lines() {
+        let cols = split_iwctl_columns(line_v.trim())
+        if cols.len() >= 5u64 && cols[4] == "station" && cols[0].len() > 0u64 && cols[0] != "Name" {
+            device = config.plain_text(cols[0], 32u64)
+            radio_on = cols[2] == "on"
+            found_device = true
+            break
+        }
+    }
+    if !found_device {
+        return WifiSnapshot.absent()
+    }
+
+    let state = iwctl_show_value(station_raw, "State")
+    let active_ssid = config.plain_text(iwctl_show_value(station_raw, "Connected network"), 48u64)
+    let active_ip = config.plain_text(iwctl_show_value(station_raw, "IPv4 address"), 32u64)
+    let freq_raw = iwctl_show_value(station_raw, "Frequency")
+    let active_freq = if freq_raw.len() > 0u64 { config.plain_text("${freq_raw} MHz", 20u64) } else { "" }
+    let rssi_raw = iwctl_show_value(station_raw, "RSSI")
+    let active_signal = wifi_percent_from_iwd_signal(rssi_raw)
+    if state != "connected" {
+        active_ssid = ""
+    }
+
+    let saved_names: Vec<str> = []
+    for line_v in known_raw.lines() {
+        let cols = split_iwctl_columns(line_v.trim())
+            if cols.len() >= 2u64 && cols[0] != "Name" && cols[1] != "Security" && !cols[0].starts_with("-") {
+            saved_names.push(config.plain_text(cols[0], 48u64))
+        }
+    }
+
+    let nets: Vec<WifiNetwork> = []
+    if radio_on {
+        for line_v in networks_raw.lines() {
+            let cols = split_iwctl_columns(line_v.trim())
+            if cols.len() < 3u64 { continue }
+            let active = cols[0] == ">"
+            let ssid_idx = if active { 1u64 } else { 0u64 }
+            if cols.len() < ssid_idx + 3u64 { continue }
+            let ssid = config.plain_text(cols[ssid_idx], 48u64)
+            let sec_raw = config.plain_text(cols[ssid_idx + 1u64], 24u64)
+            if ssid.len() == 0u64 || ssid == "Network name" || ssid.starts_with("-") || sec_raw == "Security" { continue }
+            let security = if !wifi_network_is_secured(sec_raw) || sec_raw == "open" { "Open" } else { sec_raw }
+            let signal = wifi_percent_from_iwd_signal(cols[ssid_idx + 2u64])
+            let saved = active || wifi_network_saved(ssid, saved_names)
+            if active {
+                active_ssid = ssid.clone()
+                if signal > 0 { active_signal = signal }
+            }
+            nets.push(WifiNetwork {
+                ssid,
+                signal,
+                freq: if active { active_freq.clone() } else { "" },
+                security,
+                active,
+                saved,
+            })
+        }
+    }
+
+    if active_ssid.len() > 0u64 && radio_on {
+        let seen = false
+        let ni: u64 = 0u64
+        while ni < nets.len() {
+            if nets[ni].ssid == active_ssid { seen = true; break }
+            ni += 1u64
+        }
+        if !seen {
+            nets.push(WifiNetwork {
+                ssid: active_ssid.clone(),
+                signal: active_signal,
+                freq: active_freq.clone(),
+                security: "Open",
+                active: true,
+                saved: true,
+            })
+        }
+    }
+
+    WifiSnapshot {
+        has_device: true,
+        device,
+        radio_on,
+        active_ssid,
+        active_signal,
+        active_freq,
+        active_ip,
+        networks: sort_wifi_networks(mut nets),
     }
 }
 

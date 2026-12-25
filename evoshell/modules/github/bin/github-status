@@ -5,6 +5,9 @@ set -euo pipefail
 _paths_lib="${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}/evo-paths-lib"
 # shellcheck source=/dev/null
 [[ -r $_paths_lib ]] && source "$_paths_lib"
+_secrets_lib="${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}/evo-secrets-lib"
+# shellcheck source=/dev/null
+[[ -r $_secrets_lib ]] && source "$_secrets_lib"
 EVOSHELL_CACHE="${EVOSHELL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/evoshell}"
 
 CACHE_DIR="${EVOSHELL_CACHE}/github"
@@ -128,15 +131,16 @@ contribution_level() {
 }
 
 build_heatmap_json() {
-  local -a counts=("$@")
-  local level color count line
+  local entry level color count date_val line
   local lines=""
 
-  for count in "${counts[@]}"; do
+  for entry in "$@"; do
+    date_val="${entry%%|*}"
+    count="${entry##*|}"
     level=$(contribution_level "$count")
     color="${GITHUB_COLORS[$level]}"
-    line=$(jq -cn --argjson level "$level" --argjson count "$count" --arg color "$color" \
-      '{level: $level, count: $count, color: $color}')
+    line=$(jq -cn --argjson level "$level" --argjson count "$count" --arg color "$color" --arg date "$date_val" \
+      '{level: $level, count: $count, color: $color, date: $date}')
     lines+="$line"$'\n'
   done
 
@@ -146,6 +150,10 @@ build_heatmap_json() {
 if [[ "$FORCE_REFRESH" != true ]] && cached=$(cache_read 2>/dev/null); then
   printf '%s\n' "$cached"
   exit 0
+fi
+
+if [[ -z "${GH_TOKEN:-}" ]] && declare -F evo_secrets_load >/dev/null 2>&1; then
+  evo_secrets_load GH_TOKEN
 fi
 
 if ! GH_BIN="$(resolve_gh)"; then
@@ -203,12 +211,15 @@ fi
 
 LOCAL_TODAY_ISO=$(date +'%Y-%m-%d')
 declare -a day_counts=()
+declare -a day_entries=()
 declare -a heatmap_chars=()
 
 if [[ -z "$ALL_DAYS_DATA" ]]; then
   TODAY_CONTRIBUTION_COUNT=0
-  for ((i = 1; i <= HEATMAP_DAYS; i++)); do
+  for ((i = HEATMAP_DAYS - 1; i >= 0; i--)); do
+    DAY_ISO=$(date -d "${LOCAL_TODAY_ISO} - ${i} days" +'%Y-%m-%d')
     day_counts+=(0)
+    day_entries+=("${DAY_ISO}|0")
     heatmap_chars+=("<span foreground='${GITHUB_COLORS[0]}'>■</span>")
   done
 else
@@ -221,6 +232,7 @@ else
     COUNT_FOR_DAY=${contribs_by_date["$DAY_ISO"]:-0}
     LEVEL=$(contribution_level "$COUNT_FOR_DAY")
     day_counts+=("$COUNT_FOR_DAY")
+    day_entries+=("${DAY_ISO}|${COUNT_FOR_DAY}")
     heatmap_chars+=("<span foreground='${GITHUB_COLORS[$LEVEL]}'>■</span>")
   done
 
@@ -228,7 +240,7 @@ else
 fi
 
 TODAY_LEVEL=$(contribution_level "$TODAY_CONTRIBUTION_COUNT")
-HEATMAP_JSON=$(build_heatmap_json "${day_counts[@]}")
+HEATMAP_JSON=$(build_heatmap_json "${day_entries[@]}")
 ACTIVITY_BOXES_STRING_FOR_JSON=$(printf '%s' "${heatmap_chars[@]}")
 
 TOTAL30=0

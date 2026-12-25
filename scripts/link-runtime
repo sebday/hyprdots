@@ -150,10 +150,7 @@ if [[ -x "${BUILD_DIR}/evoplayer-panel" ]]; then
   link_path "${HOME}/.local/lib/evoplayer/evoplayer-panel" "${BUILD_DIR}/evoplayer-panel"
   link_path "${LOCAL_BIN}/evoplayer-panel" "${HOME}/.local/lib/evoplayer/evoplayer-panel"
 fi
-if [[ -x "${BUILD_DIR}/evotop-panel" ]]; then
-  link_path "${HOME}/.local/lib/evotop/evotop-panel" "${BUILD_DIR}/evotop-panel"
-  link_path "${LOCAL_BIN}/evotop-panel" "${HOME}/.local/lib/evotop/evotop-panel"
-fi
+rm -f "${HOME}/.local/lib/evotop/evotop-panel" "${LOCAL_BIN}/evotop-panel" "${LOCAL_BIN}/evodash-tui"
 
 migrate_themes_dir
 link_path "${HOME}/.themes" "${EVOSHELL_ROOT}/themes"

@@ -98,7 +98,8 @@ map_dashboard_to_snapshot() {
             refunds: (if $t.prev.refunds == null then null else money($t.prev.refunds) end),
             cos: ratio($t.prev.cos_pct),
             cvr: ratio($t.prev.cvr_pct),
-            aov: money($t.prev.aov)
+            aov: money($t.prev.aov),
+            grossMargin: (if $t.prev.gross_margin_pct == null then null else ratio($t.prev.gross_margin_pct) end)
           } else null end) as $prevToday
         | {
             symbol: "£",
@@ -114,6 +115,8 @@ map_dashboard_to_snapshot() {
               cos: cos_str($t.cos_pct),
               spend: money($t.spend),
               cvr: ratio($t.cvr_pct),
+              aov: money($t.aov),
+              grossMargin: (if $t.gross_margin_pct == null then null else ratio($t.gross_margin_pct) end),
               refunds: (if $t.refunds == null then null else money($t.refunds) end),
               prev: $prevToday
             },

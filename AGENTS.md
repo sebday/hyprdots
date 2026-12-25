@@ -1,6 +1,6 @@
 # Agent guide
 
-Desktop shell for Hyprland — native Blood workspace at repo root (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evotop-panel`, `evoctl`, + C desktop bridges) plus `evoshell/` themes, runtime assets, and helper scripts. Zero Quickshell. Personal dotfiles live in `~/Projects/dotfiles` (`sebday/dotfiles`).
+Desktop shell for Hyprland — native Blood workspace at repo root (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evoctl`, + C desktop bridges) plus `evoshell/` themes, runtime assets, and helper scripts. Zero Quickshell. Personal dotfiles live in `~/Projects/dotfiles` (`sebday/dotfiles`).
 
 ## Paths
 
@@ -26,9 +26,8 @@ Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and `conf
 | `bar/` | `evobar` status bar + floating/detachable popout panels (Steam, EvoSync, Watch, GitHub, Secmon, Network, Bluetooth, Display, Audio, Markets, Weather, Calendar, Now Playing) |
 | `overlays/` | `evo-overlays` layer-shell daemon (Power, Dock, Clipboard + Noto Color Emoji, Runner + inline math, Settings/Themes/Wallpapers/Looks, OSD, Notifications, Polkit prompt, 4-output Wallpaper) |
 | `lock/` | `evo-lock` (`ext-session-lock-v1` + Cairo + xkbcommon + `libpam` C shim) |
-| `evodash/` | `evodash` Shopify / Cloudflare / Cursor dashboard panel |
+| `evodash/` | `evodash` native Blood terminal TUI dashboard (Shopify / Monitor / AI / Cloudflare; old GPU panel archived on `evodash-gui`) |
 | `evoplayer/` | `evoplayer-panel` native Blood music UI talking to `~/Projects/evoplayer` daemon |
-| `evotop/` | `evotop-panel` native Blood multi-host system monitor UI talking to `~/Projects/evotop` daemon |
 | `evoctl/` | `evoctl` Unix-socket IPC CLI (`$XDG_RUNTIME_DIR/evoshell/ipc.sock`) |
 | `bridges/` | Lightweight C desktop bridges (`evo-idle-bridge`, `evo-notify-bridge`, `evo-polkit-bridge`, `evo-tray-bridge`) spawned by `evo-overlays` |
 | `evoshell/` | Themes, systemd user units, helper scripts (`evoshell/bin/`), and module data/helpers (`evoshell/modules/`) |
@@ -37,7 +36,7 @@ Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and `conf
 
 - `Super+Space` opens Thunar; `Super+Return` opens Ghostty; `Super+Alt+Return` opens Antigravity (`agy`).
 - `Super+R` opens Runner (`evo.sys.runner`, with inline math).
-- `Super+C` opens Clipboard & Emoji (`evo.sys.clipboard`).
+- `Super+V` opens Clipboard & Emoji (`evo.sys.clipboard`).
 - `Super+D` opens Dock (`evo.dock`); `Super+Escape` opens Power (`evo.power`); `Super+L` locks via `evo-lock`.
 - `Super+Home` opens Settings (`evo.sys.menu` — Themes, Wallpapers, and Looks).
 - `Super+Alt+D` toggles `evodash`; `Super+Alt+P` toggles `evoplayer`; `Super+Alt+T` toggles `evotop`.
@@ -56,7 +55,6 @@ BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin bar.ma
 BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin overlays.main -o .build/evo-overlays
 BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin evodash.main -o .build/evodash
 BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin evoplayer.main -o .build/evoplayer-panel
-BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin evotop.main -o .build/evotop-panel
 BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin lock.main -o .build/evo-lock
 BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin evoctl.main -o .build/evoctl
 ```
@@ -97,7 +95,7 @@ The reason appears on the next matching prompt within a minute. Run one `pkexec`
 
 - **Evoplayer** (`~/Projects/evoplayer`): Headless Blood music daemon, CLI, DSP/EQ, library DB, and MPRIS bridge. The native Blood UI (`evoplayer-panel`) lives here in `evoplayer/` and shares `theme/`.
 - **EvoSync** (`~/Projects/evosync`): Headless Blood Google Drive sync daemon (`evosync.service`) and CLI. After clone or pull, run `bash scripts/link-evosync`.
-- **Evotop** (`~/Projects/evotop`): Headless multi-host telemetry daemon (`evotop serve` over `$XDG_RUNTIME_DIR/evotop.sock`) and CLI. The native Blood UI (`evotop-panel`) lives here in `evotop/` and shares `theme/` and `charts/`.
+- **Evotop** (`~/Projects/evotop`): Headless multi-host telemetry daemon (`evotop serve` over `$XDG_RUNTIME_DIR/evotop.sock`), CLI, and Blood terminal UI.
 
 ## Testing and commits
 

@@ -1,29 +1,25 @@
 #!/usr/bin/env bash
-# Toggle, open, or close the native Evotop panel (backed by headless `evotop serve` daemon).
+# Toggle, open, or close the native Blood Evotop TUI in Ghostty (backed by `evotop serve`).
 
 set -euo pipefail
 
 ROOT="${EVOTOP_ROOT:-${HOME}/Projects/evotop}"
-SHELL_ROOT="${EVOSHELL_REPO:-${HOME}/Projects/evoshell}"
-PANEL_BIN="${EVOTOP_PANEL_BIN:-${SHELL_ROOT}/.build/evotop-panel}"
+EVOTOP_BIN="${EVOTOP_BIN:-${HOME}/.local/bin/evotop}"
+TUI_BIN="${EVOTOP_TUI_BIN:-${ROOT}/.build/evotop-tui}"
 DAEMON_BIN="${EVOTOP_DAEMON_BIN:-${ROOT}/.build/evotop}"
 RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 SOCKET="${EVOTOP_SOCKET:-${RUNTIME}/evotop.sock}"
-PANEL_LOG="${EVOTOP_PANEL_LOG:-/tmp/evotop-panel.log}"
 DAEMON_LOG="${EVOTOP_DAEMON_LOG:-/tmp/evotop-daemon.log}"
 
-if [[ ! -x "$DAEMON_BIN" ]] && command -v evotop >/dev/null 2>&1; then
-	DAEMON_BIN="$(readlink -f "$(command -v evotop)")"
+if [[ ! -x "$DAEMON_BIN" ]] && [[ -x "$EVOTOP_BIN" ]]; then
+	DAEMON_BIN="$(readlink -f "$EVOTOP_BIN")"
+fi
+if [[ ! -x "$TUI_BIN" ]] && [[ -x "$DAEMON_BIN" ]]; then
+	TUI_BIN="$DAEMON_BIN"
 fi
 
-panel_pids() {
-	local pid exe
-	for pid in /proc/[0-9]*; do
-		exe="$(readlink "${pid}/exe" 2>/dev/null || true)"
-		if [[ "$exe" == "$PANEL_BIN" || "$exe" == "${PANEL_BIN} (deleted)" || "$exe" == */evotop-panel || "$exe" == */evotop-panel\ \(deleted\) ]]; then
-			printf '%s\n' "${pid##*/}"
-		fi
-	done
+tui_pids() {
+	pgrep -f 'ghostty.*--class=evotop' 2>/dev/null || true
 }
 
 daemon_ready() {
@@ -62,26 +58,27 @@ close_panel() {
 		[[ -n "$pid" ]] || continue
 		found=1
 		kill "$pid" 2>/dev/null || true
-	done < <(panel_pids)
+	done < <(tui_pids)
 	[[ "$found" -eq 1 ]]
 }
 
 open_panel() {
-	if [[ ! -x "$PANEL_BIN" ]]; then
-		echo "evotop: missing ${PANEL_BIN}" >&2
+	if [[ ! -x "$TUI_BIN" ]]; then
+		echo "evotop: missing ${TUI_BIN}" >&2
 		return 1
 	fi
 	start_daemon
-	(
-		cd "$SHELL_ROOT" 2>/dev/null || true
-		EVOTOP_SOCKET="$SOCKET" \
-			setsid "$PANEL_BIN" >>"$PANEL_LOG" 2>&1 </dev/null &
-	)
+	EVOTOP_SOCKET="$SOCKET" \
+		setsid /usr/bin/ghostty \
+		--gtk-single-instance=false \
+		--class=evotop \
+		--title=Evotop \
+		-e "$TUI_BIN" >/dev/null 2>&1 </dev/null &
 }
 
 case "${1:-toggle}" in
 open)
-	if [[ -n "$(panel_pids)" ]]; then
+	if [[ -n "$(tui_pids)" ]]; then
 		exit 0
 	fi
 	open_panel

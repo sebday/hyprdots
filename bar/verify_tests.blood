@@ -201,10 +201,10 @@ test "all 9 tray parsers decode realistic payloads and never panic on fuzz input
     assert q.ok && q.price_text == "$84.4k" && q.tone == 1i8
 
     let gh = parse_github_snapshot(
-        "{\"username\":\"sebday\",\"today\":30,\"streak\":25,\"best\":66,\"cells\":[{\"color\":\"#89b4fa\"},{\"color\":\"#cba6f7\"}]}",
+        "{\"username\":\"sebday\",\"today\":30,\"streak\":25,\"best\":66,\"cells\":[{\"color\":\"#89b4fa\",\"count\":4,\"date\":\"2026-12-24\"},{\"color\":\"#cba6f7\",\"count\":30,\"date\":\"2026-12-25\"}]}",
         "{\"ok\":true,\"repos\":[{\"name\":\"hyprdots\",\"path\":\"/home/seb/Projects/hyprdots\",\"branch\":\"blood\",\"dirtyCount\":5,\"unpushed\":0}]}",
     )
-    assert gh.ok && gh.username == "sebday" && gh.today == 30 && gh.streak == 25 && gh.best == 66 && gh.cell_colors.len() == 2u64 && gh.dirty_repos.len() == 1u64
+    assert gh.ok && gh.username == "sebday" && gh.today == 30 && gh.streak == 25 && gh.best == 66 && gh.cell_colors.len() == 2u64 && gh.cell_counts.len() == 2u64 && gh.cell_counts[1] == 30 && gh.cell_dates[1] == "2026-12-25" && format_gh_cell_date("2026-12-25") == "25 Dec" && format_gh_cell_date("2026-11-01") == "1 Nov" && gh.dirty_repos.len() == 1u64
 
     let stm = parse_steam_snapshot("{\"ok\":true,\"running\":true,\"installed_count\":3,\"owned_count\":79,\"total_playtime_min\":238748,\"download_bps\":0,\"played_games\":[{\"appid\":\"1213210\",\"name\":\"C&C\",\"last_played\":1797896739,\"playtime_min\":600,\"icon_path\":\"/tmp/c.jpg\"}]}")
     assert stm.ok && stm.running && stm.installed_count == 3 && stm.total_playtime_hrs == 3979 && stm.games.len() == 1u64 && stm.games[0].playtime_hrs == 10
@@ -362,6 +362,7 @@ priv layer FakeBarFeed: BarFeed {
     fn trigger_watch_refresh(_evoshell_root: str, _home: str) {}
     fn watch_play(_evoshell_root: str, _path: str, _is_folder: bool) {}
     fn github_commit_repos(_evoshell_root: str, _paths: Vec<str>) {}
+    fn query_github_committing() -> Vec<str> { [] }
     fn github_push_repos(_evoshell_root: str, _paths: Vec<str>) {}
     fn trigger_github_dirty_refresh(_evoshell_root: str) {}
     fn query_bluetooth(_evoshell_root: str) -> (str, str, str, str) { ("Device AA:BB:CC:DD:EE:FF Sony\n", "", "Powered: yes\n", "") }
@@ -408,6 +409,7 @@ priv layer FakeBarFeed: BarFeed {
     fn trigger_radar_refresh(_evoshell_root: str, _lat: f64, _lon: f64) {}
     fn trigger_market_refresh(_evoshell_root: str, _is_btc: bool) {}
     fn cursor_pos() -> (i64, i64, bool) { (0, 0, false) }
+    fn is_super_down() -> bool { false }
     fn detach_panel_into_target(_slug: str, _ws_id: i64, _target_addr: str, _split_dir: str) {}
     fn close_detached_panel(_slug: str) {}
     fn open_url(_url: str) {}
@@ -545,6 +547,45 @@ test "WifiSnapshot nmcli parsing handles escaped colons, dedup, icons, and radio
     }
 }
 
+test "WifiSnapshot iwd parsing reads station state, scan rows, and known networks" {
+    let devices = "  Name                  Address               Powered     Adapter     Mode\n  wlan0                 a8:41:f4:bc:b3:81     on          phy0        station\n"
+    let station = "            State                 connected\n            Connected network     G-Wifi\n            IPv4 address          192.168.2.149\n            Frequency             2412\n            RSSI                  -29 dBm\n"
+    let networks = "      Network name                      Security            Signal\n  >   G-Wifi                            psk                 -3000\n      Office 5G                         psk                 -6200\n      Cafe Open                         open                -7100\n"
+    let known = "  Name                              Security     Hidden     Last connected\n  G-Wifi                            psk                     Dec 25,  3:37 AM\n  Office 5G                         psk                     Nov 12,  3:42 PM\n"
+    let w = parse_wifi_iwd(devices, station, networks, known, "wlan0")
+    assert w.has_device && w.device == "wlan0" && w.radio_on
+    assert w.active_ssid == "G-Wifi" && w.active_ip == "192.168.2.149" && w.active_freq == "2412 MHz"
+    assert w.active_signal == 100
+    assert w.networks.len() == 3u64
+    assert w.networks[0].ssid == "G-Wifi" && w.networks[0].active && w.networks[0].saved
+    assert w.networks[1].ssid == "Office 5G" && w.networks[1].saved && w.networks[1].signal == 76
+    assert w.networks[2].ssid == "Cafe Open" && w.networks[2].security == "Open" && !w.networks[2].saved
+    assert wifi_icon(w) == "󰤨"
+
+    let off = parse_wifi_iwd(
+        "  wlan0                 a8:41:f4:bc:b3:81     off         phy0        station\n",
+        "",
+        "",
+        "",
+        "wlan0",
+    )
+    assert off.has_device && !off.radio_on && wifi_icon(off) == "󰤮"
+
+    let none = parse_wifi_iwd("", "", "", "", "")
+    assert !none.has_device
+
+    let devices_ansi = "                                    Devices\u{1b}[1;90m                                    \u{1b}[0m\n\u{1b}[90m--------------------------------------------------------------------------------\u{1b}[0m\n\u{1b}[1;90m  Name                  Address               Powered     Adapter     Mode      \u{1b}[0m\n  wlan0                 a8:41:f4:bc:b3:81     on          phy0        station\n"
+    let station_ansi = "            State                 connected\n            Connected network     G-Wifi\n            IPv4 address          192.168.2.149\n            Frequency             2412\n            RSSI                  -29 dBm\n"
+    let networks_ansi = "                               Available networks\u{1b}[1;90m                              \u{1b}[0m\n\u{1b}[90m--------------------------------------------------------------------------------\u{1b}[0m\n\u{1b}[1;90m      Network name                      Security            Signal\u{1b}[0m\n\u{1b}[90m--------------------------------------------------------------------------------\u{1b}[0m\n  \u{1b}[1;90m> \u{1b}[0m  G-Wifi                            psk                 -3000\n      Office 5G                         psk                 -6200\n"
+    let known_ansi = "                                 Known Networks\u{1b}[1;90m                                \u{1b}[0m\n\u{1b}[90m--------------------------------------------------------------------------------\u{1b}[0m\n\u{1b}[1;90m  Name                              Security     Hidden     Last connected     \u{1b}[0m\n  G-Wifi                            psk                     Dec 25,  3:37 AM\n  Office 5G                         psk                     Nov 12,  3:42 PM\n"
+    let painted = parse_wifi_iwd(devices_ansi, station_ansi, networks_ansi, known_ansi, "wlan0")
+    assert painted.has_device && painted.device == "wlan0" && painted.radio_on
+    assert painted.active_ssid == "G-Wifi" && painted.networks.len() == 2u64
+    assert painted.networks[0].ssid == "G-Wifi" && painted.networks[0].active
+    assert painted.networks[1].ssid == "Office 5G" && painted.networks[1].saved
+    assert strip_ansi("\u{1b}[1;90m>\u{1b}[0m") == ">"
+}
+
 test "property-based layout audit: bar + all 16 popout panels pass lint_layout_frame" {
     provide { FakeBarFeed } {
         let p = config.Paths { home: "/tmp", evoshell_root: "/tmp", config_dir: "/tmp", state_dir: "/tmp", cache_dir: "/tmp", theme_dir: "/tmp" }
@@ -659,5 +700,23 @@ test "property-based layout audit: bar + all 16 popout panels pass lint_layout_f
             }
             sh.quads > 0u64 && sh.runs > 0u64 && !bad
         }
+
+        // GitHub commit buttons keep the popout open and track multiple concurrent committing repos
+        let _ = s.ctrl.toggle_popout(POPOUT_GITHUB)
+        assert s.ctrl.active_popout == POPOUT_GITHUB
+        apply_msg(mut s, Msg.GithubCommitRepo { path: "/home/seb/Projects/dotfiles" })
+        assert s.ctrl.active_popout == POPOUT_GITHUB
+        assert s.github_committing.len() == 1u64
+        apply_msg(mut s, Msg.GithubCommitRepo { path: "/home/seb/Projects/evoshell" })
+        assert s.ctrl.active_popout == POPOUT_GITHUB
+        assert s.github_committing.len() == 2u64
+        // Duplicate click on an already-committing repo does not double-add
+        apply_msg(mut s, Msg.GithubCommitRepo { path: "/home/seb/Projects/dotfiles" })
+        assert s.github_committing.len() == 2u64
+        let (gw, gh) = measure_popout_size(POPOUT_GITHUB, s)
+        let gsc = ui.Scene.open<Msg>(4096u64, gw, gh)
+        let gsh = ui.FakeShell {}
+        let _ = gsc.step_with(s, mut gsh, ui.OutlineText {}, draw_popout)
+        assert gsh.quads > 0u64
     }
 }
