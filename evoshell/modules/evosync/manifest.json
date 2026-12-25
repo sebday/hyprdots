@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "evo.evosync",
+  "name": "EvoSync",
+  "version": "0.1.0",
+  "author": "seb",
+  "description": "rclone Google Drive sync status, totals, and accounts",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "EvoSync",
+    "description": "Sync status, totals, and accounts",
+    "category": "Files",
+    "allowMultiple": false,
+    "defaultSection": "center"
+  }
+}

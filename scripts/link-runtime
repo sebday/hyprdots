@@ -104,9 +104,7 @@ link_core_binaries() {
 }
 
 link_plugin_overlays() {
-  local modules_dir="${HOME}/.config/evoshell/modules"
-  mkdir -p "$modules_dir" "$EVOSHELL_LIB"
-  link_path "${modules_dir}/commons" "${EVOSHELL_ROOT}/commons"
+  rm -f "${HOME}/.config/evoshell/modules/commons"
 }
 
 migrate_themes_dir() {
@@ -132,31 +130,51 @@ for script in "${EVOSHELL_ROOT}"/bin/evo-*; do
   stale="${LOCAL_BIN}/$(basename "$script")"
   [[ -L "$stale" ]] && rm -f "$stale"
 done
-rm -f "${LOCAL_BIN}/evo-system" "${LOCAL_BIN}/evo-ipc" "${LOCAL_BIN}/evoplayer" "${LOCAL_BIN}/evo-nvim-open"
+rm -f "${LOCAL_BIN}/evo-system" "${LOCAL_BIN}/evo-ipc" "${LOCAL_BIN}/evo-nvim-open"
+
+# Link built Blood shell binaries when present.
+BLOOD_BUILD="${repo}/evoshell-blood/.build"
+for bin_name in evobar evoctl evodaemon evodash evo-overlays evo-lock evo-notify-bridge evo-polkit-bridge evo-idle-bridge evo-tray-bridge; do
+  if [[ -x "${BLOOD_BUILD}/${bin_name}" ]]; then
+    link_path "${LOCAL_BIN}/${bin_name}" "${BLOOD_BUILD}/${bin_name}"
+  fi
+done
+if [[ -x "${BLOOD_BUILD}/evoplayer-panel" ]]; then
+  link_path "${HOME}/.local/lib/evoplayer/evoplayer-panel" "${BLOOD_BUILD}/evoplayer-panel"
+  link_path "${LOCAL_BIN}/evoplayer-panel" "${HOME}/.local/lib/evoplayer/evoplayer-panel"
+fi
+if [[ -x "${BLOOD_BUILD}/evotop-panel" ]]; then
+  link_path "${HOME}/.local/lib/evotop/evotop-panel" "${BLOOD_BUILD}/evotop-panel"
+  link_path "${LOCAL_BIN}/evotop-panel" "${HOME}/.local/lib/evotop/evotop-panel"
+fi
 
 migrate_themes_dir
 link_path "${HOME}/.themes" "${EVOSHELL_ROOT}/themes"
 link_path "${SYSTEMD_USER}/evoshell.service" "${EVOSHELL_ROOT}/systemd/evoshell.service"
+link_path "${SYSTEMD_USER}/evobar.service" "${EVOSHELL_ROOT}/systemd/evobar.service"
+link_path "${SYSTEMD_USER}/evo-overlays.service" "${EVOSHELL_ROOT}/systemd/evo-overlays.service"
 link_path "${SYSTEMD_USER}/darkhttpd.service" "${EVOSHELL_ROOT}/systemd/darkhttpd.service"
-cloudsync_unit=""
+evosync_unit=""
 for candidate in \
-  "${CLOUDSYNC_ROOT:+${CLOUDSYNC_ROOT}/share/cloudsync.service}" \
-  "${XDG_PROJECTS_DIR:+${XDG_PROJECTS_DIR}/cloudsync/share/cloudsync.service}" \
-  "${HOME}/Projects/cloudsync/share/cloudsync.service" \
-  "${HOME}/projects/cloudsync/share/cloudsync.service"
+  "${EVOSYNC_ROOT:+${EVOSYNC_ROOT}/share/evosync.service}" \
+  "${XDG_PROJECTS_DIR:+${XDG_PROJECTS_DIR}/evosync/share/evosync.service}" \
+  "${HOME}/Projects/evosync/share/evosync.service" \
+  "${HOME}/projects/evosync/share/evosync.service"
 do
   [[ -n "$candidate" && -f "$candidate" ]] || continue
-  cloudsync_unit="$candidate"
+  evosync_unit="$candidate"
   break
 done
-if [[ -n "$cloudsync_unit" ]]; then
-  link_path "${SYSTEMD_USER}/cloudsync.service" "$cloudsync_unit"
+if [[ -n "$evosync_unit" ]]; then
+  link_path "${SYSTEMD_USER}/evosync.service" "$evosync_unit"
 fi
 link_plugin_overlays
 write_environment_file
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload 2>/dev/null || true
   systemctl --user enable evoshell.service 2>/dev/null || true
+  systemctl --user enable evobar.service 2>/dev/null || true
+  systemctl --user enable evo-overlays.service 2>/dev/null || true
 fi
 
 ensure_path_entry

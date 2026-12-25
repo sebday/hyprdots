@@ -1,0 +1,113 @@
+namespace sys
+
+pub extern service SysHost {
+    fn inotify_open() -> i32 = "evo_sys_inotify_open"
+    fn inotify_add_dir(fd: i32, path: [u8]) -> i32 = "evo_sys_inotify_add_dir"
+    fn inotify_drain(fd: i32) -> i32 = "evo_sys_inotify_drain"
+    fn inotify_close(fd: i32) = "evo_sys_inotify_close"
+    fn https_get(
+        url: [u8],
+        bearer: [u8],
+        timeout_ms: u64,
+        mut out_buf: [u8],
+        mut out_status: [i32],
+    ) -> i64 = "evo_sys_https_get"
+    fn wl_output_index(name: [u8]) -> i32 = "evo_sys_wl_output_index"
+}
+
+/// Non-blocking Linux `inotify` directory watcher for zero-polling `ui.app.Shell.fd`.
+pub struct DirWatcher {
+    fd: i32,
+}
+
+pub fn DirWatcher.open() -> DirWatcher needs { SysHost } {
+    DirWatcher { fd: SysHost.inotify_open() }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DirWatcher.raw_fd(w: DirWatcher) -> i32 {
+    w.fd
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DirWatcher.is_open(w: DirWatcher) -> bool {
+    w.fd >= 0
+}
+
+pub fn DirWatcher.watch_dir(w: DirWatcher, path: str) -> bool needs { SysHost } {
+    if w.fd < 0 || path.len() == 0u64 {
+        return false
+    }
+    let bytes: [u8] = path
+    SysHost.inotify_add_dir(w.fd, bytes) >= 0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DirWatcher.drain(w: DirWatcher) -> i32 needs { SysHost } {
+    if w.fd < 0 {
+        return 0
+    }
+    SysHost.inotify_drain(w.fd)
+}
+
+pub fn DirWatcher.close(mut w: DirWatcher) needs { SysHost } {
+    if w.fd >= 0 {
+        SysHost.inotify_close(w.fd)
+        w.fd = -1
+    }
+}
+
+pub struct HttpResponse {
+    pub ok: bool,
+    pub status: i32,
+    pub body: str,
+}
+
+/// Performs a bounded HTTPS GET via system `libcurl` (OpenSSL TLS, Bearer token off argv).
+pub fn https_get(url: str, bearer: str, timeout_ms: u64, max_bytes: u64) -> HttpResponse needs { SysHost } {
+    let cap = if max_bytes == 0u64 { 65536u64 } else if max_bytes > 4194304u64 { 4194304u64 } else { max_bytes }
+    if !url.starts_with("https://") {
+        return HttpResponse { ok: false, status: 0, body: "" }
+    }
+    let buf: Vec<u8> = Vec.with_capacity<u8>(cap)
+    let i: u64 = 0u64
+    while i < cap {
+        buf.push(0u8)
+        i += 1u64
+    }
+    let status_arr: Vec<i32> = [0]
+    let ub: [u8] = url
+    let bb: [u8] = bearer
+    let n = SysHost.https_get(ub, bb, timeout_ms, mut buf, mut status_arr)
+    let status = status_arr[0]
+    if n < 0 {
+        return HttpResponse { ok: false, status, body: "" }
+    }
+    let got = n.to_u64()
+    while buf.len() > got {
+        try {
+            let _ = buf.pop()?
+        } catch {
+            std.NotFound { .. } => break,
+        }
+    }
+    let decoded: Option<str> = try {
+        .Some(std.bytes.to_str(buf.view_of())?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match decoded {
+        .Some(body) => HttpResponse { ok: status >= 200 && status < 300, status, body },
+        .None => HttpResponse { ok: false, status, body: "" },
+    }
+}
+
+/// Resolves a Wayland output name (e.g. `"HDMI-A-1"`) to its 0-based `wl_output` registry index.
+pub fn wl_output_index(name: str) -> Option<u32> needs { SysHost } {
+    if name.len() == 0u64 || name.len() >= 128u64 {
+        return .None
+    }
+    let bytes: [u8] = name
+    let idx = SysHost.wl_output_index(bytes)
+    if idx < 0 { .None } else { .Some(idx.to_u32()) }
+}

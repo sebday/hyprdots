@@ -1,0 +1,20 @@
+Package {
+    name: "lock"
+    version: "0.1.0"
+    entry: "lock.main"
+    deps: [
+        Dep { name: "config", source: .Path { path: "../config" } }
+        Dep { name: "proc", source: .Path { path: "../proc" } }
+        Dep { name: "theme", source: .Path { path: "../theme" } }
+        Dep { name: "image", source: .Blood }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: .Some { value: Ffi {
+        symbols: ["evo_lock_*"]
+        linux: Link {
+            c_sources: ["lock_shim.c", "ext-session-lock-v1-protocol.c"]
+            c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra"]
+            libs: ["wayland-client", "xkbcommon", "cairo", "pam", "pthread", "m"]
+        }
+    } }
+}

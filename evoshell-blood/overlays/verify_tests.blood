@@ -1,0 +1,228 @@
+namespace overlays
+
+// ---- 1. Finite-State Model Checking: OverlayController + Lock + OSD ----
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum OvAction {
+    TogglePower
+    ToggleCalc
+    ToggleDock
+    Dismiss
+    ShowOsd
+    HideOsd
+    Lock
+    Unlock
+}
+
+@derive(Copy, Eq)
+priv struct OvModel {
+    keep_ov_on_lock_bug: bool,
+    keep_osd_on_lock_bug: bool,
+}
+
+impl verify.Named<OvAction> for OvModel {
+    fn action_name(_m: Self, a: OvAction) -> str {
+        match a {
+            OvAction.TogglePower => "toggle_power",
+            OvAction.ToggleCalc => "toggle_calc",
+            OvAction.ToggleDock => "toggle_dock",
+            OvAction.Dismiss => "dismiss",
+            OvAction.ShowOsd => "show_osd",
+            OvAction.HideOsd => "hide_osd",
+            OvAction.Lock => "lock",
+            OvAction.Unlock => "unlock",
+        }
+    }
+}
+
+impl verify.Model<OverlayController, OvAction> for OvModel {
+    fn init(_m: Self, mut out: Vec<OverlayController>) {
+        out.push(OverlayController.new())
+    }
+
+    fn actions(_m: Self, s: OverlayController, mut out: Vec<OvAction>) {
+        if !s.locked {
+            out.push(OvAction.TogglePower)
+            out.push(OvAction.ToggleCalc)
+            out.push(OvAction.ToggleDock)
+            out.push(OvAction.ShowOsd)
+            out.push(OvAction.Lock)
+        } else {
+            out.push(OvAction.Unlock)
+        }
+        if s.active != OV_NONE {
+            out.push(OvAction.Dismiss)
+        }
+        if s.osd_visible {
+            out.push(OvAction.HideOsd)
+        }
+    }
+
+    fn step(m: Self, s: OverlayController, a: OvAction) -> Option<OverlayController> {
+        let next = s
+        match a {
+            OvAction.TogglePower => { if !next.toggle(OV_POWER) { return .None } },
+            OvAction.ToggleCalc => { if !next.toggle(OV_CALC) { return .None } },
+            OvAction.ToggleDock => { if !next.toggle(OV_DOCK) { return .None } },
+            OvAction.Dismiss => { if !next.dismiss(OV_NONE) { return .None } },
+            OvAction.ShowOsd => { if !next.show_osd() { return .None } },
+            OvAction.HideOsd => { if !next.hide_osd() { return .None } },
+            OvAction.Lock => {
+                if m.keep_ov_on_lock_bug {
+                    next.locked = true
+                    next.osd_visible = false
+                    next.rev = (next.rev + 1u8) % 8u8
+                } else if m.keep_osd_on_lock_bug {
+                    next.locked = true
+                    next.active = OV_NONE
+                    next.rev = (next.rev + 1u8) % 8u8
+                } else {
+                    if !next.engage_lock() { return .None }
+                }
+            },
+            OvAction.Unlock => { if !next.release_lock() { return .None } },
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: OverlayController, mut broken: Vec<verify.FailureId>) {
+        if s.active > OV_MAX {
+            broken.push(verify.FailureId.invariant("ov_oob", verify.FailureKind.Custom("ov-oob")))
+        }
+        if s.locked && s.active != OV_NONE {
+            broken.push(verify.FailureId.invariant("lock_clears_ov", verify.FailureKind.Custom("ov-while-locked")))
+        }
+        if s.locked && s.osd_visible {
+            broken.push(verify.FailureId.invariant("lock_clears_osd", verify.FailureKind.Custom("osd-while-locked")))
+        }
+    }
+}
+
+test "model check proves overlay exclusivity, lock suppression, and OSD invariants" {
+    let sp = verify.spec<OvModel, OverlayController, OvAction>(OvModel {
+        keep_ov_on_lock_bug: false,
+        keep_osd_on_lock_bug: false,
+    })
+    let _ = sp.explore(.{ name: "overlays_ctrl", deadlock: true })
+
+    let bad_ov = verify.spec<OvModel, OverlayController, OvAction>(OvModel {
+        keep_ov_on_lock_bug: true,
+        keep_osd_on_lock_bug: false,
+    }).try_explore(.{ name: "bad_ov_lock", deadlock: true }).verdict
+
+    let bad_osd = verify.spec<OvModel, OverlayController, OvAction>(OvModel {
+        keep_ov_on_lock_bug: false,
+        keep_osd_on_lock_bug: true,
+    }).try_explore(.{ name: "bad_osd_lock", deadlock: true }).verdict
+
+    verify.assert_all_break([
+        verify.breaks("ov_kept_on_lock_caught", bad_ov, .{ op: .Some("lock_clears_ov") }),
+        verify.breaks("osd_kept_on_lock_caught", bad_osd, .{ op: .Some("lock_clears_osd") }),
+    ])
+}
+
+// ---- 2. Property-Based Tests (with shrinking) for Calculator & IPC ----
+
+test "PBT: calculator evaluates arbitrary integer arithmetic accurately and safely" {
+    verify.property(.{ name: "calc_int_arith", seed: 701u64, trials: 200u64 }) { mut t =>
+        let a = t.int_span(-10000, 10000)
+        let b = t.int_span(-10000, 10000)
+        let sum_ok = match eval_math_expr("(${a}) + (${b})") {
+            .Some(got) => got == "${a + b}",
+            .None => false,
+        }
+        let prod_ok = match eval_math_expr("(${a}) × (${b})") {
+            .Some(got) => got == "${a * b}",
+            .None => false,
+        }
+        let div0_ok = eval_math_expr("${a} / 0") is .None
+        sum_ok && prod_ok && div0_ok
+    }
+}
+
+test "calculator handles currency symbols, precedence, parens, and decimals" {
+    assert (eval_math_expr("£1,500 * 1.2") ?? "") == "1800"
+    assert (eval_math_expr("100/7") ?? "") == "14.2857142857"
+    assert (eval_math_expr("2 + 3 * 4") ?? "") == "14"
+    assert (eval_math_expr("(2 + 3) * 4") ?? "") == "20"
+    assert (eval_math_expr("12x12") ?? "") == "144"
+    assert eval_math_expr("10 / (5 - 5)") is .None
+    assert eval_math_expr("((1+2)") is .None
+}
+
+test "PBT: IPC parser never panics on arbitrary ASCII payloads" {
+    verify.property(.{ name: "overlays_ipc_fuzz", seed: 702u64, trials: 200u64 }) { mut t =>
+        let s = t.ascii(128u64)
+        let _ = parse_ipc_cmd(s)
+        true
+    }
+}
+
+test "OSD parser and icon lookup match OsdModel parity" {
+    assert osd_icon_for("volume-muted", 50) == ""
+    assert osd_icon_for("", 0) == ""
+    assert osd_icon_for("", 20) == ""
+    assert osd_icon_for("", 50) == ""
+    assert osd_icon_for("", 90) == ""
+    assert ascii_lower("Café — Rosé Pine") == "café — rosé pine"
+    let o = parse_osd_payload("{\"icon\":\"\",\"value\":75,\"max\":100,\"progressText\":\"75%\"}", 1000u64)
+    assert o.has_progress && o.value == 75 && o.message == "75%" && o.icon == ""
+}
+
+test "Step 3 parsers: clipboard list, emoji JSON, looks JSON, and runner math/fuzzy search" {
+    let clips = parse_clip_list("101\thello world\t1\n102\tsecond line\t0\n")
+    assert clips.len() == 2u64
+    assert clips[0].id == "101" && clips[0].pinned && clips[0].preview == "hello world"
+    assert clips[1].id == "102" && !clips[1].pinned
+
+    let ems = parse_emoji_json("[{\"c\":\"😀\",\"n\":\"grinning face\",\"k\":[\"smile\",\"happy\"]}]")
+    assert ems.len() == 1u64 && ems[0].glyph == "😀"
+    assert filter_emoji_indices(ems, "happy", 10u64).len() == 1u64
+    assert filter_emoji_indices(ems, "zzz", 10u64).len() == 0u64
+
+    let lk = parse_looks_json("{\"roundingOn\":true,\"gapsOn\":true,\"animationsOn\":false,\"activeOpacity\":0.92,\"inactiveOpacity\":0.85}")
+    assert lk.rounding_on && lk.gaps_on && !lk.animations_on && lk.active_opacity == 92 && lk.inactive_opacity == 85
+
+    assert parse_payload_view("{\"view\":\"looks\"}") == "looks"
+    assert parse_payload_view("{\"view\":\"emoji\"}") == "emoji"
+
+    let rr = build_runner_results("12*12", [], [], "/home/seb", "")
+    assert rr.len() > 0u64 && rr[0].kind == "math" && rr[0].name == "= 144"
+}
+
+test "Step 4 NotifQueue enforces max-4 bound, replacement IDs, expiration, and DND" {
+    let q = NotifQueue.new()
+    let i: i64 = 1
+    while i <= 6 {
+        let ok = q.push(NotifToast {
+            id: i, app: "test", summary: "Msg ${i}", body: "", glyph: "󰂚",
+            urgency: 1, exec_json: "", deadline_ns: (i * 1000).to_u64(),
+        })
+        assert ok
+        i += 1
+    }
+    assert q.items.len() == NOTIF_MAX_VISIBLE
+    assert q.items[0].id == 3 && q.items[3].id == 6
+
+    // Replacement ID updates in place without growing
+    assert q.push(NotifToast {
+        id: 5, app: "test", summary: "Updated 5", body: "", glyph: "󰂚",
+        urgency: 1, exec_json: "", deadline_ns: 9000u64,
+    })
+    assert q.items.len() == NOTIF_MAX_VISIBLE
+
+    // Expiration drops old items
+    assert q.expire(4500u64)
+    assert q.items.len() == 2u64
+
+    // DND suppresses normal, allows critical
+    q.dnd = true
+    assert !q.push(NotifToast {
+        id: 10, app: "test", summary: "Normal", body: "", glyph: "󰂚",
+        urgency: 1, exec_json: "", deadline_ns: 20000u64,
+    })
+    assert q.push(NotifToast {
+        id: 11, app: "test", summary: "Critical", body: "", glyph: "",
+        urgency: 2, exec_json: "", deadline_ns: 20000u64,
+    })
+}

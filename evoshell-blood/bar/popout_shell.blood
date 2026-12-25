@@ -1,0 +1,313 @@
+namespace bar
+
+/// UTF-8-safe ellipsis helper (delegates to shared `theme.truncate_utf8`).
+pub fn ellipsize_ascii(s: str, max_len: u64) -> str {
+    theme.truncate_utf8(s, max_len)
+}
+
+/// Desired fallback `(width, height)` for each tray popout panel.
+@budget(max_heap_allocs: 0)
+pub fn popout_size(id: u8) -> (f32, f32) {
+    if id == POPOUT_GITHUB { return (theme.POPOUT_W_MD, 300.0) }
+    if id == POPOUT_STEAM { return (theme.POPOUT_W_MD, 390.0) }
+    if id == POPOUT_EVOSYNC { return (theme.POPOUT_W_MD, 290.0) }
+    if id == POPOUT_WATCH { return (theme.POPOUT_W_MD, 420.0) }
+    if id == POPOUT_SECMON { return (theme.POPOUT_W_MD, 390.0) }
+    if id == POPOUT_NETWORK { return (theme.POPOUT_W_MD, 255.0) }
+    if id == POPOUT_BLUETOOTH { return (theme.POPOUT_W_MD, 130.0) }
+    if id == POPOUT_DISPLAY { return (theme.POPOUT_W_MD, 232.0) }
+    if id == POPOUT_AUDIO { return (theme.POPOUT_W_MD, 122.0) }
+    if id == POPOUT_WEATHER { return (theme.POPOUT_W_LG, 540.0) }
+    if id == POPOUT_NOWPLAYING { return (theme.POPOUT_W_LG, 445.0) }
+    if id == POPOUT_BTC || id == POPOUT_SPCX { return (theme.POPOUT_W_LG, 456.0) }
+    if id == POPOUT_CALENDAR { return (theme.POPOUT_W_MD, 360.0) }
+    (theme.POPOUT_W_MD, 260.0)
+}
+
+/// Content-aware fallback `(width, height)` for popouts whose height adapts to row count or aspect ratio.
+@budget(max_heap_allocs: 0)
+pub fn popout_size_for(id: u8, s: BarState) -> (f32, f32) {
+    if id == POPOUT_GITHUB {
+        let rows = if s.github.dirty_repos.len() > 3u64 { 3u64 } else { s.github.dirty_repos.len() }
+        let heat_h: f32 = if s.github.cell_colors.len() > 0u64 { 24.0 } else { 0.0 }
+        let repos_h: f32 = if rows == 0u64 { 46.0 } else { 28.0 + rows.to_f32() * 34.0 + (rows - 1u64).to_f32() * 8.0 }
+        return (theme.POPOUT_W_MD, 152.0 + heat_h + repos_h)
+    }
+    if id == POPOUT_STEAM {
+        let gn = if s.steam.games.len() > 3u64 { 3u64 } else { s.steam.games.len() }
+        let rec_h: f32 = if gn == 0u64 { 52.0 } else { 28.0 + gn.to_f32() * 96.0 + (gn - 1u64).to_f32() * 10.0 }
+        return (theme.POPOUT_W_MD, 148.0 + rec_h)
+    }
+    if id == POPOUT_EVOSYNC {
+        if s.evosync_cfg_pair.len() > 0u64 {
+            let fn_c = s.evosync_folders.len()
+            let fl_h: f32 = if fn_c == 0u64 { 40.0 } else { fn_c.to_f32() * 34.0 + (fn_c - 1u64).to_f32() * 4.0 }
+            return (theme.POPOUT_W_MD, 224.0 + fl_h)
+        }
+        let an = if s.evosync.accounts.len() > 4u64 { 4u64 } else { s.evosync.accounts.len() }
+        let acc_h: f32 = if an == 0u64 { 48.0 } else { 28.0 + an.to_f32() * 40.0 + (an - 1u64).to_f32() * 8.0 }
+        return (theme.POPOUT_W_MD, 148.0 + acc_h)
+    }
+    if id == POPOUT_SECMON {
+        let row1_h: f32 = if s.secmon.targets.len() > 0u64 { theme.STAT_BOX_H + theme.SECTION_GAP } else { 0.0 }
+        let has_r2 = s.secmon.has_cf || s.secmon.has_network || s.secmon.has_audit
+        let row2_h: f32 = if has_r2 { theme.STAT_BOX_H + theme.SECTION_GAP } else { 0.0 }
+        let hn = if s.secmon.hosts.len() > 6u64 { 6u64 } else { s.secmon.hosts.len() }
+        let apps_h: f32 = if hn == 0u64 { 0.0 } else { 30.0 + hn.to_f32() * 24.0 + (hn - 1u64).to_f32() * 4.0 }
+        let fallback_h: f32 = if row1_h == 0.0 && row2_h == 0.0 { theme.STAT_BOX_H + theme.SECTION_GAP } else { 0.0 }
+        return (theme.POPOUT_W_MD, 76.0 + row1_h + row2_h + fallback_h + apps_h)
+    }
+    if id == POPOUT_BLUETOOTH {
+        let dn = if !s.bt.powered { 0u64 } else if s.bt.devices.len() > 5u64 { 5u64 } else { s.bt.devices.len() }
+        let dev_h: f32 = if dn == 0u64 { 48.0 } else { 30.0 + dn.to_f32() * 36.0 + (dn - 1u64).to_f32() * 6.0 }
+        return (theme.POPOUT_W_MD, 82.0 + dev_h)
+    }
+    if id == POPOUT_BTC || id == POPOUT_SPCX {
+        let nn_raw = if id == POPOUT_BTC { s.btc_market.news.len() } else { s.spcx_market.news.len() }
+        let nn = if nn_raw > 3u64 { 3u64 } else { nn_raw }
+        let news_h: f32 = if nn == 0u64 { 0.0 } else { 26.0 + nn.to_f32() * 24.0 }
+        return (theme.POPOUT_W_LG, 356.0 + news_h)
+    }
+    if id == POPOUT_DISPLAY && s.monitors.len() > 0u64 {
+        let min_x: i64 = 1000000
+        let min_y: i64 = 1000000
+        let max_x: i64 = -1000000
+        let max_y: i64 = -1000000
+        let i: u64 = 0u64
+        while i < s.monitors.len() {
+            let mx = s.monitors[i].x
+            let my = s.monitors[i].y
+            let mw = s.monitors[i].logical_w
+            let mh = s.monitors[i].logical_h
+            if mx < min_x { min_x = mx }
+            if my < min_y { min_y = my }
+            if mx + mw > max_x { max_x = mx + mw }
+            if my + mh > max_y { max_y = my + mh }
+            i += 1u64
+        }
+        let sw = if max_x > min_x { (max_x - min_x).to_f32() } else { 2560.0 }
+        let sh = if max_y > min_y { (max_y - min_y).to_f32() } else { 1440.0 }
+        let pw: f32 = theme.POPOUT_W_MD
+        let inner_w = pw - (theme.PANEL_PAD * 2.0) - (theme.SPACE_MD * 2.0) - 8.0
+        let diag_h = inner_w * (sh / sw)
+        let ph_raw = diag_h + (theme.PANEL_PAD * 2.0) + theme.HEADER_ICON_BOX + theme.SECTION_GAP + 38.0
+        let ph = if ph_raw < 210.0 { 210.0 } else if ph_raw > 320.0 { 320.0 } else { ph_raw }
+        return (pw, ph)
+    }
+    popout_size(id)
+}
+
+priv fn draw_popout_body(s: BarState, mut v: ui.View<Msg>, p: u8) {
+    if p == POPOUT_GITHUB { draw_github_popout(mut v, s) }
+    else if p == POPOUT_STEAM { draw_steam_popout(mut v, s) }
+    else if p == POPOUT_EVOSYNC { draw_evosync_popout(mut v, s) }
+    else if p == POPOUT_WATCH { draw_watch_popout(mut v, s) }
+    else if p == POPOUT_SECMON { draw_secmon_popout(mut v, s) }
+    else if p == POPOUT_NETWORK { draw_network_popout(mut v, s) }
+    else if p == POPOUT_BLUETOOTH { draw_bluetooth_popout(mut v, s) }
+    else if p == POPOUT_DISPLAY { draw_display_popout(mut v, s) }
+    else if p == POPOUT_AUDIO { draw_audio_popout(mut v, s) }
+    else if p == POPOUT_WEATHER { draw_weather_popout(mut v, s) }
+    else if p == POPOUT_NOWPLAYING { draw_now_playing_popout(mut v, s) }
+    else if p == POPOUT_BTC { draw_market_popout(mut v, s, true) }
+    else if p == POPOUT_SPCX { draw_market_popout(mut v, s, false) }
+    else if p == POPOUT_CALENDAR { draw_calendar_popout(mut v, s) }
+}
+
+pub fn draw_popout_measure(s: BarState, mut v: ui.View<Msg>) {
+    let card_st = v.style(theme.popout_card_style(s.pal))
+    v.col("measure_vp", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("pop_measure_root", ui.Box { style: card_st, w: .Fill, h: .Hug }) { mut v =>
+            draw_popout_body(s, mut v, s.ctrl.active_popout)
+        }
+    }
+}
+
+priv fn is_fixed_viewport_popout(id: u8, s: BarState) -> bool {
+    if id == POPOUT_WATCH || id == POPOUT_WEATHER || id == POPOUT_DISPLAY { return true }
+    false
+}
+
+/// Measures intrinsic popout `(width, height)` headlessly (used by unit tests without a Wayland window).
+pub fn measure_popout_size(id: u8, s: BarState) -> (f32, f32) {
+    let (pw, fallback_h) = popout_size_for(id, s)
+    if is_fixed_viewport_popout(id, s) {
+        return (pw, fallback_h)
+    }
+    let sc = ui.Scene.open<Msg>(2048u64, pw, 1600.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(s, mut sh, ui.OutlineText {}, draw_popout_measure)
+    let root_id = ui.key("measure_vp").child("pop_measure_root")
+    match sc.rect_of(root_id) {
+        .Some(r) => {
+            if r.h >= 80.0 && r.h <= 1000.0 {
+                let exact_h = (r.h + 1.5).to_i64().to_f32()
+                return (pw, exact_h)
+            }
+            (pw, fallback_h)
+        },
+        .None => (pw, fallback_h),
+    }
+}
+
+/// Measures pixel-exact popout `(width, height)` using the live window's real TTF font metrics.
+pub fn measure_popout_size_live(id: u8, s: BarState, host_text: ui.engine.HostText) -> (f32, f32) needs { ui.WindowHost } {
+    let (pw, fallback_h) = popout_size_for(id, s)
+    if is_fixed_viewport_popout(id, s) {
+        return (pw, fallback_h)
+    }
+    let sc = ui.Scene.open<Msg>(2048u64, pw, 1600.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_host_text_with(s, mut sh, host_text, draw_popout_measure)
+    let root_id = ui.key("measure_vp").child("pop_measure_root")
+    match sc.rect_of(root_id) {
+        .Some(r) => {
+            if r.h >= 80.0 && r.h <= 1000.0 {
+                let exact_h = (r.h + 1.5).to_i64().to_f32()
+                return (pw, exact_h)
+            }
+            (pw, fallback_h)
+        },
+        .None => (pw, fallback_h),
+    }
+}
+
+pub fn draw_popout(s: BarState, mut v: ui.View<Msg>) {
+    let base_card = theme.popout_card_style(s.pal)
+    let card_st = if s.drag_ready {
+        v.style(ui.Style {
+            pad: base_card.pad,
+            radius: base_card.radius,
+            bg: base_card.bg,
+            border_w: 2.5,
+            border: .Some(s.pal.accent),
+            clip_children: true,
+        })
+    } else {
+        v.style(base_card)
+    }
+
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.DismissPopout)
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.DismissPopout)
+
+    let is_hug_canvas = s.ctrl.active_popout == POPOUT_EVOSYNC
+    if is_hug_canvas {
+        v.col("pop_wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.bar_pos == "bottom" {
+                v.col("pop_empty", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.on_click(Msg.DismissPopout)
+                }
+            }
+            v.stack("pop_card_stack", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.col("pop_root", ui.Box { style: card_st, w: .Fill, h: .Hug }) { mut v =>
+                    draw_popout_body(s, mut v, s.ctrl.active_popout)
+                }
+                if s.drag_ready {
+                    let hint_pill = v.style(ui.Style {
+                        pad: ui.Insets.xy(theme.SPACE_MD, 5.0),
+                        radius: theme.RADIUS_PILL,
+                        bg: .Some(s.pal.accent),
+                    })
+                    let hint_txt = v.style(theme.text_style(theme.on_fill(s.pal.accent, s.pal), theme.TYPE_BODY, true))
+                    v.col("drag_ov", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: theme.SPACE_LG, specified: true } }) { mut v =>
+                        v.row("hp", ui.Box { style: hint_pill, w: .Hug, h: .Hug }) { mut v =>
+                            v.text("ht", "Release to tile window", hint_txt)
+                        }
+                    }
+                }
+            }
+            if s.bar_pos != "bottom" {
+                v.col("pop_empty", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.on_click(Msg.DismissPopout)
+                }
+            }
+        }
+    } else {
+        v.stack("pop_wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("pop_root", ui.Box { style: card_st, w: .Fill, h: .Fill }) { mut v =>
+                draw_popout_body(s, mut v, s.ctrl.active_popout)
+            }
+            if s.drag_ready {
+                let hint_pill = v.style(ui.Style {
+                    pad: ui.Insets.xy(theme.SPACE_MD, 5.0),
+                    radius: theme.RADIUS_PILL,
+                    bg: .Some(s.pal.accent),
+                })
+                let hint_txt = v.style(theme.text_style(theme.on_fill(s.pal.accent, s.pal), theme.TYPE_BODY, true))
+                v.col("drag_ov", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: theme.SPACE_LG, specified: true } }) { mut v =>
+                    v.row("hp", ui.Box { style: hint_pill, w: .Hug, h: .Hug }) { mut v =>
+                        v.text("ht", "Release to tile window", hint_txt)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Renders a detached popout inside a native Hyprland tiling window (`--panel <slug>`).
+pub fn draw_detached_panel(s: BarState, mut v: ui.View<Msg>, pid: u8) {
+    let _ = v.width()
+    let _ = v.height()
+    let root_st = v.style(ui.Style {
+        pad: ui.Insets.all(theme.PANEL_PAD),
+        bg: .Some(s.pal.bg),
+        clip_children: true,
+    })
+
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
+
+    v.col_rev("det_root", s.ui_rev, ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+        draw_popout_body(s, mut v, pid)
+    }
+}
+
+/// Renders the transparent fullscreen wireframe drop-zone preview during drag-to-tile.
+pub fn draw_drop_wireframe(s: BarState, mut v: ui.View<Msg>) {
+    let dp = s.drop_preview
+    let pal = s.pal
+    if !dp.active || dp.rw <= 10.0 || dp.rh <= 10.0 {
+        v.rect("dw_empty", ui.Box { w: .Fill, h: .Fill })
+        return
+    }
+    let inset: f32 = theme.SPACE_XS
+    let bx = dp.rx + inset
+    let by = dp.ry + inset
+    let bw = if dp.rw > inset * 2.0 { dp.rw - inset * 2.0 } else { dp.rw }
+    let bh = if dp.rh > inset * 2.0 { dp.rh - inset * 2.0 } else { dp.rh }
+
+    let frame_st = v.style(ui.Style {
+        radius: pal.corner_radius,
+        bg: .Some(ui.Color.with_alpha(pal.accent, 0.10)),
+        border_w: 2.0,
+        border: .Some(pal.accent),
+    })
+    let pill_st = v.style(ui.Style {
+        pad: ui.Insets.xy(theme.SPACE_LG, theme.SPACE_SM),
+        radius: theme.RADIUS_PILL,
+        bg: .Some(ui.Color.with_alpha(pal.bg, 0.92)),
+        border_w: theme.BORDER_PANEL,
+        border: .Some(pal.accent),
+    })
+    let title_st = v.style(theme.title_style(pal))
+    let label = popout_title(s.ctrl.active_popout)
+
+    v.col_rev("dw_root", s.drop_rev, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("dw_pos", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            pad: ui.Insets { left: bx, top: by, right: 0.0, bottom: 0.0, specified: true },
+        }) { mut v =>
+            v.col("dw_box", ui.Box { style: frame_st, w: .Fixed(bw), h: .Fixed(bh), align: .Center, justify: .Center }) { mut v =>
+                v.row("dw_pill", ui.Box { style: pill_st, w: .Hug, h: .Hug }) { mut v =>
+                    v.text("dw_lbl", label, title_st)
+                }
+            }
+        }
+    }
+}
+
+/// Transparent click-catcher scrim behind open bar popouts for click-outside-to-dismiss.
+pub fn draw_dismiss_scrim(_s: BarState, mut v: ui.View<Msg>) {
+    v.rect("scrim", ui.Box { w: .Fill, h: .Fill })
+}

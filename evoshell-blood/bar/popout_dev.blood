@@ -1,0 +1,295 @@
+namespace bar
+
+priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
+    let pal = s.pal
+    let repo_st = v.style(theme.body_style(pal, true))
+    let path_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+    let clean_txt = v.style(theme.text_style(pal.green, theme.TYPE_BODY, false))
+
+    let user_hdr = if s.github.username.len() > 0u64 { "@${s.github.username}" } else { "GitHub" }
+    let dirty_n = s.github.dirty_repos.len().to_i64()
+    let has_dirty = false
+    let has_unpushed = false
+    let ci0: u64 = 0u64
+    while ci0 < s.github.dirty_repos.len() {
+        if s.github.dirty_repos[ci0].dirty_count > 0 { has_dirty = true }
+        if s.github.dirty_repos[ci0].unpushed > 0 { has_unpushed = true }
+        ci0 += 1u64
+    }
+
+    v.col("gh_pop", ui.Box { w: .Fill, h: .Hug, gap: theme.SECTION_GAP }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("hlw", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                v.on_click(Msg.OpenUrl { url: s.github.profile_url.clone() })
+                theme.panel_header_left<Msg>(mut v, "hl", "", user_hdr, "Contributions today", pal)
+            }
+            v.row("hr", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_SM, align: .Center }) { mut v =>
+                if has_dirty {
+                    theme.icon_btn<Msg>(mut v, "cm_all", "󰜘", theme.ICON_BTN_MD, theme.ICON_MD, pal.urgent, pal.bg, Msg.GithubCommitAll)
+                }
+                if has_unpushed {
+                    theme.icon_btn<Msg>(mut v, "ps_all", "󰁝", theme.ICON_BTN_MD, theme.ICON_MD, pal.accent, pal.bg, Msg.GithubPushAll)
+                }
+                theme.panel_header_badge<Msg>(mut v, "badge", "${s.github.today}", pal.accent, pal)
+            }
+        }
+
+        v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+            let day_unit = if s.github.streak == 1 { "day" } else { "days" }
+            theme.fieldset_stat_unit<Msg>(mut v, "st_str", "Streak", "${s.github.streak}", day_unit, pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_UNIT, pal)
+            theme.fieldset_stat_std<Msg>(mut v, "st_best", "Best day", "${s.github.best}", pal.accent, pal)
+            let d_col = if dirty_n > 0 { pal.accent } else { pal.green }
+            theme.fieldset_stat_std<Msg>(mut v, "st_dir", "Dirty repos", "${dirty_n}", d_col, pal)
+        }
+
+        // 30-day contribution heatmap strip (top pad matches Local repos's 6px legend offset below)
+        if s.github.cell_colors.len() > 0u64 {
+            v.row("heat", ui.Box {
+                w: .Fill,
+                h: .Hug,
+                gap: 2.5,
+                justify: .Center,
+                align: .Center,
+                pad: ui.Insets { left: 0.0, top: theme.SPACE_SM, right: 0.0, bottom: 0.0, specified: true },
+            }) { mut v =>
+                let ci: u64 = 0u64
+                while ci < s.github.cell_colors.len() {
+                    let col = ui.Color.from_rgb(s.github.cell_colors[ci], 1.0)
+                    let cell_st = v.style(ui.Style { radius: 2.0, bg: .Some(col) })
+                    v.rect("c_${ci}", ui.Box { style: cell_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+                    ci += 1u64
+                }
+            }
+        }
+
+        let g_rp = theme.open_fieldset<Msg>(mut v, "repos_fs", theme.CARD_GAP, false, pal)
+        if s.github.dirty_repos.len() == 0u64 {
+            v.text("clean", "All local repositories clean", clean_txt)
+        } else {
+            let lim = if s.github.dirty_repos.len() > 3u64 { 3u64 } else { s.github.dirty_repos.len() }
+            let ri: u64 = 0u64
+            while ri < lim {
+                let repo = s.github.dirty_repos[ri]
+                let rpath_c = repo.path.clone()
+                let both_pills = repo.dirty_count > 0 && repo.unpushed > 0
+                let max_name = if both_pills { 14u64 } else { 18u64 }
+                let max_path = if both_pills { 19u64 } else { 25u64 }
+                v.row("rp_${ri}", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_SM, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.col("rpl", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.text("rn", theme.truncate_utf8(repo.name, max_name), repo_st)
+                        v.text("rp", theme.truncate_utf8(shorten_home_path(repo.path, s.paths.home), max_path), path_st)
+                    }
+                    v.row("rpr", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
+                        if repo.dirty_count > 0 {
+                            theme.pill<Msg>(mut v, "pill_d", "${repo.dirty_count} unstaged", pal.urgent, true, pal)
+                        }
+                        if repo.unpushed > 0 {
+                            theme.pill<Msg>(mut v, "pill_p", "${repo.unpushed} unpushed", pal.accent, true, pal)
+                        }
+                        if repo.dirty_count > 0 {
+                            theme.icon_btn<Msg>(mut v, "bc", "󰜘", theme.ICON_BTN_SM, theme.ICON_SM, pal.urgent, pal.mantle, Msg.GithubCommitRepo { path: rpath_c })
+                        }
+                    }
+                }
+                ri += 1u64
+            }
+        }
+        theme.close_fieldset<Msg>(mut v, move g_rp, "Local repos", pal)
+    }
+}
+
+priv fn draw_evosync_popout(mut v: ui.View<Msg>, s: BarState) {
+    let pal = s.pal
+    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+    let st_tint = if s.evosync.paused { pal.yellow } else if s.evosync.syncing_count > 0 { pal.accent } else { pal.green }
+    let name_st = v.style(theme.body_style(pal, true))
+    let acc_ico_st = v.style(theme.icon_style(pal.fg, theme.ICON_MD))
+    let acc_n = s.evosync.accounts.len()
+    let cs_sub = if acc_n == 1u64 { "1 account connected" } else { "${acc_n} accounts connected" }
+    let (sz_num, sz_unit) = format_storage_parts(s.evosync.synced_bytes)
+
+    v.col("cs_pop", ui.Box { w: .Fill, h: .Hug, gap: theme.SECTION_GAP }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            theme.panel_header_left<Msg>(mut v, "hl", "󰋼", "EvoSync", cs_sub, pal)
+            theme.pill<Msg>(mut v, "st", if s.evosync.ok { s.evosync.status.clone() } else { "Offline" }, st_tint, false, pal)
+        }
+        v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+            theme.fieldset_stat_std<Msg>(mut v, "es_syn", "Synced", format_commas_i64(s.evosync.synced_files), pal.accent, pal)
+            let act_col = if s.evosync.syncing_count > 0 { pal.accent } else { pal.fg }
+            theme.fieldset_stat_std<Msg>(mut v, "es_act", "Syncing", "${s.evosync.syncing_count}", act_col, pal)
+            theme.fieldset_stat_unit<Msg>(mut v, "es_sz", "Size", sz_num, sz_unit, pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_UNIT, pal)
+        }
+        if s.evosync_cfg_pair.len() > 0u64 {
+            let pair_id = s.evosync_cfg_pair.clone()
+            let frow_st = v.style(theme.list_row_style(pal, true))
+            let g_fl = theme.open_fieldset<Msg>(mut v, "fld_fs", theme.ROW_GAP, false, pal)
+            v.row("fb", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                theme.action_btn<Msg>(mut v, "bk", "← Accounts", Msg.EvoSyncCloseFolders, pal)
+                v.text("fp", pair_id.clone(), sub_st)
+            }
+            v.col("fl_sc", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_XXS }) { mut v =>
+                if s.evosync_folders.len() == 0u64 {
+                    v.text("ef", "No folders listed", sub_st)
+                } else {
+                    let fi: u64 = 0u64
+                    while fi < s.evosync_folders.len() {
+                        let f = s.evosync_folders[fi]
+                        let pid_c = pair_id.clone()
+                        let fname = f.name.clone()
+                        let finc = f.included
+                        v.row("fd_${fi}", ui.Box { style: frow_st, w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                            v.on_click(Msg.EvoSyncToggleFolder { pair_id: pid_c, folder: fname, included: finc })
+                            v.text("fn", f.name.clone(), name_st)
+                            theme.pill<Msg>(mut v, "st", if finc { "Synced" } else { "Excluded" }, if finc { pal.green } else { pal.muted }, false, pal)
+                        }
+                        fi += 1u64
+                    }
+                }
+            }
+            theme.close_fieldset<Msg>(mut v, move g_fl, "Folders", pal)
+        } else {
+            let g_ac = theme.open_fieldset<Msg>(mut v, "acc_fs", theme.CARD_GAP, false, pal)
+            if s.evosync.accounts.len() == 0u64 {
+                v.text("empty", "No sync accounts reported", sub_st)
+            } else {
+                let ai: u64 = 0u64
+                while ai < s.evosync.accounts.len() {
+                    let a = s.evosync.accounts[ai]
+                    let pid_p = a.id.clone()
+                    let pid_o = a.id.clone()
+                    let pid_s = a.id.clone()
+                    let a_paused = a.paused
+                    let drive_url = "https://drive.google.com/drive/my-drive?authuser=${a.email}"
+                    let sub_txt = if a.paused {
+                        "Paused · ${format_storage_bytes(a.free_bytes)} free"
+                    } else {
+                        "${format_storage_bytes(a.free_bytes)} free"
+                    }
+                    v.row("acc_${ai}", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_MD, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.row("al", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center }) { mut v =>
+                            v.text("ic", "󰕓", acc_ico_st)
+                            v.col("at", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                                v.text("em", if a.email.len() > 0u64 { a.email.clone() } else { a.name.clone() }, name_st)
+                                v.text("fr", sub_txt, sub_st)
+                            }
+                        }
+                        v.row("ac", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
+                            theme.icon_btn<Msg>(
+                                mut v, "bp", if a_paused { "󰐊" } else { "󰏤" },
+                                theme.ICON_BTN_SM, theme.ICON_SM, if a_paused { pal.accent } else { pal.muted },
+                                pal.mantle, Msg.EvoSyncTogglePause { pair_id: pid_p, paused: a_paused },
+                            )
+                            theme.icon_btn<Msg>(mut v, "bo", "󰉋", theme.ICON_BTN_SM, theme.ICON_SM, pal.muted, pal.mantle, Msg.EvoSyncOpenFolder { pair_id: pid_o })
+                            theme.icon_btn<Msg>(mut v, "bd", "󰊶", theme.ICON_BTN_SM, theme.ICON_SM, pal.muted, pal.mantle, Msg.OpenUrl { url: drive_url })
+                            theme.icon_btn<Msg>(mut v, "bs", "󰒓", theme.ICON_BTN_SM, theme.ICON_SM, pal.muted, pal.mantle, Msg.EvoSyncOpenFolders { pair_id: pid_s })
+                        }
+                    }
+                    ai += 1u64
+                }
+            }
+            theme.close_fieldset<Msg>(mut v, move g_ac, "Accounts", pal)
+        }
+    }
+}
+
+priv fn secmon_sev_color(worst: str, open: i64, pal: theme.Palette) -> ui.Color {
+    if open <= 0 { return pal.accent }
+    if worst == "critical" || worst == "high" { return pal.urgent }
+    if worst == "medium" { return ui.Color.mix_srgb(pal.accent, pal.fg, 0.35) }
+    pal.fg
+}
+
+priv fn draw_secmon_popout(mut v: ui.View<Msg>, s: BarState) {
+    let pal = s.pal
+    let name_st = v.style(theme.body_style(pal, true))
+    let ok_st = v.style(theme.text_style(pal.green, theme.TYPE_LABEL, true))
+    let warn_st = v.style(theme.text_style(pal.yellow, theme.TYPE_LABEL, true))
+    let sec_sub = if s.secmon.attacks_24h > 0 {
+        "${format_commas_i64(s.secmon.attacks_24h)} attacks (24h)"
+    } else if s.secmon.severe_count > 0 {
+        "${s.secmon.severe_count} severe alerts"
+    } else {
+        "All systems clear"
+    }
+    let open_total = s.secmon.medium_count + s.secmon.severe_count
+    let has_r2 = s.secmon.has_cf || s.secmon.has_network || s.secmon.has_audit
+
+    v.col("sec_pop", ui.Box { w: .Fill, h: .Hug, gap: theme.SECTION_GAP }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("hlw", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                v.on_click(Msg.OpenUrl { url: s.secmon.report_url.clone() })
+                theme.panel_header_left<Msg>(mut v, "hl", "󰒃", "Security", sec_sub, pal)
+            }
+            v.row("hr", ui.Box { w: .Hug, h: .Hug, gap: theme.CARD_GAP, align: .Center }) { mut v =>
+                theme.action_btn<Msg>(mut v, "open_sec", "Report", Msg.OpenUrl { url: s.secmon.report_url.clone() }, pal)
+                theme.panel_header_badge<Msg>(mut v, "badge", "${open_total}", if s.secmon.severe_count > 0 { pal.urgent } else { pal.accent }, pal)
+            }
+        }
+
+        if s.secmon.targets.len() > 0u64 {
+            v.row("targets", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+                let ti: u64 = 0u64
+                while ti < s.secmon.targets.len() {
+                    let t = s.secmon.targets[ti]
+                    let tcol = secmon_sev_color(t.worst, t.open, pal)
+                    let turl = "${s.secmon.report_url}#${t.name}"
+                    theme.fieldset_stat_sub<Msg>(
+                        mut v, "tg_${ti}", t.name.clone(), "${t.open}", "", tcol,
+                        theme.STAT_BOX_H, theme.TYPE_KPI, .Some(Msg.OpenUrl { url: turl }), pal,
+                    )
+                    ti += 1u64
+                }
+            }
+        }
+
+        if has_r2 {
+            v.row("infra", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+                if s.secmon.has_cf {
+                    let ccol = secmon_sev_color(s.secmon.cf_worst, s.secmon.cf_open, pal)
+                    theme.fieldset_stat_sub<Msg>(
+                        mut v, "inf_cf", "CF", "${s.secmon.cf_open}", "", ccol,
+                        theme.STAT_BOX_H, theme.TYPE_KPI, .Some(Msg.OpenUrl { url: "${s.secmon.report_url}#cloudflare" }), pal,
+                    )
+                }
+                if s.secmon.has_network {
+                    let r_lbl = if s.secmon.net_radios == 1 { "1 radio" } else { "${s.secmon.net_radios} radios" }
+                    theme.fieldset_stat_sub<Msg>(
+                        mut v, "inf_net", "Network", "${s.secmon.net_online}/${s.secmon.net_total}", r_lbl, pal.accent,
+                        theme.STAT_BOX_H, theme.TYPE_KPI, .Some(Msg.OpenUrl { url: "${s.secmon.report_url}#network" }), pal,
+                    )
+                }
+                if s.secmon.has_audit {
+                    let ago_s = format_iso_ago(s.secmon.audit_at, s.now_sec)
+                    let au_val = if s.secmon.audit_ok { "${s.secmon.audit_open}" } else { "!" }
+                    let au_sub = if s.secmon.audit_ok { ago_s } else { "Failed" }
+                    let acol = if !s.secmon.audit_ok { pal.urgent } else { secmon_sev_color(s.secmon.audit_worst, s.secmon.audit_open, pal) }
+                    theme.fieldset_stat_sub<Msg>(
+                        mut v, "inf_au", "Audit", au_val, au_sub, acol,
+                        theme.STAT_BOX_H, theme.TYPE_KPI, .Some(Msg.OpenUrl { url: "${s.secmon.report_url}#audit" }), pal,
+                    )
+                }
+            }
+        } else if s.secmon.targets.len() == 0u64 {
+            v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+                theme.fieldset_stat_std<Msg>(mut v, "s_atk", "24h attacks", format_compact_i64(s.secmon.attacks_24h), pal.accent, pal)
+                theme.fieldset_stat_std<Msg>(mut v, "s_med", "Medium", "${s.secmon.medium_count}", if s.secmon.medium_count > 0 { pal.yellow } else { pal.green }, pal)
+                theme.fieldset_stat_std<Msg>(mut v, "s_sev", "High / Crit", "${s.secmon.severe_count}", if s.secmon.severe_count > 0 { pal.urgent } else { pal.green }, pal)
+            }
+        }
+
+        if s.secmon.hosts.len() > 0u64 {
+            let g_ap = theme.open_fieldset<Msg>(mut v, "apps_fs", theme.SPACE_XS, false, pal)
+            let lim = if s.secmon.hosts.len() > 6u64 { 6u64 } else { s.secmon.hosts.len() }
+            let hi: u64 = 0u64
+            while hi < lim {
+                let h = s.secmon.hosts[hi]
+                v.row("sh_${hi}", ui.Box { w: .Fill, h: .Fixed(22.0), justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.text("hn", h.name.clone(), name_st)
+                    v.text("ho", "${h.open} open (${h.worst})", if h.open > 0 { warn_st } else { ok_st })
+                }
+                hi += 1u64
+            }
+            theme.close_fieldset<Msg>(mut v, move g_ap, "Apps", pal)
+        }
+    }
+}

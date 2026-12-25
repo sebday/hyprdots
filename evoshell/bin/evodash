@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Toggle, open, or close the native Blood Dashboard (Shopify + Monitor + AI + Cloudflare).
+
+set -euo pipefail
+
+ROOT="${EVOSHELL_BLOOD_ROOT:-${HOME}/Projects/evoshell/evoshell-blood}"
+BIN="${ROOT}/.build/evodash"
+LOG="${EVODASH_LOG:-/tmp/evodash.log}"
+
+dash_pids() {
+	local pid exe
+	for pid in /proc/[0-9]*; do
+		exe="$(readlink "${pid}/exe" 2>/dev/null || true)"
+		if [[ "$exe" == "$BIN" || "$exe" == "${BIN} (deleted)" ]]; then
+			printf '%s\n' "${pid##*/}"
+		fi
+	done
+}
+
+close_dashboard() {
+	local pid
+	local found=0
+	while IFS= read -r pid; do
+		[[ -n "$pid" ]] || continue
+		found=1
+		kill "$pid" 2>/dev/null || true
+	done < <(dash_pids)
+	[[ "$found" -eq 1 ]]
+}
+
+open_dashboard() {
+	if [[ ! -x "$BIN" ]]; then
+		echo "evodash: missing ${BIN}" >&2
+		return 1
+	fi
+	if [[ -n "$(dash_pids)" ]]; then
+		return 0
+	fi
+	(
+		cd "$ROOT"
+		setsid "$BIN" >>"$LOG" 2>&1 </dev/null &
+	)
+}
+
+case "${1:-toggle}" in
+open)
+	open_dashboard
+	;;
+close)
+	close_dashboard || true
+	;;
+toggle)
+	if close_dashboard; then
+		exit 0
+	fi
+	open_dashboard
+	;;
+*)
+	echo "usage: evodash [toggle|open|close]" >&2
+	exit 1
+	;;
+esac

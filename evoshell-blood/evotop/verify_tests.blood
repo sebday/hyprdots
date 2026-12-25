@@ -1,0 +1,46 @@
+namespace evotop
+
+test "ring buffer wraps cleanly with zero allocs" {
+    let rb = RingBuf.new(4u64)
+    let before = std.perf.heap_allocs()
+    rb.push(10.0)
+    rb.push(20.0)
+    rb.push(30.0)
+    rb.push(40.0)
+    rb.push(50.0)
+    let after = std.perf.heap_allocs()
+    assert(after == before)
+    assert(rb.len() == 4u64)
+    assert(rb.get(0u64) == 20.0)
+    assert(rb.get(3u64) == 50.0)
+}
+
+test "snapshot stream batch populates hosts and warm history" {
+    let p = config.Paths {
+        home: "/home/seb",
+        evoshell_root: "/home/seb/Projects/evoshell/evoshell",
+        config_dir: "/home/seb/.config/evoshell",
+        state_dir: "/home/seb/.local/state/evoshell",
+        cache_dir: "/home/seb/.cache/evoshell",
+        theme_dir: "/home/seb/.themes/current",
+    }
+    let s = new_state(p, theme.default_palette())
+    let raw = "{\"interval_ms\":2000,\"history_len\":180,\"disk_warn_pct\":90,\"show_gpu\":true,\"hosts\":[{\"cfg\":{\"id\":\"shed\",\"label\":\"shed\",\"kind\":\"local\",\"allow_signals\":true},\"status\":\"online\",\"attempt\":0,\"error\":\"\",\"sample_count\":3,\"sample\":{\"host\":\"shed\",\"arch\":\"x86_64\",\"cpu_model\":\"E5-1620\",\"uptime\":1000,\"l1\":1.0,\"l5\":0.8,\"l15\":0.5,\"nprocs\":1,\"ts_ms\":1,\"cpu\":{\"total\":22.0,\"user\":15.0,\"sys\":7.0,\"iowait\":0.0,\"freq_mhz\":1200.0,\"temp_c\":40.0,\"watts\":null,\"cores\":[{\"id\":0,\"pct\":22.0,\"temp_c\":40.0}]},\"gpu\":null,\"mem\":{\"total\":1000,\"used\":500,\"avail\":500,\"cached\":100,\"free\":400,\"swap_total\":0,\"swap_used\":0},\"disks\":[],\"nets\":[],\"procs\":[{\"pid\":10,\"ppid\":1,\"user\":\"seb\",\"name\":\"brave\",\"cmd\":\"brave\",\"st\":\"S\",\"cpu\":10.0,\"mem\":100,\"mem_pct\":10.0,\"thr\":1,\"ni\":0,\"elap\":50,\"io_r\":0,\"io_w\":0,\"io_bps\":0.0}]},\"history\":{\"cap\":180,\"cpu_total\":[10.0,15.0,22.0],\"cpu_lower\":[3.0,5.0,7.0],\"mem_pct\":[50.0],\"net_rx\":[],\"net_tx\":[],\"tracked_iface\":\"\",\"cores\":[[10.0,22.0]]}}]}"
+    let parsed = try { std.json.Value.parse(raw)? } catch { _ => std.json.Value.Null }
+    let batch = StreamBatch {
+        events: [StreamEvent.Snapshot { data: parsed }],
+        disconnected: false,
+    }
+    let changed = apply_stream_batch(mut s, batch, 1000)
+    assert(changed)
+    assert(s.daemon_connected)
+    assert(s.hosts.len() == 1u64)
+    assert(s.hosts[0].cfg.id == "shed")
+    assert(s.hosts[0].history.cpu_total.len() == 3u64)
+    assert(s.hosts[0].sample.procs.len() == 1u64)
+
+    let cmds = ui.Cmds.new<Msg>()
+    update_state(mut s, Msg.SendTerm, 2000, mut cmds)
+    assert(s.pending_rpcs.len() == 1u64)
+    assert(s.pending_rpcs[0].method == "proc.signal")
+}

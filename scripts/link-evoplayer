@@ -3,7 +3,7 @@
 set -euo pipefail
 
 EVOPLAYER_ROOT="${EVOPLAYER_ROOT:-${HOME}/Projects/evoplayer}"
-EVOSHELL_ROOT="${EVOSHELL_ROOT:-${HOME}/Projects/hyprdots/evoshell}"
+EVOSHELL_ROOT="${EVOSHELL_ROOT:-${HOME}/Projects/evoshell/evoshell}"
 VENDOR_LINK="${EVOSHELL_ROOT}/vendor/evoplayer"
 
 if [[ ! -f "${EVOPLAYER_ROOT}/scripts/install" ]]; then

@@ -31,7 +31,7 @@
           "id": "evo.steam"
         },
         {
-          "id": "evo.cloudsync"
+          "id": "evo.evosync"
         },
         {
           "id": "evo.watch"
@@ -127,13 +127,22 @@
     ]
   },
   "dashboards": {
-    "openOnStart": [
-      "evo.shopify",
-      "evo.panels.player"
-    ]
+    "openOnStart": []
   },
   "disabledPlugins": [
-    "evo.grok"
+    "evo.grok",
+    "evo.bar",
+    "evo.power",
+    "evo.calculator",
+    "evo.dock",
+    "evo.osd",
+    "evo.sys.media.audio",
+    "evo.sys.clipboard",
+    "evo.sys.runner",
+    "evo.sys.menu",
+    "evo.settings",
+    "evo.sys.wallpaper",
+    "evo.sys.notifications"
   ],
   "shopify": {
     "timezone": "Europe/London",

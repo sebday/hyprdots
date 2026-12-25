@@ -1,0 +1,73 @@
+namespace config
+
+test "sanitize_https_url enforces https and strips trailing slashes" {
+    verify.property(.{ name: "https_url_guard", seed: 101u64, trials: 200u64 }) { mut t =>
+        let raw = t.ascii(48u64)
+        let out = sanitize_https_url(raw)
+        if out.len() == 0u64 {
+            true
+        } else {
+            out.starts_with("https://") && out.len() > 8u64 && !out.ends_with("/")
+        }
+    }
+}
+
+test "store_key_ok rejects prototype keys, slashes, and spaces" {
+    assert !store_key_ok("")
+    assert !store_key_ok("__proto__")
+    assert !store_key_ok("constructor")
+    assert !store_key_ok("prototype")
+    assert !store_key_ok("../etc")
+    assert !store_key_ok("a/b")
+    assert !store_key_ok(" TGS")
+    assert store_key_ok("TGS")
+    assert store_key_ok("IN")
+    assert store_key_ok("store_01-a.b")
+
+    verify.property(.{ name: "store_key_invariants", seed: 102u64, trials: 250u64 }) { mut t =>
+        let raw = t.ascii(72u64)
+        if !store_key_ok(raw) {
+            true
+        } else {
+            let ok_len = raw.len() >= 1u64 && raw.len() <= 64u64
+            let no_proto = raw != "__proto__" && raw != "constructor" && raw != "prototype"
+            let no_slash = !raw.contains("/") && !raw.contains(" ")
+            ok_len && no_proto && no_slash
+        }
+    }
+}
+
+test "parse_shopify_overlay preserves base defaults on partial or corrupt JSON" {
+    let base = ShopifyConfig {
+        api_url: "https://data.day.marketing",
+        timezone: "Europe/London",
+        poll_interval_min: 5,
+        stores: [StoreConfig { key: "TGS", title: "TGS" }],
+    }
+    let partial = parse_shopify_overlay(move base, "{\"notifications\":{\"output\":\"DP-1\"}}")
+    assert partial.api_url == "https://data.day.marketing"
+    assert partial.timezone == "Europe/London"
+    assert partial.poll_interval_min == 5
+    assert partial.stores.len() == 1u64
+
+    verify.property(.{ name: "overlay_never_loses_valid_defaults", seed: 103u64, trials: 200u64 }) { mut t =>
+        let junk = t.ascii(96u64)
+        let b = ShopifyConfig {
+            api_url: "https://data.day.marketing",
+            timezone: "Europe/London",
+            poll_interval_min: 5,
+            stores: [StoreConfig { key: "TGS", title: "TGS" }],
+        }
+        let res = parse_shopify_overlay(move b, junk)
+        res.api_url.starts_with("https://") && res.poll_interval_min >= 1 && res.poll_interval_min <= 60
+    }
+}
+
+test "plain_text preserves UTF-8 symbols like pound and strips control chars" {
+    assert plain_text("  £120\n\t", 16u64) == "£120"
+    verify.property(.{ name: "plain_text_utf8_safe", seed: 104u64, trials: 200u64 }) { mut t =>
+        let raw = t.utf8(64u64)
+        let out = plain_text(raw, 40u64)
+        out.len() <= 40u64
+    }
+}

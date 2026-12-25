@@ -1,0 +1,371 @@
+namespace bar
+
+priv fn draw_steam_popout(mut v: ui.View<Msg>, s: BarState) {
+    let pal = s.pal
+    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+    let name_st = v.style(theme.text_style(pal.fg, theme.TYPE_UNIT, true))
+    let play_st = v.style(theme.text_style(pal.accent, theme.TYPE_META, true))
+    let cover_frame = v.style(ui.Style {
+        radius: theme.RADIUS_SM,
+        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.06)),
+        clip_children: true,
+    })
+    let ph_ico_st = v.style(theme.icon_style(pal.muted, theme.ICON_XL))
+    let game_row_st = v.style(theme.list_row_style(pal, true))
+
+    v.col("stm_pop", ui.Box { w: .Fill, h: .Hug, gap: theme.SECTION_GAP }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("hlw", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                v.on_click(Msg.OpenSteam)
+                theme.panel_header_left<Msg>(mut v, "hl", "󰓓", "Steam", "Library", pal)
+            }
+            theme.action_btn<Msg>(mut v, "open_stm", "Open Steam", Msg.OpenSteam, pal)
+        }
+        v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+            theme.fieldset_stat_std<Msg>(mut v, "st_ins", "Installed", "${s.steam.installed_count}", pal.accent, pal)
+            theme.fieldset_stat_std<Msg>(mut v, "st_own", "Games", "${s.steam.owned_count}", pal.accent, pal)
+            theme.fieldset_stat_unit<Msg>(mut v, "st_tot", "Total time", "${s.steam.total_playtime_hrs}", "h", pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_UNIT, pal)
+        }
+        let g_rc = theme.open_fieldset<Msg>(mut v, "rec_fs", theme.SPACE_XS, false, pal)
+        if s.steam.games.len() == 0u64 {
+            v.text("none", "No recent games found", sub_st)
+        } else {
+            let lim = if s.steam.games.len() > 3u64 { 3u64 } else { s.steam.games.len() }
+            let gi: u64 = 0u64
+            while gi < lim {
+                if gi > 0u64 {
+                    theme.divider<Msg>(mut v, "sep_${gi}", pal)
+                }
+                let g = s.steam.games[gi]
+                let aid = g.appid.clone()
+                let cov_opt: Option<ui.ImageId> = if gi < s.steam_imgs.len() { s.steam_imgs[gi] } else { .None }
+                let when_s = format_last_played(g.last_played, s.now_sec)
+                v.row("g_${gi}", ui.Box { style: game_row_st, w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.on_click(Msg.LaunchSteamGame { appid: aid })
+                    v.row("gl", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center }) { mut v =>
+                        v.col("cov", ui.Box { style: cover_frame, w: .Fixed(84.0), h: .Fixed(84.0), align: .Center, justify: .Center }) { mut v =>
+                            match cov_opt {
+                                .Some(cid) => { v.image("im", ui.Size { w: 84.0, h: 84.0 }, cid) },
+                                .None => { v.text("ph", "󰓓", ph_ico_st) },
+                            }
+                        }
+                        v.col("gm", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+                            v.text("gn", theme.truncate_utf8(g.name, 22u64), name_st)
+                            v.row("gp", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_SM, align: .Center }) { mut v =>
+                                if when_s.len() > 0u64 {
+                                    theme.pill<Msg>(mut v, "gw", when_s, pal.fg, false, pal)
+                                }
+                                theme.pill<Msg>(mut v, "gh", "${g.playtime_hrs}h", pal.fg, false, pal)
+                            }
+                        }
+                    }
+                    v.text("pl", "▶", play_st)
+                }
+                gi += 1u64
+            }
+        }
+        theme.close_fieldset<Msg>(mut v, move g_rc, "Recent", pal)
+    }
+}
+
+priv fn draw_watch_row(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    trailing: str,
+    thumb_opt: Option<ui.ImageId>,
+    move click_msg: Msg,
+    row_st: ui.StyleId,
+    thumb_st: ui.StyleId,
+    ph_ico_st: ui.StyleId,
+    name_st: ui.StyleId,
+    sub_st: ui.StyleId,
+) {
+    v.row(key, ui.Box { style: row_st, w: .Fill, h: .Hug, gap: theme.SPACE_MD, justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.on_click(move click_msg)
+        v.col("th", ui.Box { style: thumb_st, w: .Fixed(56.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+            match thumb_opt {
+                .Some(tid) => { v.image("im", ui.Size { w: 56.0, h: 32.0 }, tid) },
+                .None => { v.text("ic", "󰿎", ph_ico_st) },
+            }
+        }
+        v.text_box("wn", title, .Fill, .Hug, name_st)
+        v.text("wk", trailing, sub_st)
+    }
+}
+
+priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
+    let pal = s.pal
+    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+    let row_st = v.style(theme.list_row_style(pal, true))
+    let thumb_st = v.style(ui.Style {
+        radius: theme.RADIUS_XS,
+        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.06)),
+        clip_children: true,
+    })
+    let ph_ico_st = v.style(theme.icon_style(pal.muted, theme.ICON_XS))
+    let name_st = v.style(theme.body_style(pal, true))
+    let hdr_sub = if s.watch.ok {
+        "${s.watch.tv_count} shows · ${s.watch.movie_count} films"
+    } else {
+        "Scanning /mnt/external/Videos..."
+    }
+
+    v.col("wt_pop", ui.Box { w: .Fill, h: .Fill, gap: theme.SECTION_GAP }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            theme.panel_header_left<Msg>(mut v, "hl", "󰿎", "Watch", hdr_sub, pal)
+            v.row("tabs", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_SM, align: .Center }) { mut v =>
+                let tv_on = s.watch_tab == 0u8
+                theme.tab_btn<Msg>(mut v, "tb_tv", "TV", tv_on, Msg.WatchSetTab { tab: 0u8 }, pal)
+                theme.tab_btn<Msg>(mut v, "tb_fl", "Films", !tv_on, Msg.WatchSetTab { tab: 1u8 }, pal)
+            }
+        }
+
+        if s.watch_tab == 0u8 && s.watch_show_idx >= 0 && s.watch_show_idx.to_u64() < s.watch.shows.len() {
+            let show = s.watch.shows[s.watch_show_idx.to_u64()]
+            if s.watch_season_idx >= 0 && s.watch_season_idx.to_u64() < show.seasons.len() {
+                let season = show.seasons[s.watch_season_idx.to_u64()]
+                v.row("bc", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    theme.action_btn<Msg>(mut v, "bk_s", "← ${show.name}", Msg.WatchSelectShow { idx: s.watch_show_idx }, pal)
+                    v.text("sn", season.name.clone(), sub_st)
+                }
+            } else {
+                let spath = show.path.clone()
+                v.row("bc", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    theme.action_btn<Msg>(mut v, "bk_a", "← Shows", Msg.WatchSelectShow { idx: -1 }, pal)
+                    theme.action_btn<Msg>(mut v, "pl_a", "▶ Play all", Msg.WatchPlayFolder { path: spath }, pal)
+                }
+            }
+        }
+
+        let box_lbl = if s.watch_tab == 1u8 {
+            "Films"
+        } else if s.watch_show_idx >= 0 && s.watch_show_idx.to_u64() < s.watch.shows.len() {
+            let sh_ref = s.watch.shows[s.watch_show_idx.to_u64()]
+            if s.watch_season_idx >= 0 && s.watch_season_idx.to_u64() < sh_ref.seasons.len() {
+                sh_ref.seasons[s.watch_season_idx.to_u64()].name.clone()
+            } else {
+                sh_ref.name.clone()
+            }
+        } else {
+            "TV shows"
+        }
+
+        let g_wt = theme.open_fieldset<Msg>(mut v, "wt_fs", 0.0, true, pal)
+        if !s.watch.ok {
+            v.col("ld", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: theme.SPACE_SM }) { mut v =>
+                v.text("t", "Loading local media library...", sub_st)
+                theme.action_btn<Msg>(mut v, "rf", "Refresh", Msg.WatchRefresh, pal)
+            }
+        } else if s.watch_tab == 1u8 {
+            v.scroll("fl_sc", ui.Box { w: .Fill, h: .Fill, gap: theme.SPACE_XXS }) { mut v =>
+                if s.watch.films.len() == 0u64 {
+                    v.text("ef", "No films found", sub_st)
+                } else {
+                    let fi: u64 = 0u64
+                    while fi < s.watch.films.len() {
+                        let f = s.watch.films[fi]
+                        let th: Option<ui.ImageId> = if fi < s.watch_imgs.len() { s.watch_imgs[fi] } else { .None }
+                        draw_watch_row(mut v, "fm_${fi}", theme.truncate_utf8(f.name, 22u64), "▶", th, Msg.WatchPlayFile { path: f.path.clone() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
+                        fi += 1u64
+                    }
+                }
+            }
+        } else if s.watch_show_idx >= 0 && s.watch_show_idx.to_u64() < s.watch.shows.len() {
+            let show = s.watch.shows[s.watch_show_idx.to_u64()]
+            if s.watch_season_idx >= 0 && s.watch_season_idx.to_u64() < show.seasons.len() {
+                let season = show.seasons[s.watch_season_idx.to_u64()]
+                v.scroll("ep_sc", ui.Box { w: .Fill, h: .Fill, gap: theme.SPACE_XXS }) { mut v =>
+                    let ei: u64 = 0u64
+                    while ei < season.episodes.len() {
+                        let ep = season.episodes[ei]
+                        let th: Option<ui.ImageId> = if ei < s.watch_imgs.len() { s.watch_imgs[ei] } else { .None }
+                        draw_watch_row(mut v, "ep_${ei}", theme.truncate_utf8(ep.name, 22u64), "▶", th, Msg.WatchPlayFile { path: ep.path.clone() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
+                        ei += 1u64
+                    }
+                }
+            } else {
+                v.scroll("se_sc", ui.Box { w: .Fill, h: .Fill, gap: theme.SPACE_XXS }) { mut v =>
+                    let si: u64 = 0u64
+                    while si < show.seasons.len() {
+                        let se = show.seasons[si]
+                        let th: Option<ui.ImageId> = if si < s.watch_imgs.len() { s.watch_imgs[si] } else { .None }
+                        draw_watch_row(mut v, "se_${si}", se.name.clone(), "${se.episodes.len()} eps", th, Msg.WatchSelectSeason { idx: si.to_i64() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
+                        si += 1u64
+                    }
+                }
+            }
+        } else {
+            v.scroll("sh_sc", ui.Box { w: .Fill, h: .Fill, gap: theme.SPACE_XXS }) { mut v =>
+                if s.watch.shows.len() == 0u64 {
+                    v.text("es", "No TV shows found", sub_st)
+                } else {
+                    let si: u64 = 0u64
+                    while si < s.watch.shows.len() {
+                        let sh = s.watch.shows[si]
+                        let scnt = sh.seasons.len()
+                        let tag = if scnt == 1u64 { "1s" } else { "${scnt}s" }
+                        let th: Option<ui.ImageId> = if si < s.watch_imgs.len() { s.watch_imgs[si] } else { .None }
+                        draw_watch_row(mut v, "sh_${si}", theme.truncate_utf8(sh.name, 20u64), tag, th, Msg.WatchSelectShow { idx: si.to_i64() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
+                        si += 1u64
+                    }
+                }
+            }
+        }
+        theme.close_fieldset<Msg>(mut v, move g_wt, box_lbl, pal)
+    }
+}
+
+priv fn draw_now_playing_popout(mut v: ui.View<Msg>, s: BarState) {
+    let pal = s.pal
+    let title_st = v.style(theme.text_style(pal.fg, theme.TYPE_TRACK, true))
+    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
+    let badge_st = v.style(ui.Style {
+        pad: ui.Insets.xy(theme.SPACE_MD, theme.RADIUS_XS),
+        radius: theme.RADIUS_LG,
+        bg: .Some(pal.mantle),
+        border_w: theme.BORDER_THIN,
+        border: .Some(pal.divider),
+    })
+    let badge_txt = v.style(theme.body_style(pal, false))
+    let art_frame = v.style(ui.Style {
+        radius: theme.RADIUS_MD,
+        bg: .Some(pal.mantle),
+        border_w: theme.BORDER_PANEL,
+        border: .Some(pal.accent),
+        clip_children: true,
+    })
+    let thumb_frame = v.style(ui.Style {
+        radius: theme.RADIUS_XS,
+        bg: .Some(pal.mantle),
+        border_w: theme.BORDER_THIN,
+        border: .Some(pal.divider),
+        clip_children: true,
+    })
+    let icon_big_st = v.style(theme.icon_style(pal.muted, theme.HEADER_ICON_PT))
+    let icon_sm_st = v.style(theme.icon_style(pal.muted, theme.ICON_MD))
+    let track_bg_st = v.style(ui.Style {
+        radius: theme.SPACE_XXS,
+        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.14)),
+    })
+    let track_fill_st = v.style(ui.Style {
+        radius: theme.SPACE_XXS,
+        bg: .Some(pal.accent),
+    })
+    let row_hover_st = v.style(theme.list_row_style(pal, true))
+    let row_title_st = v.style(theme.text_style(pal.fg, theme.TYPE_META, true))
+    let row_sub_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+
+    let np = s.now_playing
+    let track_title = if np.connected && np.title.len() > 0u64 { theme.truncate_utf8(np.title, 24u64) } else { "Nothing playing" }
+    let track_meta_raw = if np.connected && np.artist.len() > 0u64 && np.album.len() > 0u64 {
+        "${np.artist}  ·  ${np.album}"
+    } else if np.connected && np.artist.len() > 0u64 {
+        np.artist.clone()
+    } else {
+        "Evoplayer"
+    }
+    let track_meta = theme.truncate_utf8(track_meta_raw, 36u64)
+    let status_lbl = if !np.connected { "Offline" } else if np.playing { "Playing" } else { "Paused" }
+    let frac: f32 = if np.duration_sec > 0.1 {
+        let f = (np.position_sec / np.duration_sec).to_f32()
+        if f < 0.0 { 0.0 } else if f > 1.0 { 1.0 } else { f }
+    } else {
+        0.0
+    }
+    let avail_bar = v.width() - (theme.PANEL_PAD * 2.0) - 96.0 - theme.SPACE_LG
+    let bar_w: f32 = if avail_bar > 60.0 { avail_bar } else { 60.0 }
+    let fill_w: f32 = bar_w * frac
+
+    v.col("np_pop", ui.Box { w: .Fill, h: .Hug, gap: theme.SECTION_GAP }) { mut v =>
+        v.row("hero", ui.Box { w: .Fill, h: .Fixed(98.0), gap: theme.SPACE_LG, align: .Center }) { mut v =>
+            v.col("art", ui.Box { style: art_frame, w: .Fixed(96.0), h: .Fixed(96.0), align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.TogglePlayer)
+                match s.np_cover_img {
+                    .Some(img_id) => { v.image("cov", ui.Size { w: 96.0, h: 96.0 }, img_id) },
+                    .None => { v.text("ph", "󰎈", icon_big_st) },
+                }
+            }
+            v.col("meta", ui.Box { w: .Fill, h: .Fill, gap: theme.SPACE_SM, justify: .SpaceBetween }) { mut v =>
+                v.col("top", ui.Box { w: .Fill, h: .Hug, gap: theme.RADIUS_XS }) { mut v =>
+                    v.row("tr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: theme.CARD_GAP }) { mut v =>
+                        v.text("tt", track_title, title_st)
+                        v.row("st", ui.Box { style: badge_st, w: .Hug, h: .Hug }) { mut v =>
+                            v.on_click(Msg.TogglePlayer)
+                            v.text("sl", status_lbl, badge_txt)
+                        }
+                    }
+                    v.text("sub", track_meta, sub_st)
+                }
+                v.stack("prog", ui.Box { w: .Fill, h: .Fixed(theme.SPACE_XS) }) { mut v =>
+                    v.rect("pbg", ui.Box { style: track_bg_st, w: .Fill, h: .Fixed(theme.SPACE_XS) })
+                    if fill_w > 1.0 {
+                        v.rect("pfg", ui.Box { style: track_fill_st, w: .Fixed(fill_w), h: .Fixed(theme.SPACE_XS) })
+                    }
+                }
+                v.row("ctl", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_LG, justify: .Center, align: .Center }) { mut v =>
+                    theme.icon_btn<Msg>(mut v, "prev", "󰒮", theme.ICON_BTN_LG, theme.ICON_MD, pal.fg, pal.bg, Msg.PlaybackPrev)
+                    theme.icon_btn<Msg>(mut v, "play", if np.playing { "󰏤" } else { "󰐊" }, theme.ICON_BTN_LG, theme.ICON_LG, pal.fg, pal.bg, Msg.TogglePlayback)
+                    theme.icon_btn<Msg>(mut v, "next", "󰒭", theme.ICON_BTN_LG, theme.ICON_MD, pal.fg, pal.bg, Msg.PlaybackNext)
+                }
+            }
+        }
+
+        v.row("sc_stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+            let scr_s = if s.history.ok { format_commas_i64(s.history.scrobbles) } else { "—" }
+            let art_s = if s.history.ok { format_commas_i64(s.history.artists) } else { "—" }
+            let alb_s = if s.history.ok { format_commas_i64(s.history.albums) } else { "—" }
+            let trk_s = if s.history.ok { format_commas_i64(s.history.tracks) } else { "—" }
+            theme.fieldset_stat<Msg>(mut v, "sc_s", "Scrobbles", scr_s, pal.accent, theme.COMPACT_STAT_H, theme.TYPE_KPI_SM, pal)
+            theme.fieldset_stat<Msg>(mut v, "sc_a", "Artists", art_s, pal.accent, theme.COMPACT_STAT_H, theme.TYPE_KPI_SM, pal)
+            theme.fieldset_stat<Msg>(mut v, "sc_b", "Albums", alb_s, pal.accent, theme.COMPACT_STAT_H, theme.TYPE_KPI_SM, pal)
+            theme.fieldset_stat<Msg>(mut v, "sc_t", "Tracks", trk_s, pal.accent, theme.COMPACT_STAT_H, theme.TYPE_KPI_SM, pal)
+        }
+
+        let g_hs = theme.open_fieldset<Msg>(mut v, "hist_fs", theme.SPACE_XS, false, pal)
+        if s.history.rows.len() == 0u64 {
+            v.text("empty", "No recent scrobble history", sub_st)
+        } else {
+            let lim = if s.history.rows.len() > 3u64 { 3u64 } else { s.history.rows.len() }
+            let hi: u64 = 0u64
+            while hi < lim {
+                let row = s.history.rows[hi]
+                let r_path = row.path.clone()
+                let r_label_raw = if row.artist.len() > 0u64 && row.title.len() > 0u64 {
+                    "${row.artist} — ${row.title}"
+                } else if row.title.len() > 0u64 {
+                    row.title.clone()
+                } else {
+                    row.artist.clone()
+                }
+                let r_label = theme.truncate_utf8(r_label_raw, 30u64)
+                let r_album = theme.truncate_utf8(row.album, 32u64)
+                let thumb_opt: Option<ui.ImageId> = if hi < s.hist_imgs.len() { s.hist_imgs[hi] } else { .None }
+                v.row("hr_${hi}", ui.Box { style: row_hover_st, w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    if r_path.len() > 0u64 {
+                        v.on_click(Msg.PlayTrack { path: r_path })
+                    }
+                    v.row("hl", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center }) { mut v =>
+                        v.col("th", ui.Box { style: thumb_frame, w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v =>
+                            match thumb_opt {
+                                .Some(tid) => { v.image("im", ui.Size { w: 40.0, h: 40.0 }, tid) },
+                                .None => { v.text("ic", "󰎈", icon_sm_st) },
+                            }
+                        }
+                        v.col("tx", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_XXS }) { mut v =>
+                            v.text("t", r_label, row_title_st)
+                            if r_album.len() > 0u64 {
+                                v.text("a", r_album, row_sub_st)
+                            }
+                        }
+                    }
+                    if row.when.len() > 0u64 {
+                        v.text("tm", row.when.clone(), row_sub_st)
+                    }
+                }
+                hi += 1u64
+            }
+        }
+        theme.close_fieldset<Msg>(mut v, move g_hs, "History", pal)
+    }
+}

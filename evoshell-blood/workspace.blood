@@ -1,0 +1,3 @@
+Workspace {
+    members: ["config", "proc", "sys", "theme", "charts", "evodash", "core", "evoctl", "bar", "evoplayer", "evotop", "overlays", "lock"]
+}

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Clone, build, and install the EvoSync daemon used by the bar panel.
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+projects_dir="${PROJECTS_DIR:-$(dirname "$repo")}"
+EVOSYNC_ROOT="${EVOSYNC_ROOT:-${projects_dir}/evosync}"
+UNIT_DIR="${HOME}/.config/systemd/user/evosync.service.d"
+
+if [[ ! -d "${EVOSYNC_ROOT}/.git" ]]; then
+  echo "Cloning evosync into ${EVOSYNC_ROOT}..."
+  mkdir -p "$(dirname "$EVOSYNC_ROOT")"
+  git clone https://github.com/sebday/evosync.git "$EVOSYNC_ROOT"
+fi
+
+if [[ ! -f "${EVOSYNC_ROOT}/Makefile" ]]; then
+  echo "WARNING: evosync repo missing at ${EVOSYNC_ROOT}" >&2
+  exit 0
+fi
+
+make -C "$EVOSYNC_ROOT" install
+
+# Upstream unit starts ~/Projects/evosync. Point it at this checkout.
+mkdir -p "$UNIT_DIR"
+cat >"${UNIT_DIR}/override.conf" <<EOF
+[Service]
+ExecStart=
+ExecStart=${EVOSYNC_ROOT}/bin/evosync daemon
+EOF
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --user daemon-reload 2>/dev/null || true
+  systemctl --user enable evosync.service 2>/dev/null || true
+fi
+
+echo "installed evosync from ${EVOSYNC_ROOT}"

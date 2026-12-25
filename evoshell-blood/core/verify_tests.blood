@@ -1,0 +1,288 @@
+namespace core
+
+// ---- 1. Formal Model Checking of PanelRouter (Safety + Liveness + Refinement + Mutation Gates) ----
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum RouterAct {
+    SummonDash
+    SummonLauncher
+    ToggleDash
+    DismissAny
+    Lock
+    Unlock
+    PolkitBegin
+    PolkitFinish
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum RouterPred {
+    Locked
+    Unlocked
+    PolkitActive
+    PolkitSettled
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum RouterLaw {
+    UnlockStep
+    PolkitFinishStep
+}
+
+@derive(Copy, Eq)
+priv struct RouterModel {
+    allow_summon_when_locked_bug: bool,
+    keep_panel_on_lock_bug: bool,
+    stuck_locked_bug: bool,
+}
+
+impl verify.Named<RouterAct> for RouterModel {
+    fn action_name(_m: Self, a: RouterAct) -> str {
+        match a {
+            RouterAct.SummonDash => "summon_dash",
+            RouterAct.SummonLauncher => "summon_launcher",
+            RouterAct.ToggleDash => "toggle_dash",
+            RouterAct.DismissAny => "dismiss",
+            RouterAct.Lock => "lock",
+            RouterAct.Unlock => "unlock",
+            RouterAct.PolkitBegin => "polkit_begin",
+            RouterAct.PolkitFinish => "polkit_finish",
+        }
+    }
+}
+
+impl verify.Model<PanelRouter, RouterAct> for RouterModel {
+    fn init(_m: Self, mut out: Vec<PanelRouter>) {
+        out.push(PanelRouter.new())
+    }
+
+    fn actions(m: Self, s: PanelRouter, mut out: Vec<RouterAct>) {
+        if !s.locked && !s.polkit_active {
+            out.push(RouterAct.SummonDash)
+            out.push(RouterAct.SummonLauncher)
+            out.push(RouterAct.ToggleDash)
+            out.push(RouterAct.PolkitBegin)
+        } else if m.allow_summon_when_locked_bug && s.locked {
+            out.push(RouterAct.SummonDash)
+        }
+        if s.active_panel != PANEL_NONE {
+            out.push(RouterAct.DismissAny)
+        }
+        if !s.locked {
+            out.push(RouterAct.Lock)
+        } else if !m.stuck_locked_bug {
+            out.push(RouterAct.Unlock)
+        }
+        if s.polkit_active {
+            out.push(RouterAct.PolkitFinish)
+        }
+    }
+
+    fn step(m: Self, s: PanelRouter, a: RouterAct) -> Option<PanelRouter> {
+        let next = s
+        match a {
+            RouterAct.SummonDash => {
+                if m.allow_summon_when_locked_bug {
+                    next.active_panel = PANEL_DASHBOARD
+                    next.revision = (next.revision + 1u8) % 8u8
+                } else {
+                    if !next.summon(PANEL_DASHBOARD) { return .None }
+                }
+            },
+            RouterAct.SummonLauncher => { if !next.summon(PANEL_LAUNCHER) { return .None } },
+            RouterAct.ToggleDash => { if !next.toggle(PANEL_DASHBOARD) { return .None } },
+            RouterAct.DismissAny => { if !next.dismiss(PANEL_NONE) { return .None } },
+            RouterAct.Lock => {
+                if m.keep_panel_on_lock_bug {
+                    next.locked = true
+                    next.revision = (next.revision + 1u8) % 8u8
+                } else {
+                    if !next.lock() { return .None }
+                }
+            },
+            RouterAct.Unlock => { if !next.unlock() { return .None } },
+            RouterAct.PolkitBegin => { if !next.begin_polkit() { return .None } },
+            RouterAct.PolkitFinish => { if !next.finish_polkit() { return .None } },
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: PanelRouter, mut broken: Vec<verify.FailureId>) {
+        if s.active_panel > PANEL_MAX {
+            broken.push(verify.FailureId.invariant("panel_oob", verify.FailureKind.Custom("panel-oob")))
+        }
+        if s.locked && s.active_panel != PANEL_NONE {
+            broken.push(verify.FailureId.invariant("lock_exclusive", verify.FailureKind.Custom("panel-while-locked")))
+        }
+        if s.locked && s.polkit_active {
+            broken.push(verify.FailureId.invariant("lock_polkit", verify.FailureKind.Custom("polkit-while-locked")))
+        }
+        if s.polkit_active && s.active_panel != PANEL_NONE {
+            broken.push(verify.FailureId.invariant("polkit_exclusive", verify.FailureKind.Custom("panel-during-polkit")))
+        }
+    }
+}
+
+impl verify.Temporal<PanelRouter, RouterAct, RouterPred, RouterLaw> for RouterModel {
+    fn holds(_m: Self, p: RouterPred, s: PanelRouter) -> bool {
+        match p {
+            RouterPred.Locked => s.locked,
+            RouterPred.Unlocked => !s.locked,
+            RouterPred.PolkitActive => s.polkit_active,
+            RouterPred.PolkitSettled => !s.polkit_active,
+        }
+    }
+
+    fn law(_m: Self, a: RouterAct) -> Option<RouterLaw> {
+        match a {
+            RouterAct.Unlock => .Some(RouterLaw.UnlockStep),
+            RouterAct.PolkitFinish => .Some(RouterLaw.PolkitFinishStep),
+            _ => .None,
+        }
+    }
+
+    fn law_bit(_m: Self, l: RouterLaw) -> u8 {
+        match l {
+            RouterLaw.UnlockStep => 0u8,
+            RouterLaw.PolkitFinishStep => 1u8,
+        }
+    }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<RouterPred>>, mut fair: Vec<verify.Fairness<RouterLaw>>) {
+        props.push(verify.Property.LeadsTo { trigger: RouterPred.Locked, response: RouterPred.Unlocked })
+        props.push(verify.Property.LeadsTo { trigger: RouterPred.PolkitActive, response: RouterPred.PolkitSettled })
+        fair.push(verify.Fairness.Weak { law: RouterLaw.UnlockStep })
+        fair.push(verify.Fairness.Weak { law: RouterLaw.PolkitFinishStep })
+    }
+}
+
+@derive(Copy)
+priv struct RouterSut {
+    router: PanelRouter,
+}
+
+impl verify.Sut<PanelRouter, RouterAct> for RouterSut {
+    fn reset(mut s: RouterSut) { s.router = PanelRouter.new() }
+    fn observe(s: RouterSut) -> PanelRouter { s.router }
+    fn apply(mut s: RouterSut, a: RouterAct) fails { verify.Refused } {
+        let ok = match a {
+            RouterAct.SummonDash => s.router.summon(PANEL_DASHBOARD),
+            RouterAct.SummonLauncher => s.router.summon(PANEL_LAUNCHER),
+            RouterAct.ToggleDash => s.router.toggle(PANEL_DASHBOARD),
+            RouterAct.DismissAny => s.router.dismiss(PANEL_NONE),
+            RouterAct.Lock => s.router.lock(),
+            RouterAct.Unlock => s.router.unlock(),
+            RouterAct.PolkitBegin => s.router.begin_polkit(),
+            RouterAct.PolkitFinish => s.router.finish_polkit(),
+        }
+        if !ok { fail verify.Refused {} }
+    }
+}
+
+impl verify.Snapshot<PanelRouter> for RouterSut {
+    fn save(s: RouterSut) -> PanelRouter { s.router }
+    fn restore(mut s: RouterSut, move snap: PanelRouter) { s.router = snap }
+}
+
+test "PanelRouter model check: explore, liveness, refinement, and 3 mutation gates" {
+    let sp = verify.spec<RouterModel, PanelRouter, RouterAct>(RouterModel {
+        allow_summon_when_locked_bug: false,
+        keep_panel_on_lock_bug: false,
+        stuck_locked_bug: false,
+    })
+    let space = sp.explore(.{ name: "panel_router", deadlock: true })
+    sp.liveness(space, .{ name: "panel_router" })
+
+    let sut = RouterSut { router: PanelRouter.new() }
+    sp.refine(space, mut sut, .{ name: "panel_router_refine", max_stutter: 0 }) { x: PanelRouter => x }
+
+    let bad_summon = verify.spec<RouterModel, PanelRouter, RouterAct>(RouterModel {
+        allow_summon_when_locked_bug: true,
+        keep_panel_on_lock_bug: false,
+        stuck_locked_bug: false,
+    }).try_explore(.{ name: "router_bad_summon", deadlock: true }).verdict
+
+    let bad_lock = verify.spec<RouterModel, PanelRouter, RouterAct>(RouterModel {
+        allow_summon_when_locked_bug: false,
+        keep_panel_on_lock_bug: true,
+        stuck_locked_bug: false,
+    }).try_explore(.{ name: "router_bad_lock", deadlock: true }).verdict
+
+    let stuck_spec = verify.spec<RouterModel, PanelRouter, RouterAct>(RouterModel {
+        allow_summon_when_locked_bug: false,
+        keep_panel_on_lock_bug: false,
+        stuck_locked_bug: true,
+    })
+    let stuck_space = stuck_spec.explore(.{ name: "router_stuck_lock", deadlock: false })
+    let bad_live = stuck_spec.try_liveness(stuck_space, .{ name: "router_stuck_lock" })
+
+    verify.assert_all_break([
+        verify.breaks("summon_while_locked_caught", bad_summon, .{ op: .Some("lock_exclusive") }),
+        verify.breaks("panel_kept_on_lock_caught", bad_lock, .{ op: .Some("lock_exclusive") }),
+        verify.breaks("stuck_locked_caught", bad_live, .{ kind: .Some(.Liveness) }),
+    ])
+}
+
+// ---- 2. Property-Based Testing: HyprState + IPC Parser ----
+
+test "HyprState.apply_event never panics on arbitrary ASCII and maintains monitor bounds" {
+    let hs = HyprState.new()
+    assert hs.apply_event("workspace>>10")
+    assert hs.active_workspace == 10
+    assert hs.apply_event("focusedmon>>DP-1,4")
+    assert hs.focused_monitor == "DP-1" && hs.active_workspace == 4
+    assert hs.apply_event("activewindow>>dashboard,Dashboard")
+    assert hs.active_class == "dashboard" && hs.active_title == "Dashboard"
+    assert hs.apply_event("monitoradded>>DP-1")
+    assert hs.monitors.len() == 1u64
+    assert hs.apply_event("monitorremoved>>DP-1")
+    assert hs.monitors.len() == 0u64
+
+    verify.property(.{ name: "hypr_event_fuzz_safe", seed: 601u64, trials: 300u64 }) { mut t =>
+        let state = HyprState.new()
+        let raw = t.ascii(120u64)
+        let _ = state.apply_event(raw)
+        state.monitors.len() <= 16u64 && state.active_workspace >= -99 && state.active_workspace <= 999
+    }
+}
+
+priv layer FakeDaemonHost: DaemonHost {
+    fn launch_panel(_panel_id: u8) {}
+    fn close_panel(_panel_id: u8) {}
+    fn uptime_ms() -> i64 { 42 }
+}
+
+test "IPC parser & dispatch handle arbitrary input safely and round-trip over Unix.pair" {
+    provide { std.sys.Host, FakeDaemonHost } {
+        verify.property(.{ name: "ipc_parse_fuzz_safe", seed: 602u64, trials: 250u64 }) { mut t =>
+            let st = DaemonState.new()
+            let raw = t.ascii(128u64)
+            let reply = dispatch_ipc(mut st, parse_ipc_request(raw))
+            reply.starts_with("{") && reply.ends_with("\n")
+        }
+
+        // Real Unix socketpair round-trip through handle_connection
+        let st = DaemonState.new()
+        let pair_opt: Option<(std.os.Fd, std.os.Fd)> = try {
+            .Some(std.sys.Unix.pair()?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        match move pair_opt {
+            .Some((server_fd, client_fd)) => {
+                defer std.sys.Net.close_quiet(move client_fd)
+                let req: [u8] = "{\"cmd\":\"summon\",\"panel\":\"dashboard\"}\n"
+                let sent = try { std.sys.Net.send(client_fd, req)?; true } catch { std.sys.IoError { .. } => false }
+                assert sent
+                handle_connection(mut st, move server_fd)
+                assert st.router.active_panel == PANEL_DASHBOARD
+
+                let resp = std.bytes.Bytes.with_capacity(256u64)
+                let got = try { std.sys.Net.recv(client_fd, mut resp)? } catch { std.sys.IoError { .. } => 0u64 }
+                assert got > 0u64
+                let txt = try { std.bytes.to_str(resp.view_of())? } catch { std.Malformed { .. } => "" }
+                assert txt.contains("\"ok\":true") && txt.contains("\"dashboard\"")
+            },
+            .None => assert false,
+        }
+    }
+}

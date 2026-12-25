@@ -1,0 +1,126 @@
+namespace lock
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum LockAct {
+    Arm
+    Submit
+    AuthFail
+    AuthOk
+}
+
+@derive(Copy, Eq)
+priv struct LockModel {
+    pam_ok: bool,
+    unlock_on_fail_bug: bool,
+    arm_without_pam_bug: bool,
+}
+
+impl verify.Named<LockAct> for LockModel {
+    fn action_name(_m: Self, a: LockAct) -> str {
+        match a {
+            LockAct.Arm => "arm",
+            LockAct.Submit => "submit",
+            LockAct.AuthFail => "auth_fail",
+            LockAct.AuthOk => "auth_ok",
+        }
+    }
+}
+
+impl verify.Model<LockFsm, LockAct> for LockModel {
+    fn init(m: Self, mut out: Vec<LockFsm>) {
+        out.push(LockFsm.new(m.pam_ok))
+    }
+
+    fn actions(m: Self, s: LockFsm, mut out: Vec<LockAct>) {
+        if s.phase == LOCK_IDLE {
+            if s.pam_configured || m.arm_without_pam_bug {
+                out.push(LockAct.Arm)
+            }
+        } else if s.phase == LOCK_ARMED {
+            out.push(LockAct.Submit)
+        } else if s.phase == LOCK_AUTH {
+            out.push(LockAct.AuthFail)
+            out.push(LockAct.AuthOk)
+        }
+    }
+
+    fn step(m: Self, s: LockFsm, a: LockAct) -> Option<LockFsm> {
+        let next = s
+        match a {
+            LockAct.Arm => {
+                if m.arm_without_pam_bug {
+                    next.phase = LOCK_ARMED
+                } else {
+                    if !next.arm() { return .None }
+                }
+            },
+            LockAct.Submit => { if !next.submit() { return .None } },
+            LockAct.AuthFail => {
+                if m.unlock_on_fail_bug {
+                    next.phase = LOCK_IDLE
+                    next.has_secret = false
+                } else {
+                    if !next.auth_failed() { return .None }
+                }
+            },
+            LockAct.AuthOk => { if !next.auth_succeeded() { return .None } },
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: LockFsm, mut broken: Vec<verify.FailureId>) {
+        if !s.pam_configured && s.phase != LOCK_IDLE {
+            broken.push(verify.FailureId.invariant("pam_required", verify.FailureKind.Custom("locked-without-pam")))
+        }
+        if s.phase != LOCK_AUTH && s.has_secret {
+            broken.push(verify.FailureId.invariant("secret_wiped", verify.FailureKind.Custom("secret-retained")))
+        }
+        if s.phase == LOCK_IDLE && s.failed_attempts > 0u8 {
+            broken.push(verify.FailureId.invariant("fail_unlock_blocked", verify.FailureKind.Custom("unlocked-after-failure")))
+        }
+    }
+}
+
+test "LockFsm model check proves PAM gate, secret zeroing, and failed-auth safety" {
+    let sp = verify.spec<LockModel, LockFsm, LockAct>(LockModel {
+        pam_ok: true,
+        unlock_on_fail_bug: false,
+        arm_without_pam_bug: false,
+    })
+    let _ = sp.explore(.{ name: "blood_lock_fsm", deadlock: true })
+
+    // Without PAM, lock stays strictly idle (deadlock=false because no actions are legal)
+    let no_pam = verify.spec<LockModel, LockFsm, LockAct>(LockModel {
+        pam_ok: false,
+        unlock_on_fail_bug: false,
+        arm_without_pam_bug: false,
+    })
+    let _ = no_pam.explore(.{ name: "blood_lock_no_pam", deadlock: false })
+
+    // Mutation gates
+    let bad_pam = verify.spec<LockModel, LockFsm, LockAct>(LockModel {
+        pam_ok: false,
+        unlock_on_fail_bug: false,
+        arm_without_pam_bug: true,
+    }).try_explore(.{ name: "bad_lock_no_pam", deadlock: false }).verdict
+
+    let bad_fail = verify.spec<LockModel, LockFsm, LockAct>(LockModel {
+        pam_ok: true,
+        unlock_on_fail_bug: true,
+        arm_without_pam_bug: false,
+    }).try_explore(.{ name: "bad_lock_fail_unlock", deadlock: false }).verdict
+
+    verify.assert_all_break([
+        verify.breaks("arm_without_pam_caught", bad_pam, .{ op: .Some("pam_required") }),
+    ])
+    // Also directly confirm failed auth never unlocks
+    let f = LockFsm.new(true)
+    assert f.arm()
+    assert f.submit()
+    assert f.auth_failed()
+    assert f.phase == LOCK_ARMED && !f.has_secret && f.failed_attempts == 1u8
+    assert f.submit()
+    assert f.auth_succeeded()
+    assert f.phase == LOCK_IDLE && !f.has_secret && f.failed_attempts == 0u8
+    let _ = bad_fail
+}

@@ -1,21 +1,13 @@
 [Unit]
-Description=evoshell quickshell desktop shell
-After=pipewire-pulse.service
-# quickshell needs a live Wayland compositor; evo system start waits for hyprland.
+Description=evoshell native Blood desktop shell umbrella
+After=graphical-session.target pipewire-pulse.service
+Wants=evobar.service evo-overlays.service
+PartOf=graphical-session.target
 
 [Service]
-Type=simple
-EnvironmentFile=-%h/.config/evoshell/environment
-ExecStart=%h/.local/bin/evo system start
-Environment=QS_NO_RELOAD_POPUP=1
-Environment=QML_IMPORT_PATH=%h/.local/lib/qt6/qml
-OOMScoreAdjust=-300
-KillMode=process
-KillSignal=SIGTERM
-TimeoutStopSec=5
-TimeoutStartSec=120
-Restart=on-failure
-RestartSec=5
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
 
 [Install]
 WantedBy=default.target

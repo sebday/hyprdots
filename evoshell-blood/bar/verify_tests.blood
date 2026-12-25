@@ -1,0 +1,441 @@
+namespace bar
+
+// ---- 1. Formal Model Check of BarCtrl FSM ----
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum BarAct {
+    SwitchWs1
+    SwitchWs10
+    ToggleGithub
+    ToggleAudio
+    DismissPop
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum BarPred {
+    PopoutOpen
+    PopoutClosed
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum BarLaw {
+    DismissStep
+}
+
+@derive(Copy)
+priv struct BarModel {
+    oob_ws_bug: bool,
+    stuck_popout_bug: bool,
+}
+
+impl verify.Named<BarAct> for BarModel {
+    fn action_name(_m: Self, a: BarAct) -> str {
+        match a {
+            BarAct.SwitchWs1 => "switch_ws_1",
+            BarAct.SwitchWs10 => "switch_ws_10",
+            BarAct.ToggleGithub => "toggle_github",
+            BarAct.ToggleAudio => "toggle_audio",
+            BarAct.DismissPop => "dismiss_pop",
+        }
+    }
+}
+
+impl verify.Model<BarCtrl, BarAct> for BarModel {
+    fn init(_m: Self, mut out: Vec<BarCtrl>) {
+        out.push(BarCtrl.new())
+    }
+
+    fn actions(m: Self, s: BarCtrl, mut out: Vec<BarAct>) {
+        out.push(BarAct.SwitchWs1)
+        out.push(BarAct.SwitchWs10)
+        out.push(BarAct.ToggleGithub)
+        out.push(BarAct.ToggleAudio)
+        if s.active_popout != POPOUT_NONE && !m.stuck_popout_bug {
+            out.push(BarAct.DismissPop)
+        }
+    }
+
+    fn step(m: Self, s: BarCtrl, a: BarAct) -> Option<BarCtrl> {
+        let next = s
+        match a {
+            BarAct.SwitchWs1 => {
+                if m.stuck_popout_bug {
+                    next.active_ws = 1u8
+                    next.occupied_mask = next.occupied_mask | 1u16
+                } else {
+                    let _ = next.set_workspace(1u8, next.occupied_mask)
+                }
+            },
+            BarAct.SwitchWs10 => {
+                if m.oob_ws_bug {
+                    next.active_ws = 11u8
+                } else if m.stuck_popout_bug {
+                    next.active_ws = 10u8
+                    next.occupied_mask = next.occupied_mask | (1u16 << 9u16)
+                } else {
+                    let _ = next.set_workspace(10u8, next.occupied_mask)
+                }
+            },
+            BarAct.ToggleGithub => {
+                if m.stuck_popout_bug {
+                    next.active_popout = POPOUT_GITHUB
+                } else {
+                    let _ = next.toggle_popout(POPOUT_GITHUB)
+                }
+            },
+            BarAct.ToggleAudio => {
+                if m.stuck_popout_bug {
+                    next.active_popout = POPOUT_AUDIO
+                } else {
+                    let _ = next.toggle_popout(POPOUT_AUDIO)
+                }
+            },
+            BarAct.DismissPop => {
+                if !next.dismiss_popout() { return .None }
+            },
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: BarCtrl, mut broken: Vec<verify.FailureId>) {
+        if s.active_ws < 1u8 || s.active_ws > 10u8 {
+            broken.push(verify.FailureId.invariant("ws_bounds", verify.FailureKind.Custom("ws-oob")))
+        }
+        if s.active_popout > POPOUT_MAX {
+            broken.push(verify.FailureId.invariant("popout_bounds", verify.FailureKind.Custom("popout-oob")))
+        }
+        let bit: u16 = 1u16 << (s.active_ws - 1u8).to_u16()
+        if s.active_ws >= 1u8 && s.active_ws <= 10u8 && (s.occupied_mask & bit) == 0u16 {
+            broken.push(verify.FailureId.invariant("active_occupied", verify.FailureKind.Custom("active-not-in-mask")))
+        }
+    }
+}
+
+impl verify.Temporal<BarCtrl, BarAct, BarPred, BarLaw> for BarModel {
+    fn holds(_m: Self, p: BarPred, s: BarCtrl) -> bool {
+        match p {
+            BarPred.PopoutOpen => s.active_popout != POPOUT_NONE,
+            BarPred.PopoutClosed => s.active_popout == POPOUT_NONE,
+        }
+    }
+
+    fn law(_m: Self, a: BarAct) -> Option<BarLaw> {
+        match a {
+            BarAct.DismissPop => .Some(BarLaw.DismissStep),
+            _ => .None,
+        }
+    }
+
+    fn law_bit(_m: Self, _l: BarLaw) -> u8 { 0u8 }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<BarPred>>, mut fair: Vec<verify.Fairness<BarLaw>>) {
+        props.push(verify.Property.LeadsTo { trigger: BarPred.PopoutOpen, response: BarPred.PopoutClosed })
+        fair.push(verify.Fairness.Weak { law: BarLaw.DismissStep })
+    }
+}
+
+@derive(Copy)
+priv struct BarSut {
+    ctrl: BarCtrl,
+}
+
+impl verify.Sut<BarCtrl, BarAct> for BarSut {
+    fn reset(mut s: BarSut) { s.ctrl = BarCtrl.new() }
+    fn observe(s: BarSut) -> BarCtrl { s.ctrl }
+    fn apply(mut s: BarSut, a: BarAct) fails { verify.Refused } {
+        let ok = match a {
+            BarAct.SwitchWs1 => s.ctrl.set_workspace(1u8, s.ctrl.occupied_mask),
+            BarAct.SwitchWs10 => s.ctrl.set_workspace(10u8, s.ctrl.occupied_mask),
+            BarAct.ToggleGithub => s.ctrl.toggle_popout(POPOUT_GITHUB),
+            BarAct.ToggleAudio => s.ctrl.toggle_popout(POPOUT_AUDIO),
+            BarAct.DismissPop => s.ctrl.dismiss_popout(),
+        }
+        if !ok { fail verify.Refused {} }
+    }
+}
+
+impl verify.Snapshot<BarCtrl> for BarSut {
+    fn save(s: BarSut) -> BarCtrl { s.ctrl }
+    fn restore(mut s: BarSut, move snap: BarCtrl) { s.ctrl = snap }
+}
+
+test "BarCtrl model check: explore, liveness, refinement, and mutation gates" {
+    let sp = verify.spec<BarModel, BarCtrl, BarAct>(BarModel { oob_ws_bug: false, stuck_popout_bug: false })
+    let space = sp.explore(.{ name: "bar_ctrl", deadlock: true })
+    sp.liveness(space, .{ name: "bar_ctrl" })
+
+    let sut = BarSut { ctrl: BarCtrl.new() }
+    sp.refine(space, mut sut, .{ name: "bar_ctrl_refine", max_stutter: 0 }) { x: BarCtrl => x }
+
+    let bad_ws = verify.spec<BarModel, BarCtrl, BarAct>(BarModel { oob_ws_bug: true, stuck_popout_bug: false })
+        .try_explore(.{ name: "bar_bad_ws", deadlock: true }).verdict
+    let stuck_sp = verify.spec<BarModel, BarCtrl, BarAct>(BarModel { oob_ws_bug: false, stuck_popout_bug: true })
+    let stuck_space = stuck_sp.explore(.{ name: "bar_stuck_pop", deadlock: false })
+    let bad_live = stuck_sp.try_liveness(stuck_space, .{ name: "bar_stuck_pop" })
+
+    verify.assert_all_break([
+        verify.breaks("ws_oob_caught", bad_ws, .{ op: .Some("ws_bounds") }),
+        verify.breaks("stuck_popout_caught", bad_live, .{ kind: .Some(.Liveness) }),
+    ])
+}
+
+// ---- 2. Property-Based Testing: All 9 Tray Parsers ----
+
+test "parse_proc_net_dev excludes loopback and never panics on fuzz input" {
+    let sample = "Inter-|   Receive\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets\n    lo: 999999 10 0 0 0 0 0 0 888888 10 0 0 0 0 0 0\n  eth0: 12000 50 0 0 0 0 0 0 34000 20 0 0 0 0 0 0\n"
+    let (rx, tx) = parse_proc_net_dev(sample)
+    assert rx == 12000u64 && tx == 34000u64
+    assert format_rate_bps(0u64) == "0B"
+    assert format_rate_bps(2048u64) == "2K"
+    assert format_rate_bps(1572864u64) == "1.5M"
+
+    verify.property(.{ name: "proc_net_dev_fuzz", seed: 701u64, trials: 200u64 }) { mut t =>
+        let raw = t.ascii(160u64)
+        let (r, w) = parse_proc_net_dev(raw)
+        format_rate_bps(r).len() >= 2u64 && format_rate_bps(w).len() >= 2u64
+    }
+}
+
+test "all 9 tray parsers decode realistic payloads and never panic on fuzz input" {
+    let q = parse_stock_quote("[{\"close\":84000.0},{\"close\":84426.7}]", "BTC")
+    assert q.ok && q.price_text == "$84.4k" && q.tone == 1i8
+
+    let gh = parse_github_snapshot(
+        "{\"username\":\"sebday\",\"today\":30,\"streak\":25,\"best\":66,\"cells\":[{\"color\":\"#89b4fa\"},{\"color\":\"#cba6f7\"}]}",
+        "{\"ok\":true,\"repos\":[{\"name\":\"hyprdots\",\"path\":\"/home/seb/Projects/hyprdots\",\"branch\":\"blood\",\"dirtyCount\":5,\"unpushed\":0}]}",
+    )
+    assert gh.ok && gh.username == "sebday" && gh.today == 30 && gh.streak == 25 && gh.best == 66 && gh.cell_colors.len() == 2u64 && gh.dirty_repos.len() == 1u64
+
+    let stm = parse_steam_snapshot("{\"ok\":true,\"running\":true,\"installed_count\":3,\"owned_count\":79,\"total_playtime_min\":238748,\"download_bps\":0,\"played_games\":[{\"appid\":\"1213210\",\"name\":\"C&C\",\"last_played\":1797896739,\"playtime_min\":600,\"icon_path\":\"/tmp/c.jpg\"}]}")
+    assert stm.ok && stm.running && stm.installed_count == 3 && stm.total_playtime_hrs == 3979 && stm.games.len() == 1u64 && stm.games[0].playtime_hrs == 10
+    assert format_last_played(1797896739, 1797896739 + 2 * 86400 + 3600) == "2d ago"
+
+    let es = parse_evosync_snapshot("{\"ok\":true,\"status\":\"Idle\",\"paused\":false,\"syncedFiles\":42461,\"syncedBytes\":1269454244081,\"files\":[],\"accounts\":[{\"id\":\"home\",\"name\":\"Home\",\"email\":\"a@b.c\",\"state\":\"ready\",\"local\":\"/mnt/internal\",\"usedBytes\":1073741824,\"freeBytes\":20640430140817,\"totalBytes\":21990232555520,\"paused\":false}]}")
+    assert es.ok && es.status == "Idle" && es.synced_files == 42461 && es.syncing_count == 0 && es.accounts.len() == 1u64 && es.accounts[0].id == "home"
+    let (szn, szu) = format_storage_parts(1269454244081)
+    assert szn == "1.15" && szu == "TB"
+
+    let wt = parse_watch_snapshot("{\"ok\":true,\"tv\":[{\"name\":\"Archer\",\"path\":\"Videos/TV/Archer\",\"entries\":[{\"name\":\"Season 1\",\"kind\":\"dir\",\"entries\":[{\"name\":\"S01E01\",\"path\":\"Videos/TV/Archer/S01E01.m4v\"}]}]}],\"films\":[{\"name\":\"Heat\",\"path\":\"Videos/Films/Heat.mkv\"}]}")
+    assert wt.ok && wt.tv_count == 1 && wt.movie_count == 1 && wt.shows.len() == 1u64 && wt.shows[0].seasons.len() == 1u64 && wt.films.len() == 1u64
+
+    let sec = parse_secmon_snapshot("{\"ok\":true,\"attacks24h\":962,\"counts\":{\"high\":0,\"critical\":0,\"medium\":12},\"targets\":[{\"name\":\"shed\",\"open\":6,\"worst\":\"medium\"},{\"name\":\"laptop\",\"open\":6,\"worst\":\"medium\"},{\"name\":\"cloudflare\",\"open\":0,\"worst\":\"info\"}],\"network\":{\"summary\":{\"online\":16,\"total\":21,\"radioCount\":3}},\"audit\":{\"ok\":true,\"findingCount\":8,\"auditedAt\":\"2026-12-24T16:01:40Z\"},\"apps\":{\"hosts\":[{\"name\":\"seo\",\"open\":1,\"worst\":\"low\"}]}}")
+    assert sec.ok && sec.attacks_24h == 962 && sec.targets.len() == 2u64 && sec.has_cf && sec.has_network && sec.net_online == 16 && sec.net_radios == 3 && sec.has_audit && sec.audit_open == 8 && sec.hosts.len() == 1u64
+    assert format_iso_ago("2026-12-24T16:01:40Z", 1798129540) == "24m ago"
+
+    let mons = parse_hypr_monitors("[{\"name\":\"HDMI-A-1\",\"x\":2560,\"y\":-1440,\"width\":2560,\"height\":1440,\"refreshRate\":60.0,\"scale\":1.0,\"activeWorkspace\":{\"id\":10},\"focused\":true,\"disabled\":false}]", "[{\"id\":10,\"monitor\":\"HDMI-A-1\"}]")
+    assert mons.len() == 1u64 && mons[0].name == "HDMI-A-1" && mons[0].scale_pct == 100 && mons[0].active_ws == 10 && mons[0].ws_ids.len() == 1u64
+
+    let vol = parse_wpctl_volume("Volume: 0.20 [MUTED]")
+    assert vol.percent == 20 && vol.muted
+
+    let bt = parse_bluetooth_devices(
+        "Device AA:BB:CC:DD:EE:FF Sony WH-1000XM5\nDevice 5F:D7:4D:32:09:B8 5F-D7-4D-32-09-B8\n",
+        "Device AA:BB:CC:DD:EE:FF Sony WH-1000XM5\n",
+        "Powered: yes\n",
+        "{\"ok\":true,\"devices\":{\"5F:D7:4D:32:09:B8\":{\"label\":\"Samsung device\"}}}",
+    )
+    assert bt.powered && bt.devices.len() == 2u64 && bt.devices[0].connected && bt.devices[0].name == "Sony WH-1000XM5" && bt.devices[1].name == "Samsung device"
+    let bt_fb = parse_bluetooth_devices("Device 5F:D7:4D:32:09:B8 5F-D7-4D-32-09-B8\n", "", "Powered: yes\n", "")
+    assert bt_fb.devices.len() == 1u64 && bt_fb.devices[0].name == "Nearby device"
+    let bt_off = parse_bluetooth_devices("", "", "Powered: no\n", "")
+    assert !bt_off.powered
+
+    let np = parse_evoplayer_state("{\"id\":1,\"ok\":true,\"data\":{\"state\":\"playing\",\"title\":\"Angel\",\"artist\":\"Massive Attack\",\"album\":\"Mezzanine\",\"position\":191.0,\"duration\":378.0,\"position_label\":\"3:11\",\"duration_label\":\"6:18\"}}")
+    assert np.connected && np.playing && np.title == "Angel" && np.album == "Mezzanine"
+    assert format_commas_i64(1306) == "1,306" && format_commas_i64(510) == "510"
+    let hist = parse_scrobble_history(
+        "{\"artDir\":\"/tmp/art\",\"totals\":{\"scrobbles\":1306,\"artists\":510,\"albums\":225,\"tracks\":881},\"recent\":[{\"artist\":\"Massive Attack\",\"title\":\"Angel\",\"album\":\"Mezzanine\",\"at\":\"2026-12-24T14:24:00Z\",\"path\":\"/a\",\"art\":\"a.jpg\"},{\"artist\":\"Rufige Kru\",\"title\":\"Dark Metal\",\"album\":\"Goldie\",\"at\":\"2026-12-24T14:19:00Z\",\"path\":\"/b\",\"art\":\"b.jpg\"}]}",
+        "/a",
+        "Angel",
+    )
+    assert hist.ok && hist.scrobbles == 1306 && hist.rows.len() == 1u64 && hist.rows[0].title == "Dark Metal" && hist.rows[0].when == "14:19"
+
+    let wloc = parse_weather_location("{\"name\":\"Derby\",\"latitude\":52.92277,\"longitude\":-1.47663}")
+    assert wloc.name == "Derby" && wloc.has_coords
+    let wx = parse_open_meteo_weather(
+        "{\"current\":{\"temperature_2m\":12.1,\"apparent_temperature\":9.2,\"relative_humidity_2m\":84,\"wind_speed_10m\":20.8,\"weather_code\":3,\"is_day\":1},\"daily\":{\"time\":[\"2026-12-24\",\"2026-12-25\",\"2026-12-26\",\"2026-12-27\"],\"weather_code\":[3,3,61,3],\"temperature_2m_max\":[12.0,13.1,11.8,9.0],\"temperature_2m_min\":[6.0,11.9,5.1,3.2],\"sunrise\":[\"2026-12-24T08:17\"],\"sunset\":[\"2026-12-24T15:53\"]}}",
+        wloc,
+    )
+    assert wx.ok && wx.temp_c == 12 && wx.feels_c == 9 && wx.wind_kmh == 21 && wx.humidity == 84 && wx.sunrise == "08:17" && wx.sunset == "15:53" && wx.days.len() == 3u64 && wx.days[0].day_name == "Friday"
+
+    let mkt = parse_market_snapshot(
+        "{\"source\":\"Trading 212\",\"quote\":{\"price\":156.45},\"position\":{\"quantity\":9.0422,\"value\":1104.96,\"upnlPct\":12.92},\"bars\":[{\"date\":\"2026-11-25\",\"open\":118.4,\"high\":128.4,\"low\":112.9,\"close\":127.4},{\"date\":\"2026-12-24\",\"open\":155.0,\"high\":157.0,\"low\":154.0,\"close\":156.45}]}",
+        "{\"ok\":true,\"items\":[{\"title\":\"SpaceX Starship milestone\",\"source\":\"CNBC\",\"url\":\"https://cnbc.com/a\"}]}",
+        "SPCX",
+        "Trading 212",
+    )
+    assert mkt.ok && mkt.source == "Trading 212" && mkt.bars.len() == 2u64 && mkt.news.len() == 1u64
+    assert format_market_date("2026-11-29") == "Nov 29" && format_market_date("2026-12-04") == "Dec 4"
+    assert format_signed_pct2(12.9204) == "+12.92%" && format_signed_pct2(-35.0217) == "-35.02%"
+    assert format_qty_fixed(9.0422, 2) == "9.04" && format_qty_fixed(0.00737, 3) == "0.007"
+    assert ellipsize_ascii("Command & Conquer™ Remastered Collection", 20u64).ends_with("…")
+    assert ellipsize_ascii("Rufige Kru — Dark Metal (Goldie Mix)", 20u64).ends_with("…")
+
+    // Calendar date/ISO-week/month-step verification
+    assert is_leap_year(2024) && !is_leap_year(2026) && days_in_month(2024, 2) == 29 && days_in_month(2026, 2) == 28
+    let (ny1, nm1) = step_cal_month(2026, 12, 1)
+    assert ny1 == 2027 && nm1 == 1
+    let (ny2, nm2) = step_cal_month(2026, 1, -1)
+    assert ny2 == 2025 && nm2 == 12
+    let cal_wks = build_calendar_weeks(2026, 12, 2026, 12, 24)
+    assert cal_wks.len() == 6u64 && cal_wks[0].days.len() == 7u64 && cal_wks[3].days[3].day == 24 && cal_wks[3].days[3].is_today
+
+    let pid_chk: u8 = 1u8
+    while pid_chk <= POPOUT_MAX {
+        let sl = popout_slug(pid_chk)
+        assert sl.len() > 0u64 && parse_popout_slug(sl) == pid_chk && popout_title(pid_chk).len() > 0u64
+        pid_chk += 1u8
+    }
+
+    // DropPreview wireframe half-split geometry + preselect verification
+    let mrects = parse_monitor_rects("[{\"name\":\"DP-1\",\"x\":2560,\"y\":0,\"width\":3840,\"height\":2160,\"scale\":1.5,\"activeWorkspace\":{\"id\":1}}]")
+    let clis = parse_tiled_clients("[{\"address\":\"0xabc\",\"floating\":false,\"hidden\":false,\"workspace\":{\"id\":1},\"at\":[2560,0],\"size\":[2560,1440]}]")
+    let dp_l = compute_drop_preview(mrects, clis, 2700, 720)
+    assert dp_l.active && dp_l.split_dir == "l" && dp_l.target_addr == "0xabc" && dp_l.rx == 0.0 && dp_l.rw == 1280.0
+    let dp_r = compute_drop_preview(mrects, clis, 4900, 720)
+    assert dp_r.active && dp_r.split_dir == "r" && dp_r.rx == 1280.0 && dp_r.rw == 1280.0
+    let dp_u = compute_drop_preview(mrects, clis, 3840, 100)
+    assert dp_u.active && dp_u.split_dir == "u" && dp_u.ry == 0.0 && dp_u.rh == 720.0
+    let dp_d = compute_drop_preview(mrects, clis, 3840, 1340)
+    assert dp_d.active && dp_d.split_dir == "d" && dp_d.ry == 720.0 && dp_d.rh == 720.0
+
+    assert format_bar_clock(1798083300000000000, 0) == "Thu 24 03:35"
+
+    verify.property(.{ name: "tray_parsers_fuzz_safe", seed: 702u64, trials: 180u64 }) { mut t =>
+        let raw = t.ascii(140u64)
+        let _ = parse_github_snapshot(raw, raw)
+        let _ = parse_steam_snapshot(raw)
+        let _ = parse_evosync_snapshot(raw)
+        let _ = parse_watch_snapshot(raw)
+        let _ = parse_secmon_snapshot(raw)
+        let _ = parse_hypr_monitors(raw, raw)
+        let _ = parse_bluetooth_devices(raw, raw, raw, raw)
+        let _ = parse_open_meteo_weather(raw, wloc)
+        let _ = parse_radar_snapshot(raw)
+        let v = parse_wpctl_volume(raw)
+        v.percent >= 0 && v.percent <= 150
+    }
+}
+
+// ---- 3. Property-Based Layout Audit: Bar + All 9 Popout Panels ----
+
+priv layer FakeBarFeed: BarFeed {
+    fn read_optional(_path: str) -> Option<str> { .None }
+    fn read_bytes_optional(_path: str) -> Option<Vec<u8>> { .None }
+    fn write_optional(_path: str, _content: str) {}
+    fn load_palette(_theme_dir: str, _state_dir: str, _config_dir: str) -> theme.Palette { theme.default_palette() }
+    fn wall_ns() -> i64 { 1798083300000000000 }
+    fn zone_offset_sec(_wall_ns: i64) -> i64 { 0 }
+    fn query_evoplayer() -> str { "{\"id\":1,\"ok\":true,\"data\":{\"state\":\"playing\",\"title\":\"Angel\",\"artist\":\"Massive Attack\",\"album\":\"Mezzanine\",\"position\":191.0,\"duration\":378.0,\"position_label\":\"3:11\",\"duration_label\":\"6:18\"}}" }
+    fn evoplayer_rpc(_method: str) {}
+    fn query_scrobble_history(_evoshell_root: str) -> str { "{\"artDir\":\"/tmp\",\"totals\":{\"scrobbles\":1306,\"artists\":510,\"albums\":225,\"tracks\":881},\"recent\":[{\"artist\":\"Rufige Kru\",\"title\":\"Dark Metal\",\"album\":\"Goldie\",\"at\":\"2026-12-24T14:19:00Z\",\"path\":\"/b\",\"art\":\"b.jpg\"}]}" }
+    fn play_track(_path: str) {}
+    fn query_hypr_ws() -> (str, str) { ("{\"id\":10}", "[{\"id\":1},{\"id\":2},{\"id\":10}]") }
+    fn query_hypr_monitors() -> str { "[{\"name\":\"HDMI-A-1\",\"width\":2560,\"height\":1440,\"refreshRate\":60.0,\"scale\":1.0,\"focused\":true,\"disabled\":false}]" }
+    fn query_hypr_clients() -> str { "[]" }
+    fn switch_workspace(_ws: u8) {}
+    fn focus_monitor(_name: str) {}
+    fn query_wpctl_volume() -> str { "Volume: 0.40" }
+    fn wpctl_set_volume(_percent: i64, _unmute: bool) {}
+    fn wpctl_volume_delta(_delta: i64) {}
+    fn wpctl_toggle_mute() {}
+    fn query_steam(_evoshell_root: str) -> str { "{\"ok\":true,\"running\":true,\"installed_count\":3,\"owned_count\":79,\"download_bps\":0,\"played_games\":[{\"appid\":\"1213210\",\"name\":\"C&C\",\"playtime_min\":600}]}" }
+    fn open_steam(_evoshell_root: str) {}
+    fn launch_steam_game(_evoshell_root: str, _appid: str) {}
+    fn query_evosync(_evoshell_root: str) -> str { "{\"ok\":true,\"status\":\"Idle\",\"paused\":false,\"syncedFiles\":42461,\"syncedBytes\":1269454244081,\"files\":[],\"accounts\":[{\"id\":\"home\",\"name\":\"Home\",\"email\":\"a@b.c\",\"state\":\"ready\",\"local\":\"/mnt/internal\",\"usedBytes\":1073741824,\"freeBytes\":20640430140817,\"totalBytes\":21990232555520,\"paused\":false}]}" }
+    fn evosync_toggle_pause(_evoshell_root: str, _pair_id: str, _pause: bool) {}
+    fn evosync_open(_evoshell_root: str, _pair_id: str) {}
+    fn evosync_folders(_evoshell_root: str, _pair_id: str) -> str { "{\"ok\":true,\"folders\":[{\"name\":\"Documents\",\"path\":\"/mnt/internal/Documents\",\"included\":true}]}" }
+    fn evosync_set_folder(_evoshell_root: str, _pair_id: str, _folder: str, _include: bool) {}
+    fn trigger_watch_refresh(_evoshell_root: str, _home: str) {}
+    fn watch_play(_evoshell_root: str, _path: str, _is_folder: bool) {}
+    fn github_commit_repos(_evoshell_root: str, _paths: Vec<str>) {}
+    fn github_push_repos(_evoshell_root: str, _paths: Vec<str>) {}
+    fn trigger_github_dirty_refresh(_evoshell_root: str) {}
+    fn query_bluetooth(_evoshell_root: str) -> (str, str, str, str) { ("Device AA:BB:CC:DD:EE:FF Sony\n", "", "Powered: yes\n", "") }
+    fn set_bluetooth_power(_on: bool) {}
+    fn toggle_bt_device(_mac: str, _connect: bool) {}
+    fn save_shell_placement(_config_dir: str, _bar_out: str, _bar_pos: str, _notif_out: str, _notif_pos: str, _notif_align: str) {}
+    fn fetch_open_meteo(_lat: f64, _lon: f64) -> str {
+        "{\"current\":{\"temperature_2m\":12.1,\"apparent_temperature\":9.2,\"relative_humidity_2m\":84,\"wind_speed_10m\":20.8,\"weather_code\":3,\"is_day\":1},\"daily\":{\"time\":[\"2026-12-24\",\"2026-12-25\",\"2026-12-26\",\"2026-12-27\"],\"weather_code\":[3,3,61,3],\"temperature_2m_max\":[12.0,13.1,11.8,9.0],\"temperature_2m_min\":[6.0,11.9,5.1,3.2],\"sunrise\":[\"2026-12-24T08:17\"],\"sunset\":[\"2026-12-24T15:53\"]}}"
+    }
+    fn trigger_radar_refresh(_evoshell_root: str, _lat: f64, _lon: f64) {}
+    fn trigger_market_refresh(_evoshell_root: str, _is_btc: bool) {}
+    fn cursor_pos() -> (i64, i64, bool) { (0, 0, false) }
+    fn detach_panel_into_target(_slug: str, _ws_id: i64, _target_addr: str, _split_dir: str) {}
+    fn close_detached_panel(_slug: str) {}
+    fn open_url(_url: str) {}
+    fn toggle_dashboard() {}
+    fn toggle_player() {}
+}
+
+test "property-based layout audit: bar + all 14 popout panels pass lint_layout_frame" {
+    provide { FakeBarFeed } {
+        let p = config.Paths { home: "/tmp", evoshell_root: "/tmp", config_dir: "/tmp", state_dir: "/tmp", cache_dir: "/tmp", theme_dir: "/tmp" }
+        let s = load_bar_state(p)
+        s.btc = parse_stock_quote("[{\"close\":84000.0},{\"close\":84426.7}]", "BTC")
+        s.spcx = parse_stock_quote("[{\"close\":150.0},{\"close\":153.5}]", "SPCX")
+        s.github = parse_github_snapshot(
+            "{\"username\":\"sebday\",\"today\":35,\"streak\":25,\"best\":66,\"cells\":[{\"color\":\"#89b4fa\"},{\"color\":\"#cba6f7\"}]}",
+            "{\"ok\":true,\"repos\":[{\"name\":\"hyprdots\",\"path\":\"/home/seb/Projects/hyprdots\",\"branch\":\"blood\",\"dirtyCount\":10,\"unpushed\":1}]}",
+        )
+        s.secmon = parse_secmon_snapshot("{\"ok\":true,\"attacks24h\":1235,\"counts\":{\"high\":0,\"critical\":0,\"medium\":10},\"targets\":[{\"name\":\"shed\",\"open\":6,\"worst\":\"medium\"},{\"name\":\"laptop\",\"open\":2,\"worst\":\"low\"}],\"cf\":{\"open\":0,\"worst\":\"info\"},\"network\":{\"online\":16,\"total\":21,\"radios\":3},\"audit\":{\"ok\":true,\"open\":8,\"worst\":\"medium\",\"at\":\"2026-12-24T17:00:00Z\"},\"apps\":{\"hosts\":[{\"name\":\"seo\",\"open\":1,\"worst\":\"low\"}]}}")
+
+        // Prove measure_popout_size actually hits rect_of (never silently falls back)
+        s.ctrl.active_popout = POPOUT_NETWORK
+        let (_, net_h) = measure_popout_size(POPOUT_NETWORK, s)
+        assert net_h > 160.0 && net_h < 250.0
+        s.ctrl.active_popout = POPOUT_BLUETOOTH
+        s.bt = BluetoothSnapshot { powered: true, devices: [] }
+        let (_, bt0_h) = measure_popout_size(POPOUT_BLUETOOTH, s)
+        assert bt0_h > 90.0 && bt0_h < 130.0
+        let _ = s.ctrl.dismiss_popout()
+
+        // Audit all 14 popouts in FakeShell + lint_layout_frame + popout_size_for(@budget(0)) + exact layout measurement
+        let pid: u8 = 1u8
+        while pid <= POPOUT_MAX {
+            let _ = s.ctrl.toggle_popout(pid)
+            refresh_popout_data(mut s, pid)
+            let _ = popout_size_for(pid, s)
+            let (pw, ph) = measure_popout_size(pid, s)
+            let sc = ui.Scene.open<Msg>(2048u64, pw, ph)
+            let sh = ui.FakeShell {}
+            let _ = sc.step_with(s, mut sh, ui.OutlineText {}, draw_popout)
+            let findings = ui.lint_layout_frame(sc, ui.engine.FrameBuffers.new(), ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, pw, ph),
+                check_viewport_read: false,
+                check_text_below_6pt: true,
+            })
+            let bad = false
+            for f in findings {
+                match f.rule {
+                    .CanvasOverflow | .DuplicateSiblingKey | .TextBelow6pt | .ZeroSizeInteractive => { bad = true },
+                    _ => {},
+                }
+            }
+            assert sh.quads > 0u64 && sh.runs > 0u64 && !bad
+            pid += 1u8
+        }
+        let _ = s.ctrl.dismiss_popout()
+
+        verify.property(.{ name: "bar_layout_audit", seed: 703u64, trials: 30u64 }) { mut t =>
+            let w = t.uint_span(1280u64, 3840u64).to_f32()
+            let sc = ui.Scene.open<Msg>(1024u64, w, 28.0)
+            let sh = ui.FakeShell {}
+            let _ = sc.step_with(s, mut sh, ui.OutlineText {}, draw_bar)
+            let findings = ui.lint_layout_frame(sc, ui.engine.FrameBuffers.new(), ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, w, 28.0),
+                check_viewport_read: false,
+                check_text_below_6pt: true,
+            })
+            let bad = false
+            for f in findings {
+                match f.rule {
+                    .CanvasOverflow | .DuplicateSiblingKey | .TextBelow6pt | .ZeroSizeInteractive => { bad = true },
+                    _ => {},
+                }
+            }
+            sh.quads > 0u64 && sh.runs > 0u64 && !bad
+        }
+    }
+}

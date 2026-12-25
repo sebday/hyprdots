@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Remove trash, thumbnails, your temp files, clipboard history, bash history,
 # the ComfyUI log, Ghostty scrollback, rebuildable caches,
-# ~/.cursor/plans, and Grok and agy chats that are not open.
+# ~/.cursor/plans, ~/Downloads/screenshots, and Grok and agy chats that are not open.
 # Shader caches stay: Mesa, RADV, and Qt rebuild them on the next launch, and
 # games then recompile Vulkan shaders every start.
 # clean -f also vacuums the journal to 7 days and deletes older core dumps (sudo).
@@ -442,6 +442,7 @@ add "$trash/expunged" dir "$trash/expunged" "$(dir_size "$trash/expunged")"
 add "$cache/thumbnails" dir "$cache/thumbnails" "$(dir_size "$cache/thumbnails")"
 add "$HOME/.thumbnails" dir "$HOME/.thumbnails" "$(dir_size "$HOME/.thumbnails")"
 add "$HOME/.cursor/plans" dir "$HOME/.cursor/plans" "$(dir_size "$HOME/.cursor/plans")"
+add "$HOME/Downloads/screenshots" dir "$HOME/Downloads/screenshots" "$(dir_size "$HOME/Downloads/screenshots")"
 add "/tmp (your files)" tmp /tmp "$(tmp_size /tmp)"
 add "/var/tmp (your files)" tmp /var/tmp "$(tmp_size /var/tmp)"
 add "clipboard (pins kept)" clipboard clipboard "$(clipboard_size)"

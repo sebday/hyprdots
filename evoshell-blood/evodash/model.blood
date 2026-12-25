@@ -1,0 +1,954 @@
+namespace evodash
+
+// ---- Verified Dashboard Controller FSM ----
+// Phase: 0 = Idle, 1 = Loading, 2 = Ready, 3 = Error.
+@derive(Copy, Eq, Ord, Hash)
+pub struct DashCtrl {
+    pub phase: u8,
+    pub active_token: u8,
+    pub store_count: u8,
+    pub store_idx: u8,
+    pub focused_idx: u8,   // 255 = unfocused
+    pub sync_throttled: bool,
+}
+
+pub const UNFOCUSED: u8 = 255u8
+
+@budget(max_heap_allocs: 0)
+pub fn DashCtrl.new(store_count: u8) -> DashCtrl {
+    DashCtrl {
+        phase: 0u8,
+        active_token: 0u8,
+        store_count,
+        store_idx: 0u8,
+        focused_idx: UNFOCUSED,
+        sync_throttled: false,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DashCtrl.start_refresh(mut c: DashCtrl) -> bool {
+    if c.phase == 1u8 {
+        return false
+    }
+    c.phase = 1u8
+    c.active_token = (c.active_token + 1u8) % 4u8
+    c.sync_throttled = true
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DashCtrl.complete_ok(mut c: DashCtrl, token: u8, next_stores: u8) -> bool {
+    if c.phase != 1u8 || token != c.active_token {
+        return false
+    }
+    c.phase = 2u8
+    c.store_count = next_stores
+    if c.store_count == 0u8 {
+        c.store_idx = 0u8
+        c.focused_idx = UNFOCUSED
+    } else {
+        if c.store_idx >= c.store_count {
+            c.store_idx = 0u8
+        }
+        if c.focused_idx != UNFOCUSED && c.focused_idx >= c.store_count {
+            c.focused_idx = UNFOCUSED
+        }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DashCtrl.complete_err(mut c: DashCtrl, token: u8) -> bool {
+    if c.phase != 1u8 || token != c.active_token {
+        return false
+    }
+    c.phase = 3u8
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DashCtrl.step_store(mut c: DashCtrl, forward: bool) {
+    if c.store_count == 0u8 {
+        c.store_idx = 0u8
+        return
+    }
+    if forward {
+        c.store_idx = (c.store_idx + 1u8) % c.store_count
+    } else if c.store_idx == 0u8 {
+        c.store_idx = c.store_count - 1u8
+    } else {
+        c.store_idx = c.store_idx - 1u8
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DashCtrl.toggle_focus(mut c: DashCtrl, idx: u8) {
+    if idx >= c.store_count {
+        return
+    }
+    if c.focused_idx == idx {
+        c.focused_idx = UNFOCUSED
+    } else {
+        c.focused_idx = idx
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DashCtrl.expire_sync_cooldown(mut c: DashCtrl) {
+    c.sync_throttled = false
+}
+
+// ---- KPI & Formatting Helpers ----
+
+pub fn format_commas(n: i64) -> str {
+    let neg = n < 0
+    let v = if neg { -n } else { n }
+    let digits = "${v}"
+    let len = digits.len()
+    if len <= 3u64 {
+        return if neg { "-${digits}" } else { digits }
+    }
+    let out = if neg { "-" } else { "" }
+    let i: u64 = 0u64
+    while i < len {
+        let rem = len - i
+        if i > 0u64 && rem % 3u64 == 0u64 {
+            out.push_byte(44u8)
+        }
+        let b = digits.byte(i)
+        if b < 128u8 {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn format_usd_2dp(val: f64) -> str {
+    let neg = val < 0.0
+    let a = if neg { -val } else { val }
+    let cents = (a * 100.0 + 0.5).to_i64()
+    let whole = cents / 100
+    let frac = cents % 100
+    let frac_s = if frac < 10 { "0${frac}" } else { "${frac}" }
+    let sign = if neg && cents > 0 { "-" } else { "" }
+    let sym = "$"
+    "${sign}${sym}${format_commas(whole)}.${frac_s}"
+}
+
+pub fn format_revenue(val: f64, symbol: str) -> str {
+    let sym = if symbol.len() > 0u64 { symbol } else { "£" }
+    let neg = val < 0.0
+    let a = if neg { -val } else { val }
+    let sign = if neg { "-" } else { "" }
+    let rounded = (a + 0.5).to_i64()
+    "${sign}${sym}${format_commas(rounded)}"
+}
+
+pub fn format_money_or_dash(val: Option<f64>, symbol: str) -> str {
+    match val {
+        .Some(v) => if v > 0.0 { format_revenue(v, symbol) } else { "—" },
+        .None => "—",
+    }
+}
+
+pub fn format_pct(ratio: f64) -> str {
+    let pct = ratio * 100.0
+    let neg = pct < 0.0
+    let a = if neg { -pct } else { pct }
+    let tenths = (a * 10.0 + 0.5).to_i64()
+    let whole = tenths / 10
+    let frac = tenths % 10
+    let sign = if neg && tenths > 0 { "-" } else { "" }
+    "${sign}${whole}.${frac}%"
+}
+
+pub fn format_compact_count(n: i64) -> str {
+    let neg = n < 0
+    let a = if neg { -n } else { n }
+    let sign = if neg { "-" } else { "" }
+    if a >= 1000000000 {
+        let tenths = (a / 100000000)
+        return "${sign}${tenths / 10}.${tenths % 10}B"
+    }
+    if a >= 1000000 {
+        let tenths = (a / 100000)
+        return "${sign}${tenths / 10}.${tenths % 10}M"
+    }
+    if a >= 10000 {
+        let k = (a + 500) / 1000
+        return "${sign}${k}k"
+    }
+    if a >= 1000 {
+        let tenths = (a / 100)
+        return "${sign}${tenths / 10}.${tenths % 10}k"
+    }
+    "${sign}${a}"
+}
+
+pub fn format_bytes(b: i64) -> str {
+    if b <= 0 { return "0 B" }
+    if b >= 1073741824 {
+        let tenths = (b * 10) / 1073741824
+        return "${tenths / 10}.${tenths % 10} GB"
+    }
+    if b >= 1048576 {
+        let mb = (b + 524288) / 1048576
+        return "${mb} MB"
+    }
+    if b >= 1024 {
+        let kb = (b + 512) / 1024
+        return "${kb} KB"
+    }
+    "${b} B"
+}
+
+// Returns `(delta_text, tone)` where tone is `1` (up/good), `-1` (down/bad), `0` (flat).
+pub fn compute_delta(current: f64, prev: Option<f64>, higher_is_worse: bool) -> (str, i8) {
+    let p = match prev {
+        .Some(v) => v,
+        .None => return ("", 0i8),
+    }
+    let abs_p = if p < 0.0 { -p } else { p }
+    if abs_p < 0.000000001 {
+        if current > 0.0 {
+            return ("", if higher_is_worse { -1i8 } else { 1i8 })
+        }
+        return ("", 0i8)
+    }
+    let pct = ((current - p) / p) * 100.0
+    let rounded = (pct + (if pct >= 0.0 { 0.5 } else { -0.5 })).to_i64()
+    if rounded == 0 {
+        return ("0%", 0i8)
+    }
+    let text = if rounded > 0 { "+${rounded}%" } else { "${rounded}%" }
+    let bad = if higher_is_worse { rounded > 0 } else { rounded < 0 }
+    (text, if bad { -1i8 } else { 1i8 })
+}
+
+pub fn count_label(n: i64, singular: str, plural: str) -> str {
+    let word = if n == 1 { singular } else { plural }
+    "${format_commas(n)} ${word}"
+}
+
+// ---- Data Models ----
+
+pub struct KpiCard {
+    pub id: str,
+    pub label: str,
+    pub value: str,
+    pub delta: str,
+    pub compare: str,
+    pub tone: i8,
+    pub url: str,
+}
+
+pub struct StoreData {
+    pub key: str,
+    pub title: str,
+    pub ok: bool,
+    pub error: str,
+    pub symbol: str,
+    pub orders_today: i64,
+    pub revenue_today: f64,
+    pub sessions_today: i64,
+    pub cos_today: str,
+    pub spend_today: Option<f64>,
+    pub cards: Vec<KpiCard>,
+    pub bars: Vec<charts.ChartPoint>,
+    pub prev_bars: Vec<charts.ChartPoint>,
+    pub chart_hero: str,
+    pub chart_compare: str,
+    pub chart_delta: str,
+    pub chart_tone: i8,
+    pub range_cur: str,
+    pub range_prev: str,
+}
+
+pub struct ShopifySnapshot {
+    pub stores: Vec<StoreData>,
+    pub error: str,
+}
+
+pub struct MonitorSnapshot {
+    pub ok: bool,
+    pub error: str,
+    pub apps_pill: str,
+    pub scraping_pill: str,
+    pub apps: Vec<KpiCard>,
+    pub scraping: Vec<KpiCard>,
+}
+
+pub struct CloudflareSnapshot {
+    pub ok: bool,
+    pub account_id: str,
+    pub zone_requests: i64,
+    pub worker_requests: i64,
+    pub r2_bytes: i64,
+    pub r2_objects: i64,
+    pub d1_reads: i64,
+    pub ai_neurons: i64,
+    pub ai_free_neurons: i64,
+    pub spend_usd: f64,
+    pub workers: i64,
+    pub pages: i64,
+    pub buckets: i64,
+    pub databases: i64,
+    pub namespaces: i64,
+    pub queues: i64,
+}
+
+pub struct UsageSnapshot {
+    pub ok: bool,
+    pub tokens_total: i64,
+    pub cursor_left_pct: i64,
+    pub grok_days_left: i64,
+    pub usage_period_end: str,
+    pub gemini_week_pct: i64,
+    pub gemini_week_reset: str,
+    pub gemini_5h_pct: i64,
+    pub gemini_5h_reset: str,
+    pub claude_week_pct: i64,
+    pub claude_week_reset: str,
+    pub claude_5h_pct: i64,
+    pub claude_5h_reset: str,
+    pub daily_bars: Vec<f64>,
+    pub daily_dates: Vec<str>,
+}
+
+pub fn days_until_iso(iso: str, now_ns: i64) -> i64 {
+    let trimmed = iso.trim()
+    if trimmed.len() == 0u64 {
+        return -1
+    }
+    let ts = try {
+        std.time.parse_rfc3339(trimmed)?
+    } catch {
+        std.Malformed { .. } => return -1,
+    }
+    let diff = ts.ns - now_ns
+    if diff <= 0 {
+        return 0
+    }
+    let day_ns: i64 = 86400000000000
+    (diff + day_ns - 1) / day_ns
+}
+
+pub fn reset_remain_label(iso: str, now_ns: i64) -> str {
+    let trimmed = iso.trim()
+    if trimmed.len() == 0u64 {
+        return ""
+    }
+    let ts = try {
+        std.time.parse_rfc3339(trimmed)?
+    } catch {
+        std.Malformed { .. } => return "",
+    }
+    let diff = ts.ns - now_ns
+    if diff <= 0 {
+        return ""
+    }
+    let sec_ns: i64 = 1000000000
+    let total_sec = (diff + sec_ns - 1) / sec_ns
+    if total_sec >= 48 * 3600 {
+        return ""
+    }
+    let hours = total_sec / 3600
+    let minutes = (total_sec % 3600) / 60
+    let seconds = total_sec % 60
+    if hours >= 1 {
+        return if minutes > 0 { "${hours}h ${minutes}m" } else { "${hours}h" }
+    }
+    if minutes >= 1 {
+        return if seconds > 0 { "${minutes}m ${seconds}s" } else { "${minutes}m" }
+    }
+    let s = if seconds > 0 { seconds } else { 1 }
+    "${s}s"
+}
+
+pub fn days_left_pill(days: i64) -> str {
+    if days < 0 {
+        return ""
+    }
+    if days == 1 {
+        return "1 day"
+    }
+    "${days} days"
+}
+
+// ---- JSON Parsers ----
+
+priv fn json_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => x.as_f64(),
+        .None => .None,
+    }
+}
+
+priv fn json_i64(v: std.json.Value, key: str) -> Option<i64> {
+    match v.get_view(key) {
+        .Some(x) => {
+            match x.as_i64() {
+                .Some(n) => .Some(n),
+                .None => {
+                    match x.as_f64() {
+                        .Some(f) => .Some((f + (if f >= 0.0 { 0.5 } else { -0.5 })).to_i64()),
+                        .None => .None,
+                    }
+                },
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn json_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => x.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn parse_bars(v: std.json.Value, key: str) -> Vec<charts.ChartPoint> {
+    let out: Vec<charts.ChartPoint> = []
+    let arr = match v.get_view(key) {
+        .Some(a) => a,
+        .None => return out,
+    }
+    if !arr.is_array() {
+        return out
+    }
+    let n = arr.len()
+    let limit = if n > 400u64 { 400u64 } else { n }
+    let i: u64 = 0u64
+    while i < limit {
+        match arr.at_view(i) {
+            .Some(item) => {
+                let d = config.plain_text(json_str(item, "date"), 16u64)
+                let raw_val = json_f64(item, "value") ?? 0.0
+                let val = if raw_val < 0.0 { 0.0 } else { raw_val }
+                out.push(charts.ChartPoint { date: d, value: val })
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn range_text(bars: Vec<charts.ChartPoint>) -> str {
+    if bars.len() == 0u64 {
+        return ""
+    }
+    let first = charts.format_short_day(bars[0].date)
+    let last = charts.format_short_day(bars[bars.len() - 1u64].date)
+    if first.len() == 0u64 || last.len() == 0u64 {
+        return ""
+    }
+    if first == last { first } else { "${first} – ${last}" }
+}
+
+priv fn parse_store_payload(key: str, title: str, p: view std.json.Value) -> StoreData {
+    let sym = config.plain_text(json_str(p, "symbol"), 4u64)
+    let symbol = if sym.len() > 0u64 { sym } else { "£" }
+    let bars = parse_bars(p, "bars")
+    let prev_bars: Vec<charts.ChartPoint> = match p.get_view("prevDaily") {
+        .Some(pd) => parse_bars(pd, "revenue"),
+        .None => [],
+    }
+    let td = match p.get_view("todayDetail") {
+        .Some(v) => v,
+        .None => p,
+    }
+    let rev = json_f64(td, "revenue") ?? (json_f64(p, "revenue") ?? 0.0)
+    let orders = json_i64(td, "orders") ?? (json_i64(p, "orders") ?? 0)
+    let sessions = json_i64(td, "sessions") ?? 0
+    let cos_raw = config.plain_text(json_str(td, "cos"), 16u64)
+    let cos = if cos_raw.len() > 0u64 { cos_raw } else { "—" }
+    let spend = json_f64(td, "spend")
+    let date_s = json_str(td, "date")
+    let ok = date_s.len() > 0u64 || bars.len() > 0u64 || rev > 0.0 || orders > 0
+    let err = if ok { "" } else {
+        let t = config.plain_text(json_str(p, "text"), 120u64)
+        if t.len() > 0u64 { t } else { "No data" }
+    }
+
+    let prev_rev: Option<f64> = .None
+    let prev_cos: Option<f64> = .None
+    let prev_sess: Option<f64> = .None
+    let prev_spend: Option<f64> = .None
+    match td.get_view("prev") {
+        .Some(pv) => {
+            if pv.is_object() {
+                prev_rev = json_f64(pv, "revenue")
+                prev_cos = json_f64(pv, "cos")
+                prev_sess = json_f64(pv, "sessions")
+                prev_spend = json_f64(pv, "spend")
+            }
+        },
+        .None => {},
+    }
+
+    let store_url = if key == "TGS" { "https://monitor.day.technology/tgs/dashboard/" } else { "" }
+    let rev_d = compute_delta(rev, prev_rev, false)
+    let rev_cmp = match prev_rev { .Some(v) => "vs ${format_revenue(v, symbol)}", .None => "" }
+
+    let cos_ratio: f64 = match spend {
+        .Some(sp) => if rev > 0.0 { sp / rev } else { 0.0 },
+        .None => 0.0,
+    }
+    let cos_d = compute_delta(cos_ratio, prev_cos, true)
+    let cos_cmp = match prev_cos { .Some(v) => "vs ${format_pct(v)}", .None => "" }
+
+    let sess_d = compute_delta(sessions.to_f64(), prev_sess, false)
+    let sess_cmp = match prev_sess { .Some(v) => "vs ${format_commas((v + 0.5).to_i64())}", .None => "" }
+
+    let spend_v = spend ?? 0.0
+    let spend_d = compute_delta(spend_v, prev_spend, true)
+    let spend_cmp = match prev_spend { .Some(v) => "vs ${format_revenue(v, symbol)}", .None => "" }
+
+    let cards: Vec<KpiCard> = [
+        KpiCard { id: "revenue", label: "Revenue", value: format_revenue(rev, symbol), delta: rev_d.0, compare: rev_cmp, tone: rev_d.1, url: store_url.clone() },
+        KpiCard { id: "cos", label: "Cost of sales", value: cos.clone(), delta: cos_d.0, compare: cos_cmp, tone: cos_d.1, url: store_url.clone() },
+        KpiCard { id: "sessions", label: "Sessions", value: format_commas(sessions), delta: sess_d.0, compare: sess_cmp, tone: sess_d.1, url: store_url.clone() },
+        KpiCard { id: "spend", label: "Ad spend", value: format_money_or_dash(spend, symbol), delta: spend_d.0, compare: spend_cmp, tone: spend_d.1, url: store_url },
+    ]
+
+    let cur_sum_opt = charts.series_sum(bars.clone())
+    let cur_sum = cur_sum_opt ?? 0.0
+    let prev_sum = charts.series_sum(prev_bars.clone())
+    let ch = compute_delta(cur_sum, prev_sum, false)
+    let chart_hero = match cur_sum_opt {
+        .Some(v) => format_revenue(v, symbol),
+        .None => "—",
+    }
+    let chart_compare = match prev_sum {
+        .Some(v) => "vs ${format_revenue(v, symbol)}",
+        .None => "",
+    }
+    let r_cur = range_text(bars.clone())
+    let r_prev = range_text(prev_bars.clone())
+
+    StoreData {
+        key: key.clone(),
+        title: title.clone(),
+        ok,
+        error: err,
+        symbol,
+        orders_today: if orders < 0 { 0 } else { orders },
+        revenue_today: rev,
+        sessions_today: if sessions < 0 { 0 } else { sessions },
+        cos_today: cos,
+        spend_today: spend,
+        cards,
+        bars,
+        prev_bars,
+        chart_hero,
+        chart_compare,
+        chart_delta: ch.0,
+        chart_tone: ch.1,
+        range_cur: r_cur,
+        range_prev: r_prev,
+    }
+}
+
+pub fn parse_shopify_snapshot(raw: str) -> ShopifySnapshot {
+    let empty = ShopifySnapshot { stores: [], error: "" }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 {
+        return empty
+    }
+    let doc = try {
+        std.json.Value.parse(trimmed)?
+    } catch {
+        std.json.Bad { .. } => return ShopifySnapshot { stores: [], error: "Invalid Shopify JSON" },
+    }
+    if !doc.is_object() {
+        return empty
+    }
+    let top_err = config.plain_text(json_str(doc, "error"), 180u64)
+    let stores_out: Vec<StoreData> = []
+    let arr = match doc.get_view("stores") {
+        .Some(a) => a,
+        .None => return ShopifySnapshot { stores: [], error: top_err },
+    }
+    if !arr.is_array() {
+        return ShopifySnapshot { stores: [], error: top_err }
+    }
+    let payloads = doc.get_view("payloads")
+    let n = arr.len()
+    let limit = if n > 16u64 { 16u64 } else { n }
+    let i: u64 = 0u64
+    while i < limit {
+        match arr.at_view(i) {
+            .Some(entry) => {
+                let key = config.plain_text(json_str(entry, "key"), 64u64)
+                if config.store_key_ok(key) {
+                    let t = config.plain_text(json_str(entry, "title"), 80u64)
+                    let title = if t.len() > 0u64 { t } else { key.clone() }
+                    let found_payload: Option<view std.json.Value> = match payloads {
+                        .Some(pm) => pm.get_view(key),
+                        .None => Option<view std.json.Value>.None,
+                    }
+                    match found_payload {
+                        .Some(pv) => stores_out.push(parse_store_payload(key, title, pv)),
+                        .None => stores_out.push(StoreData {
+                            key,
+                            title,
+                            ok: false,
+                            error: "No data",
+                            symbol: "£",
+                            orders_today: 0,
+                            revenue_today: 0.0,
+                            sessions_today: 0,
+                            cos_today: "—",
+                            spend_today: .None,
+                            cards: [],
+                            bars: [],
+                            prev_bars: [],
+                            chart_hero: "—",
+                            chart_compare: "",
+                            chart_delta: "",
+                            chart_tone: 0i8,
+                            range_cur: "",
+                            range_prev: "",
+                        }),
+                    }
+                }
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    ShopifySnapshot { stores: stores_out, error: top_err }
+}
+
+pub fn parse_monitor_snapshot(raw: str) -> MonitorSnapshot {
+    let empty = MonitorSnapshot {
+        ok: false,
+        error: "Monitor unavailable",
+        apps_pill: "",
+        scraping_pill: "",
+        apps: [],
+        scraping: [],
+    }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 {
+        return empty
+    }
+    let doc = try {
+        std.json.Value.parse(trimmed)?
+    } catch {
+        std.json.Bad { .. } => return empty,
+    }
+    let ok = match doc.get_view("ok") {
+        .Some(v) => v.as_bool() ?? false,
+        .None => false,
+    }
+    if !ok {
+        let e = config.plain_text(json_str(doc, "error"), 180u64)
+        return MonitorSnapshot {
+            ok: false,
+            error: if e.len() > 0u64 { e } else { "Monitor unavailable" },
+            apps_pill: "",
+            scraping_pill: "",
+            apps: [],
+            scraping: [],
+        }
+    }
+    let apps_v = match doc.get_view("apps") { .Some(v) => v, .None => return empty }
+    let scrap_v = match doc.get_view("scraping") { .Some(v) => v, .None => return empty }
+
+    let shops = json_i64(apps_v, "shops") ?? 0
+    let shops_then = json_i64(apps_v, "shopsThen")
+    let installs = json_i64(apps_v, "installs") ?? 0
+    let monitored = json_i64(apps_v, "monitored") ?? 0
+    let uninstalls = json_i64(apps_v, "uninstalls") ?? 0
+    let uninstalls_prev = json_i64(apps_v, "uninstallsPrev")
+    let errors = json_i64(apps_v, "errors") ?? 0
+    let errors_prev = json_i64(apps_v, "errorsPrev")
+
+    let shop_d = compute_delta(shops.to_f64(), match shops_then { .Some(x) => .Some(x.to_f64()), .None => .None }, false)
+    let uninst_d = compute_delta(uninstalls.to_f64(), match uninstalls_prev { .Some(x) => .Some(x.to_f64()), .None => .None }, true)
+    let err_d = compute_delta(errors.to_f64(), match errors_prev { .Some(x) => .Some(x.to_f64()), .None => .None }, true)
+
+    let apps_cards: Vec<KpiCard> = [
+        KpiCard {
+            id: "liveShops", label: "Active shops", value: format_commas(shops),
+            delta: shop_d.0,
+            compare: match shops_then { .Some(x) => "vs ${format_commas(x)}", .None => "" },
+            tone: shop_d.1, url: "https://monitor.day.technology/apps#liveShops",
+        },
+        KpiCard {
+            id: "apps", label: "Apps", value: format_commas(monitored),
+            delta: "", compare: "Monitored", tone: 0i8, url: "https://monitor.day.technology/apps#apps",
+        },
+        KpiCard {
+            id: "uninstalls", label: "Uninstalls", value: format_commas(uninstalls),
+            delta: uninst_d.0,
+            compare: match uninstalls_prev { .Some(x) => "vs ${format_commas(x)}", .None => "" },
+            tone: uninst_d.1, url: "https://monitor.day.technology/apps#uninstalls",
+        },
+        KpiCard {
+            id: "errors", label: "Errors", value: format_commas(errors),
+            delta: err_d.0,
+            compare: match errors_prev { .Some(x) => "vs ${format_commas(x)}", .None => "" },
+            tone: err_d.1, url: "https://monitor.day.technology/apps#errors",
+        },
+    ]
+
+    let scraped = json_i64(scrap_v, "scraped")
+    let failures = json_i64(scrap_v, "failures") ?? 0
+    let failures_prev = json_i64(scrap_v, "failuresPrev")
+    let ebay_used = json_i64(scrap_v, "ebayUsed")
+    let ebay_limit = json_i64(scrap_v, "ebayLimit")
+    let bee_used = json_i64(scrap_v, "beeUsed")
+    let bee_limit = json_i64(scrap_v, "beeLimit")
+
+    let fail_d = compute_delta(failures.to_f64(), match failures_prev { .Some(x) => .Some(x.to_f64()), .None => .None }, true)
+
+    let scrap_cards: Vec<KpiCard> = [
+        KpiCard {
+            id: "failures", label: "Failures", value: format_commas(failures),
+            delta: fail_d.0,
+            compare: match failures_prev { .Some(x) => "vs ${format_commas(x)}", .None => "" },
+            tone: fail_d.1, url: "https://monitor.day.technology/scraping#open-failures",
+        },
+        KpiCard {
+            id: "ebay", label: "eBay API",
+            value: match ebay_used { .Some(x) => format_commas(x), .None => "—" },
+            delta: "",
+            compare: match ebay_limit { .Some(l) => "of ${format_commas(l)} today", .None => "" },
+            tone: 0i8, url: "https://monitor.day.technology/scraping#open-ebay",
+        },
+        KpiCard {
+            id: "bee", label: "ScrapingBee",
+            value: match bee_used { .Some(x) => format_commas(x), .None => "—" },
+            delta: "",
+            compare: match bee_limit { .Some(l) => "of ${format_commas(l)}", .None => "" },
+            tone: 0i8, url: "https://monitor.day.technology/scraping#open-bee",
+        },
+    ]
+
+    MonitorSnapshot {
+        ok: true,
+        error: "",
+        apps_pill: count_label(installs, "install", "installs"),
+        scraping_pill: match scraped { .Some(x) => count_label(x, "URL", "URLs"), .None => "" },
+        apps: apps_cards,
+        scraping: scrap_cards,
+    }
+}
+
+priv fn json_arr_len(v: view std.json.Value, k: str) -> i64 {
+    match v.get_view(k) {
+        .Some(a) => if a.is_array() { a.len().to_i64() } else { 0 },
+        .None => 0,
+    }
+}
+
+pub fn parse_cloudflare_snapshot(raw: str) -> CloudflareSnapshot {
+    let empty = CloudflareSnapshot {
+        ok: false, account_id: "", zone_requests: 0, worker_requests: 0,
+        r2_bytes: 0, r2_objects: 0, d1_reads: 0, ai_neurons: 0, ai_free_neurons: 10000,
+        spend_usd: 0.0, workers: 0, pages: 0, buckets: 0,
+        databases: 0, namespaces: 0, queues: 0,
+    }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 {
+        return empty
+    }
+    let doc = try {
+        std.json.Value.parse(trimmed)?
+    } catch {
+        std.json.Bad { .. } => return empty,
+    }
+    let ok = match doc.get_view("ok") { .Some(v) => v.as_bool() ?? false, .None => false }
+    if !ok {
+        return empty
+    }
+    let z_reqs: i64 = 0
+    match doc.get_view("zones") {
+        .Some(zs) => {
+            if zs.is_array() {
+                let i: u64 = 0u64
+                while i < zs.len() {
+                    match zs.at_view(i) {
+                        .Some(z) => { z_reqs += json_i64(z, "requests") ?? 0 },
+                        .None => {},
+                    }
+                    i += 1u64
+                }
+            }
+        },
+        .None => {},
+    }
+    let acc = match doc.get_view("account") { .Some(a) => a, .None => return empty }
+    let loaded = match acc.get_view("loaded") { .Some(v) => v.as_bool() ?? false, .None => false }
+    if !loaded {
+        return empty
+    }
+    CloudflareSnapshot {
+        ok: true,
+        account_id: config.plain_text(json_str(acc, "id"), 64u64),
+        zone_requests: z_reqs,
+        worker_requests: json_i64(acc, "requests") ?? 0,
+        r2_bytes: json_i64(acc, "r2Bytes") ?? 0,
+        r2_objects: json_i64(acc, "r2Objects") ?? 0,
+        d1_reads: json_i64(acc, "d1Reads") ?? 0,
+        ai_neurons: json_i64(acc, "aiNeurons") ?? 0,
+        ai_free_neurons: json_i64(acc, "aiFreeNeurons") ?? 10000,
+        spend_usd: json_f64(acc, "spendUsd") ?? 0.0,
+        workers: json_arr_len(acc, "workerRows"),
+        pages: json_arr_len(acc, "pageRows"),
+        buckets: json_arr_len(acc, "bucketRows"),
+        databases: json_arr_len(acc, "databaseRows"),
+        namespaces: json_arr_len(acc, "namespaceRows"),
+        queues: json_arr_len(acc, "queueRows"),
+    }
+}
+
+pub fn parse_usage_snapshot(raw: str) -> UsageSnapshot {
+    let empty = UsageSnapshot {
+        ok: false,
+        tokens_total: 0,
+        cursor_left_pct: 100,
+        grok_days_left: -1,
+        usage_period_end: "",
+        gemini_week_pct: -1,
+        gemini_week_reset: "",
+        gemini_5h_pct: -1,
+        gemini_5h_reset: "",
+        claude_week_pct: -1,
+        claude_week_reset: "",
+        claude_5h_pct: -1,
+        claude_5h_reset: "",
+        daily_bars: [],
+        daily_dates: [],
+    }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 {
+        return empty
+    }
+    let doc = try {
+        std.json.Value.parse(trimmed)?
+    } catch {
+        std.json.Bad { .. } => return empty,
+    }
+    if !doc.is_object() {
+        return empty
+    }
+    let has_cursor = doc.get_view("cursorPercent") is .Some(_)
+    let detail_opt = doc.get_view("detail")
+    let has_detail = detail_opt is .Some(_)
+    if !has_cursor && !has_detail {
+        return empty
+    }
+    let pct_used = json_f64(doc, "cursorPercent") ?? 0.0
+    let left = (100.0 - pct_used + 0.5).to_i64()
+    let clamped_left = if left < 0 { 0 } else if left > 100 { 100 } else { left }
+    let days_used = json_i64(doc, "cycleDaysUsed") ?? -1
+    let days_total = json_i64(doc, "cycleDaysTotal") ?? -1
+    let grok_days = if days_used >= 0 && days_total > 0 {
+        let rem = days_total - days_used
+        if rem < 0 { 0 } else { rem }
+    } else {
+        -1
+    }
+    let period_end = match detail_opt {
+        .Some(d) => config.plain_text(json_str(d, "usagePeriodEnd"), 40u64),
+        .None => "",
+    }
+    let combined = match detail_opt {
+        .Some(d) => json_i64(d, "tokensCombined") ?? (json_i64(d, "tokensTotal") ?? 0),
+        .None => json_i64(doc, "tokensCombined") ?? (json_i64(doc, "tokensTotal") ?? 0),
+    }
+    let gem_w: i64 = -1
+    let gem_w_reset = ""
+    let gem_5h: i64 = -1
+    let gem_5h_reset = ""
+    let cla_w: i64 = -1
+    let cla_w_reset = ""
+    let cla_5h: i64 = -1
+    let cla_5h_reset = ""
+    match detail_opt {
+        .Some(d) => {
+            match d.get_view("gemini") {
+                .Some(arr) => {
+                    if arr.is_array() {
+                        let gi: u64 = 0u64
+                        while gi < arr.len() {
+                            match arr.at_view(gi) {
+                                .Some(row) => {
+                                    let grp = json_str(row, "group")
+                                    let lbl = json_str(row, "label")
+                                    let rem = json_i64(row, "remaining") ?? -1
+                                    let rst = config.plain_text(json_str(row, "resetAt"), 40u64)
+                                    if grp == "Gemini" && lbl == "week" { gem_w = rem; gem_w_reset = rst }
+                                    else if grp == "Gemini" && lbl == "5h" { gem_5h = rem; gem_5h_reset = rst }
+                                    else if grp == "Claude" && lbl == "week" { cla_w = rem; cla_w_reset = rst }
+                                    else if grp == "Claude" && lbl == "5h" { cla_5h = rem; cla_5h_reset = rst }
+                                },
+                                .None => {},
+                            }
+                            gi += 1u64
+                        }
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    let bars: Vec<f64> = []
+    let dates: Vec<str> = []
+    let daily: Option<view std.json.Value> = match detail_opt {
+        .Some(d) => match d.get_view("combinedDaily") {
+            .Some(a) => Option<view std.json.Value>.Some(a),
+            .None => d.get_view("daily"),
+        },
+        .None => match doc.get_view("combinedDaily") {
+            .Some(a) => Option<view std.json.Value>.Some(a),
+            .None => doc.get_view("daily"),
+        },
+    }
+    match daily {
+        .Some(arr) => {
+            if arr.is_array() {
+                let n = arr.len()
+                let start = if n > 7u64 { n - 7u64 } else { 0u64 }
+                let i = start
+                while i < n {
+                    match arr.at_view(i) {
+                        .Some(row) => {
+                            let val = json_f64(row, "value") ?? (json_f64(row, "tokens") ?? 0.0)
+                            bars.push(if val < 0.0 { 0.0 } else { val })
+                            dates.push(config.plain_text(json_str(row, "date"), 16u64))
+                        },
+                        .None => {},
+                    }
+                    i += 1u64
+                }
+            }
+        },
+        .None => {},
+    }
+    UsageSnapshot {
+        ok: true,
+        tokens_total: if combined < 0 { 0 } else { combined },
+        cursor_left_pct: clamped_left,
+        grok_days_left: grok_days,
+        usage_period_end: period_end,
+        gemini_week_pct: gem_w,
+        gemini_week_reset: gem_w_reset,
+        gemini_5h_pct: gem_5h,
+        gemini_5h_reset: gem_5h_reset,
+        claude_week_pct: cla_w,
+        claude_week_reset: cla_w_reset,
+        claude_5h_pct: cla_5h,
+        claude_5h_reset: cla_5h_reset,
+        daily_bars: bars,
+        daily_dates: dates,
+    }
+}

@@ -1,0 +1,77 @@
+# ────────────────────────────────────────────────────────────
+# btop theme - Blood
+# Inspired by https://github.com/anomalyco/blood
+# ────────────────────────────────────────────────────────────
+
+# Main background, empty for terminal transparency
+theme[main_bg]=""
+
+# Main text color
+theme[main_fg]="#ede4e6"
+
+# Title color for boxes
+theme[title]="#c9babd"
+
+# Highlight color for keyboard shortcuts
+theme[hi_fg]="#ff3b5c"
+
+# Background color of selected item in processes box
+theme[selected_bg]="#4d1220"
+
+# Foreground color of selected item in processes box
+theme[selected_fg]="#f8f0f2"
+
+# Color of inactive/disabled text
+theme[inactive_fg]="#4a3338"
+
+# Misc colors for processes box including mini cpu graphs, details memory graph and details status text
+theme[proc_misc]="#e01e3b"
+
+# Box outline colors
+theme[cpu_box]="#6e555b"
+theme[mem_box]="#6e555b"
+theme[net_box]="#6e555b"
+theme[proc_box]="#6e555b"
+
+# Box divider line and small boxes line color
+theme[div_line]="#3a252a"
+
+# Temperature graph colors
+theme[temp_start]="#6e555b"
+theme[temp_mid]="#e89b4a"
+theme[temp_end]="#ff3b5c"
+
+# CPU graph colors
+theme[cpu_start]="#6e555b"
+theme[cpu_mid]="#e01e3b"
+theme[cpu_end]="#ff3b5c"
+
+# Mem/Disk free meter
+theme[free_start]="#4a3338"
+theme[free_mid]="#5ec28b"
+theme[free_end]="#7adba5"
+
+# Mem/Disk cached meter
+theme[cached_start]="#4a3338"
+theme[cached_mid]="#d4757f"
+theme[cached_end]="#eba0a8"
+
+# Mem/Disk available meter
+theme[available_start]="#4a3338"
+theme[available_mid]="#e89b4a"
+theme[available_end]="#f5b867"
+
+# Mem/Disk used meter
+theme[used_start]="#6e555b"
+theme[used_mid]="#e01e3b"
+theme[used_end]="#ff3b5c"
+
+# Download graph colors
+theme[download_start]="#6e555b"
+theme[download_mid]="#d93b58"
+theme[download_end]="#ff3b5c"
+
+# Upload graph colors
+theme[upload_start]="#6e555b"
+theme[upload_mid]="#e89b4a"
+theme[upload_end]="#e01e3b"

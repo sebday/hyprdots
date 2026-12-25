@@ -1,0 +1,2176 @@
+namespace bar
+
+pub enum Msg {
+    Tick
+    SwitchWs { ws: u8 }
+    TogglePopout { id: u8 }
+    DismissPopout
+    TogglePlayback
+    PlaybackNext
+    PlaybackPrev
+    PlayTrack { path: str }
+    SetVolume { percent: i64 }
+    VolumeDelta { delta: i64 }
+    ToggleMute
+    FocusMonitor { name: str }
+    MoveBarPlacement { output: str, pos: str }
+    MoveNotifPlacement { output: str, pos: str, align: str }
+    ToggleBluetooth
+    ToggleBtDevice { mac: str, connected: bool }
+    OpenSteam
+    LaunchSteamGame { appid: str }
+    EvoSyncTogglePause { pair_id: str, paused: bool }
+    EvoSyncOpenFolder { pair_id: str }
+    EvoSyncOpenFolders { pair_id: str }
+    EvoSyncCloseFolders
+    EvoSyncToggleFolder { pair_id: str, folder: str, included: bool }
+    WatchSetTab { tab: u8 }
+    WatchSelectShow { idx: i64 }
+    WatchSelectSeason { idx: i64 }
+    WatchPlayFile { path: str }
+    WatchPlayFolder { path: str }
+    WatchRefresh
+    CalStepMonth { delta: i64 }
+    CalGoToday
+    GithubCommitRepo { path: str }
+    GithubPushRepo { path: str }
+    GithubCommitAll
+    GithubPushAll
+    OpenUrl { url: str }
+    ToggleDashboard
+    TogglePlayer
+    Quit
+}
+
+pub service BarFeed {
+    fn read_optional(path: str) -> Option<str>
+    fn read_bytes_optional(path: str) -> Option<Vec<u8>>
+    fn write_optional(path: str, content: str)
+    fn load_palette(theme_dir: str, state_dir: str, config_dir: str) -> theme.Palette
+    fn wall_ns() -> i64
+    fn zone_offset_sec(wall_ns: i64) -> i64
+    fn query_evoplayer() -> str
+    fn evoplayer_rpc(method: str)
+    fn query_scrobble_history(evoshell_root: str) -> str
+    fn play_track(path: str)
+    fn query_hypr_ws() -> (str, str)
+    fn query_hypr_monitors() -> str
+    fn query_hypr_clients() -> str
+    fn switch_workspace(ws: u8)
+    fn focus_monitor(name: str)
+    fn query_wpctl_volume() -> str
+    fn wpctl_set_volume(percent: i64, unmute: bool)
+    fn wpctl_volume_delta(delta: i64)
+    fn wpctl_toggle_mute()
+    fn query_steam(evoshell_root: str) -> str
+    fn open_steam(evoshell_root: str)
+    fn launch_steam_game(evoshell_root: str, appid: str)
+    fn query_evosync(evoshell_root: str) -> str
+    fn evosync_toggle_pause(evoshell_root: str, pair_id: str, pause: bool)
+    fn evosync_open(evoshell_root: str, pair_id: str)
+    fn evosync_folders(evoshell_root: str, pair_id: str) -> str
+    fn evosync_set_folder(evoshell_root: str, pair_id: str, folder: str, include: bool)
+    fn trigger_watch_refresh(evoshell_root: str, home: str)
+    fn watch_play(evoshell_root: str, path: str, is_folder: bool)
+    fn github_commit_repos(evoshell_root: str, paths: Vec<str>)
+    fn github_push_repos(evoshell_root: str, paths: Vec<str>)
+    fn trigger_github_dirty_refresh(evoshell_root: str)
+    fn query_bluetooth(evoshell_root: str) -> (str, str, str, str)
+    fn set_bluetooth_power(on: bool)
+    fn toggle_bt_device(mac: str, connect: bool)
+    fn save_shell_placement(config_dir: str, bar_out: str, bar_pos: str, notif_out: str, notif_pos: str, notif_align: str)
+    fn fetch_open_meteo(lat: f64, lon: f64) -> str
+    fn trigger_radar_refresh(evoshell_root: str, lat: f64, lon: f64)
+    fn trigger_market_refresh(evoshell_root: str, is_btc: bool)
+    fn cursor_pos() -> (i64, i64, bool)
+    fn detach_panel_into_target(slug: str, ws_id: i64, target_addr: str, split_dir: str)
+    fn close_detached_panel(slug: str)
+    fn open_url(url: str)
+    fn toggle_dashboard()
+    fn toggle_player()
+}
+
+priv fn unix_roundtrip(sock_path: str, payload: str, max_bytes: u64) -> str needs { std.sys.Unix, std.sys.Net } {
+    let fd_opt: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(sock_path)?) } catch { std.sys.IoError { .. } => .None }
+    let fd = match move fd_opt { .Some(f) => move f, .None => return "" }
+    defer std.sys.Net.close_quiet(move fd)
+    let req: [u8] = payload
+    let ok = try { std.sys.Net.send(fd, req)?; true } catch { std.sys.IoError { .. } => false }
+    if !ok { return "" }
+    let out: Vec<u8> = Vec.with_capacity<u8>(512u64)
+    while out.len() < max_bytes {
+        let chunk = std.bytes.Bytes.with_capacity(1024u64)
+        let n = try { std.sys.Net.recv(fd, mut chunk)? } catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0u64 { break }
+        let i: u64 = 0u64
+        while i < chunk.len() && out.len() < max_bytes {
+            out.push(chunk.view_of()[i])
+            i += 1u64
+        }
+    }
+    let decoded: Option<str> = try { .Some(std.bytes.to_str(out.view_of())?) } catch { std.Malformed { .. } => .None }
+    decoded ?? ""
+}
+
+priv fn unix_line_rpc(sock_path: str, payload: str) -> str needs { std.sys.Unix, std.sys.Net } {
+    let fd_opt: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(sock_path)?) } catch { std.sys.IoError { .. } => .None }
+    let fd = match move fd_opt { .Some(f) => move f, .None => return "" }
+    defer std.sys.Net.close_quiet(move fd)
+    let req: [u8] = payload
+    let ok = try { std.sys.Net.send(fd, req)?; true } catch { std.sys.IoError { .. } => false }
+    if !ok { return "" }
+    let out: Vec<u8> = Vec.with_capacity<u8>(512u64)
+    let done = false
+    while !done && out.len() < 16384u64 {
+        let chunk = std.bytes.Bytes.with_capacity(512u64)
+        let n = try { std.sys.Net.recv(fd, mut chunk)? } catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0u64 { break }
+        let i: u64 = 0u64
+        while i < chunk.len() && out.len() < 16384u64 {
+            let b = chunk.view_of()[i]
+            out.push(b)
+            if b == 10u8 { done = true; break }
+            i += 1u64
+        }
+    }
+    let decoded: Option<str> = try { .Some(std.bytes.to_str(out.view_of())?) } catch { std.Malformed { .. } => .None }
+    decoded ?? ""
+}
+
+priv fn hypr_sock1_path() -> str needs { std.sys.Env } {
+    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/run/user/1000"
+    let sig = std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") ?? ""
+    if sig.len() == 0u64 { return "" }
+    "${rt}/hypr/${sig}/.socket.sock"
+}
+
+priv fn evoplayer_sock_path() -> str needs { std.sys.Env } {
+    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/run/user/1000"
+    "${rt}/evoplayer.sock"
+}
+
+priv fn capture_quick(program: str, args: Vec<str>, limit: u64, timeout_ms: u64) -> str needs { std.sys.Process } {
+    let (ok, out, _) = try {
+        proc.capture_output(program, args, limit, timeout_ms * 1000000u64)?
+    } catch {
+        std.sys.IoError { .. } => (false, "", ""),
+    }
+    if ok { out } else { "" }
+}
+
+priv fn parse_cursorpos(raw: str) -> (i64, i64, bool) {
+    let trimmed = raw.trim()
+    let comma = try { trimmed.find(",")? } catch { std.NotFound { .. } => return (0, 0, false) }
+    let x_s = ""
+    let i: u64 = 0u64
+    while i < comma {
+        let b = trimmed.byte(i)
+        if b < 128u8 { x_s.push_byte(b) }
+        i += 1u64
+    }
+    let y_s = ""
+    let j = comma + 1u64
+    while j < trimmed.len() {
+        let b = trimmed.byte(j)
+        if b < 128u8 { y_s.push_byte(b) }
+        j += 1u64
+    }
+    let x_opt: Option<i64> = try { .Some(x_s.trim().parse_i64()?) } catch { _ => .None }
+    let y_opt: Option<i64> = try { .Some(y_s.trim().parse_i64()?) } catch { _ => .None }
+    match (x_opt, y_opt) {
+        (.Some(x), .Some(y)) => (x, y, true),
+        _ => (0, 0, false),
+    }
+}
+
+priv fn find_drop_workspace(monitors_json: str, cx: i64, cy: i64) -> i64 {
+    let trimmed = monitors_json.trim()
+    if trimmed.len() == 0u64 { return 0 }
+    let arr = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return 0 }
+    if !arr.is_array() { return 0 }
+    let i: u64 = 0u64
+    while i < arr.len() {
+        match arr.at_view(i) {
+            .Some(m) => {
+                let mx = j_i64(m, "x")
+                let my = j_i64(m, "y")
+                let mw = j_i64(m, "width")
+                let mh = j_i64(m, "height")
+                if cx >= mx && cx < mx + mw && cy >= my && cy < my + mh {
+                    match m.get_view("activeWorkspace") {
+                        .Some(aw) => return j_i64(aw, "id"),
+                        .None => {},
+                    }
+                }
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    0
+}
+
+pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Process } {
+    fn read_optional(path: str) -> Option<str> {
+        try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    }
+
+    fn read_bytes_optional(path: str) -> Option<Vec<u8>> {
+        if path.len() == 0u64 { return .None }
+        try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
+    }
+
+    fn write_optional(path: str, content: str) {
+        let _ = try { std.sys.write_text(path, content)?; true } catch { std.sys.IoError { .. } => false }
+    }
+
+    fn load_palette(theme_dir: str, state_dir: str, config_dir: str) -> theme.Palette {
+        theme.load_live_with_looks(theme_dir, state_dir, config_dir)
+    }
+
+    fn wall_ns() -> i64 { std.sys.Clock.wall().ns }
+
+    fn zone_offset_sec(wall_ns: i64) -> i64 {
+        try { std.sys.Clock.zone_offset(std.time.Timestamp { ns: wall_ns })? } catch { std.sys.IoError { .. } => 0 }
+    }
+
+    fn query_evoplayer() -> str {
+        unix_line_rpc(evoplayer_sock_path(), "{\"id\":1,\"method\":\"state.get\"}\n")
+    }
+
+    fn evoplayer_rpc(method: str) {
+        let _ = unix_line_rpc(evoplayer_sock_path(), "{\"id\":2,\"method\":\"${method}\"}\n")
+    }
+
+    fn query_scrobble_history(evoshell_root: str) -> str {
+        capture_quick("/usr/bin/python3", ["-I", "${evoshell_root}/modules/now-playing/bin/history-dash"], 131072u64, 4000u64)
+    }
+
+    fn play_track(path: str) {
+        if path.len() == 0u64 { return }
+        let home = std.sys.Env.var("HOME") ?? "/home/seb"
+        proc.spawn_detached("${home}/.local/lib/evoplayer/evoplayer", ["queue", "play", path.clone(), path.clone()])
+    }
+
+    fn query_hypr_ws() -> (str, str) {
+        let sock = hypr_sock1_path()
+        if sock.len() == 0u64 { return ("", "") }
+        (unix_roundtrip(sock, "j/activeworkspace", 8192u64), unix_roundtrip(sock, "j/workspaces", 32768u64))
+    }
+
+    fn query_hypr_monitors() -> str {
+        let sock = hypr_sock1_path()
+        if sock.len() == 0u64 { return "" }
+        unix_roundtrip(sock, "j/monitors", 32768u64)
+    }
+
+    fn query_hypr_clients() -> str {
+        let sock = hypr_sock1_path()
+        if sock.len() == 0u64 { return "" }
+        unix_roundtrip(sock, "j/clients", 262144u64)
+    }
+
+    fn switch_workspace(ws: u8) {
+        let sock = hypr_sock1_path()
+        if sock.len() > 0u64 { let _ = unix_roundtrip(sock, "dispatch workspace ${ws}", 512u64) }
+    }
+
+    fn focus_monitor(name: str) {
+        let sock = hypr_sock1_path()
+        if sock.len() > 0u64 && name.len() > 0u64 { let _ = unix_roundtrip(sock, "dispatch focusmonitor ${name}", 512u64) }
+    }
+
+    fn query_wpctl_volume() -> str {
+        capture_quick("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"], 256u64, 1500u64)
+    }
+
+    fn wpctl_set_volume(percent: i64, unmute: bool) {
+        let clamped = if percent < 0 { 0 } else if percent > 150 { 150 } else { percent }
+        if unmute {
+            proc.spawn_detached("wpctl", ["set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+        }
+        proc.spawn_detached("wpctl", ["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", "${clamped}%"])
+    }
+
+    fn wpctl_volume_delta(delta: i64) {
+        let arg = if delta >= 0 { "${delta}%+" } else { "${-delta}%-" }
+        let _ = capture_quick("wpctl", ["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", arg], 256u64, 1500u64)
+    }
+
+    fn wpctl_toggle_mute() {
+        let _ = capture_quick("wpctl", ["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], 256u64, 1500u64)
+    }
+
+    fn query_steam(evoshell_root: str) -> str {
+        capture_quick("${evoshell_root}/modules/steam/bin/steam-status", ["popup"], 65536u64, 2500u64)
+    }
+
+    fn open_steam(evoshell_root: str) {
+        proc.spawn_detached("${evoshell_root}/modules/steam/bin/steam-status", ["open"])
+    }
+
+    fn launch_steam_game(evoshell_root: str, appid: str) {
+        if appid.len() > 0u64 {
+            proc.spawn_detached("${evoshell_root}/modules/steam/bin/steam-status", ["launch", appid.clone()])
+        }
+    }
+
+    fn query_evosync(evoshell_root: str) -> str {
+        capture_quick("${evoshell_root}/modules/evosync/bin/evosync-status", [], 65536u64, 2500u64)
+    }
+
+    fn evosync_toggle_pause(evoshell_root: str, pair_id: str, pause: bool) {
+        let verb = if pause { "pause" } else { "resume" }
+        if pair_id.len() > 0u64 {
+            let _ = capture_quick("${evoshell_root}/modules/evosync/bin/evosync-status", [verb, pair_id.clone()], 512u64, 2000u64)
+        } else {
+            let _ = capture_quick("${evoshell_root}/modules/evosync/bin/evosync-status", [verb], 512u64, 2000u64)
+        }
+    }
+
+    fn evosync_open(evoshell_root: str, pair_id: str) {
+        if pair_id.len() > 0u64 {
+            proc.spawn_detached("${evoshell_root}/modules/evosync/bin/evosync-status", ["open", pair_id.clone()])
+        } else {
+            proc.spawn_detached("${evoshell_root}/modules/evosync/bin/evosync-status", ["open"])
+        }
+    }
+
+    fn evosync_folders(evoshell_root: str, pair_id: str) -> str {
+        if pair_id.len() == 0u64 { return "" }
+        capture_quick("${evoshell_root}/modules/evosync/bin/evosync-status", ["folders", pair_id.clone()], 65536u64, 3000u64)
+    }
+
+    fn evosync_set_folder(evoshell_root: str, pair_id: str, folder: str, include: bool) {
+        if pair_id.len() == 0u64 || folder.len() == 0u64 { return }
+        let mode = if include { "include" } else { "exclude" }
+        let _ = capture_quick("${evoshell_root}/modules/evosync/bin/evosync-status", ["set-folder", pair_id.clone(), folder.clone(), mode], 512u64, 2500u64)
+    }
+
+    fn trigger_watch_refresh(evoshell_root: str, home: str) {
+        let cache_dir = "${home}/.cache/evo-watch"
+        let script = "${evoshell_root}/modules/watch/bin/watch-status"
+        let cmd = "mkdir -p '${cache_dir}' && '${script}' list > '${cache_dir}/library.json.tmp' && mv '${cache_dir}/library.json.tmp' '${cache_dir}/library.json' && (nice -n 15 '${script}' warm-thumbs >/dev/null 2>&1 &)"
+        proc.spawn_detached("/usr/bin/bash", ["-c", cmd])
+    }
+
+    fn watch_play(evoshell_root: str, path: str, is_folder: bool) {
+        if path.len() == 0u64 { return }
+        let verb = if is_folder { "play-folder" } else { "play" }
+        proc.spawn_detached("${evoshell_root}/modules/watch/bin/watch-status", [verb, path.clone()])
+    }
+
+    fn github_commit_repos(evoshell_root: str, paths: Vec<str>) {
+        if paths.len() == 0u64 { return }
+        let script = if paths.len() == 1u64 {
+            "${evoshell_root}/modules/github/bin/repo-agent-commit"
+        } else {
+            "${evoshell_root}/modules/github/bin/repo-agent-commit-all"
+        }
+        let status_script = "${evoshell_root}/modules/github/bin/repo-dirty-status"
+        let msg = if paths.len() == 1u64 { "Committing changes with agent…" } else { "Committing ${paths.len()} repos with agent…" }
+        let args: Vec<str> = [
+            "-c",
+            "s=$$1; st=$$2; msg=$$3; shift 3; notify-send -a evo.github -t 4000 'GitHub' \"$$msg\" >/dev/null 2>&1 || true; bash \"$$s\" \"$$@\"; bash \"$$st\" --refresh >/dev/null 2>&1 || true",
+            "_",
+            script,
+            status_script,
+            msg,
+        ]
+        let added: u64 = 0u64
+        let i: u64 = 0u64
+        while i < paths.len() {
+            if paths[i].len() > 0u64 {
+                args.push(paths[i].clone())
+                added += 1u64
+            }
+            i += 1u64
+        }
+        if added == 0u64 { return }
+        proc.spawn_detached("/usr/bin/bash", args)
+    }
+
+    fn github_push_repos(evoshell_root: str, paths: Vec<str>) {
+        if paths.len() == 0u64 { return }
+        let script = "${evoshell_root}/modules/github/bin/repo-git-push"
+        let status_script = "${evoshell_root}/modules/github/bin/repo-dirty-status"
+        let msg = if paths.len() == 1u64 { "Pushing repository…" } else { "Pushing ${paths.len()} repos…" }
+        let args: Vec<str> = [
+            "-c",
+            "s=$$1; st=$$2; msg=$$3; shift 3; notify-send -a evo.github -t 3000 'GitHub' \"$$msg\" >/dev/null 2>&1 || true; bash \"$$s\" \"$$@\"; bash \"$$st\" --refresh >/dev/null 2>&1 || true",
+            "_",
+            script,
+            status_script,
+            msg,
+        ]
+        let added: u64 = 0u64
+        let i: u64 = 0u64
+        while i < paths.len() {
+            if paths[i].len() > 0u64 {
+                args.push(paths[i].clone())
+                added += 1u64
+            }
+            i += 1u64
+        }
+        if added == 0u64 { return }
+        proc.spawn_detached("/usr/bin/bash", args)
+    }
+
+    fn trigger_github_dirty_refresh(evoshell_root: str) {
+        proc.spawn_detached("/usr/bin/bash", ["${evoshell_root}/modules/github/bin/repo-dirty-status", "--refresh"])
+    }
+
+    fn query_bluetooth(evoshell_root: str) -> (str, str, str, str) {
+        let paired = capture_quick("bluetoothctl", ["devices"], 16384u64, 1500u64)
+        let conn = capture_quick("bluetoothctl", ["devices", "Connected"], 16384u64, 1500u64)
+        let show = capture_quick("bluetoothctl", ["show"], 8192u64, 1500u64)
+        let hints = capture_quick("/usr/bin/python3", ["-I", "${evoshell_root}/modules/bluetooth/bin/names"], 65536u64, 2500u64)
+        (paired, conn, show, hints)
+    }
+
+    fn set_bluetooth_power(on: bool) {
+        let arg = if on { "on" } else { "off" }
+        let _ = capture_quick("bluetoothctl", ["power", arg], 512u64, 2000u64)
+    }
+
+    fn toggle_bt_device(mac: str, connect: bool) {
+        if mac.len() == 0u64 { return }
+        let verb = if connect { "connect" } else { "disconnect" }
+        proc.spawn_detached("bluetoothctl", [verb, mac.clone()])
+    }
+
+    fn save_shell_placement(config_dir: str, bar_out: str, bar_pos: str, notif_out: str, notif_pos: str, notif_align: str) {
+        if bar_out.len() == 0u64 { return }
+        let path = "${config_dir}/shell.json"
+        let py = "import json, os, sys; p, bo, bp, no, np_, na = sys.argv[1:7]; d = json.load(open(p)) if os.path.exists(p) else {}; d.setdefault('bar', {})['output'] = bo; d['bar']['position'] = bp; n = d.setdefault('notifications', {}); n['output'] = no; n['position'] = np_; n['align'] = na; tmp = p + '.tmp'; open(tmp, 'w').write(json.dumps(d, indent=2) + '\\n'); os.replace(tmp, p)"
+        let _ = capture_quick("/usr/bin/python3", ["-c", py, path, bar_out.clone(), bar_pos.clone(), notif_out.clone(), notif_pos.clone(), notif_align.clone()], 512u64, 2000u64)
+    }
+
+    fn fetch_open_meteo(lat: f64, lon: f64) -> str {
+        let url = "https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&forecast_days=4&timezone=auto"
+        capture_quick("curl", ["-fsS", "--max-time", "5", url], 65536u64, 6000u64)
+    }
+
+    fn trigger_radar_refresh(evoshell_root: str, lat: f64, lon: f64) {
+        proc.spawn_detached("/usr/bin/python3", ["-I", "${evoshell_root}/modules/weather/bin/weather-radar", "${lat}", "${lon}"])
+    }
+
+    fn trigger_market_refresh(evoshell_root: str, is_btc: bool) {
+        let script = if is_btc { "btc-status" } else { "spcx-status" }
+        proc.spawn_detached("${evoshell_root}/modules/stocks/bin/${script}", [])
+    }
+
+    fn cursor_pos() -> (i64, i64, bool) {
+        let sp = hypr_sock1_path()
+        if sp.len() == 0u64 { return (0, 0, false) }
+        parse_cursorpos(unix_roundtrip(sp, "cursorpos", 128u64))
+    }
+
+    fn detach_panel_into_target(slug: str, ws_id: i64, target_addr: str, split_dir: str) {
+        if slug.len() == 0u64 { return }
+        let _ = capture_quick("pkill", ["-f", "evobar --panel ${slug}"], 256u64, 500u64)
+        let self_exe = try {
+            std.sys.Fs.read_link("/proc/self/exe")?
+        } catch {
+            std.sys.IoError { .. } => std.sys.Env.arg(0u64) ?? "/home/seb/Projects/evoshell/evoshell-blood/.build/evobar",
+        }
+        let sp = hypr_sock1_path()
+        if sp.len() > 0u64 {
+            let focus_cmd = if target_addr.len() > 0u64 {
+                "for _,w in ipairs(hl.get_windows() or {}) do if w.address == \"${target_addr}\" then hl.dispatch(hl.dsp.focus({ window = w })); break end end; "
+            } else {
+                ""
+            }
+            let pre_cmd = if split_dir.len() > 0u64 {
+                "hl.dispatch(hl.dsp.layout(\"preselect ${split_dir}\")); "
+            } else {
+                ""
+            }
+            let exec_cmd = if ws_id > 0 {
+                "hl.dispatch(hl.dsp.exec_cmd(\"${self_exe} --panel ${slug}\", { workspace = \"${ws_id}\" }))"
+            } else {
+                "hl.dispatch(hl.dsp.exec_cmd(\"${self_exe} --panel ${slug}\"))"
+            }
+            let lua = "eval ${focus_cmd}${pre_cmd}${exec_cmd}"
+            let _ = unix_roundtrip(sp, lua, 512u64)
+            return
+        }
+        proc.spawn_detached(self_exe, ["--panel", slug.clone()])
+    }
+
+    fn close_detached_panel(slug: str) {
+        if slug.len() > 0u64 {
+            let _ = capture_quick("pkill", ["-f", "evobar --panel ${slug}"], 256u64, 500u64)
+        }
+    }
+
+    fn open_url(url: str) {
+        if url.starts_with("https://") {
+            proc.spawn_detached("/usr/bin/brave", ["--app=${url}"])
+        }
+    }
+
+    fn toggle_dashboard() {
+        let home = std.sys.Env.var("HOME") ?? "/home/seb"
+        proc.spawn_detached("${home}/.local/lib/evoshell/bin/evodash", ["toggle"])
+    }
+
+    fn toggle_player() {
+        let home = std.sys.Env.var("HOME") ?? "/home/seb"
+        proc.spawn_detached("${home}/.local/lib/evoshell/bin/evo-blood-player", ["toggle"])
+    }
+}
+
+pub struct BarState {
+    pub ctrl: BarCtrl,
+    pub paths: config.Paths,
+    pub pal: theme.Palette,
+    pub btc: StockQuote,
+    pub spcx: StockQuote,
+    pub btc_market: MarketSnapshot,
+    pub spcx_market: MarketSnapshot,
+    pub steam: SteamSnapshot,
+    pub evosync: EvoSyncSnapshot,
+    pub evosync_cfg_pair: str,
+    pub evosync_folders: Vec<EvoSyncFolder>,
+    pub watch: WatchSnapshot,
+    pub watch_tab: u8,
+    pub watch_show_idx: i64,
+    pub watch_season_idx: i64,
+    pub github: GithubSnapshot,
+    pub secmon: SecmonSnapshot,
+    pub bt: BluetoothSnapshot,
+    pub monitors: Vec<MonitorItem>,
+    pub volume: VolumeState,
+    pub now_playing: NowPlaying,
+    pub history: ScrobbleHistory,
+    pub np_cover_img: Option<ui.ImageId>,
+    pub np_cover_path: str,
+    pub hist_imgs: Vec<Option<ui.ImageId>>,
+    pub hist_img_paths: Vec<str>,
+    pub steam_imgs: Vec<Option<ui.ImageId>>,
+    pub steam_img_paths: Vec<str>,
+    pub watch_imgs: Vec<Option<ui.ImageId>>,
+    pub watch_img_paths: Vec<str>,
+    pub watch_img_view: str,
+    pub watch_tex_paths: Vec<str>,
+    pub watch_tex_ids: Vec<ui.ImageId>,
+    pub watch_rgba_paths: Vec<str>,
+    pub watch_rgba_bufs: Vec<Vec<u8>>,
+    pub watch_prewarm_idx: u64,
+    pub watch_thumbs_pending: bool,
+    pub now_sec: i64,
+    pub today: TodayInfo,
+    pub cal_year: i64,
+    pub cal_month: i64,
+    pub net: NetStats,
+    pub weather: WeatherSnapshot,
+    pub radar: RadarSnapshot,
+    pub radar_img: Option<ui.ImageId>,
+    pub radar_img_time: i64,
+    pub radar_img_aspect: i64,
+    pub clock_text: str,
+    pub tick_count: u64,
+    pub ui_rev: u64,
+    pub pending_msgs: Vec<Msg>,
+    pub bar_output: str,
+    pub bar_pos: str,
+    pub notif_output: str,
+    pub notif_pos: str,
+    pub notif_align: str,
+    pub bar_mon_x: i64,
+    pub bar_mon_w: i64,
+    pub bar_mon_h: i64,
+    pub popout_anchor_x: i64,
+    pub pop_focused: bool,
+    pub drag_active: bool,
+    pub drag_ready: bool,
+    pub drag_start_x: i64,
+    pub drag_start_y: i64,
+    pub drag_mons: Vec<MonitorRect>,
+    pub drag_clients: Vec<TiledClient>,
+    pub drop_preview: DropPreview,
+    pub drop_rev: u64,
+    pub quit: bool,
+}
+
+pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
+    let pal = BarFeed.load_palette(p.theme_dir, p.state_dir, p.config_dir)
+    let btc = parse_stock_quote(BarFeed.read_optional("${p.cache_dir}/bar-history/btc-history.json") ?? "", "BTC")
+    let spcx = parse_stock_quote(BarFeed.read_optional("${p.cache_dir}/bar-history/spcx-history.json") ?? "", "SPCX")
+    let btc_market = parse_market_snapshot(
+        BarFeed.read_optional("${p.cache_dir}/stocks/bar/btc-30.json") ?? "",
+        BarFeed.read_optional("${p.cache_dir}/stocks/bar/news-btc.json") ?? "",
+        "BTC",
+        "Kraken",
+    )
+    let spcx_market = parse_market_snapshot(
+        BarFeed.read_optional("${p.cache_dir}/stocks/bar/spcx-30.json") ?? "",
+        BarFeed.read_optional("${p.cache_dir}/stocks/bar/news-spcx.json") ?? "",
+        "SPCX",
+        "Trading 212",
+    )
+    let gh = parse_github_snapshot(
+        BarFeed.read_optional("${p.cache_dir}/github/github.json") ?? "",
+        BarFeed.read_optional("${p.cache_dir}/github/repo-dirty.json") ?? "",
+    )
+    let secmon = parse_secmon_snapshot(BarFeed.read_optional("${p.cache_dir}/secmon/status.json") ?? "")
+    let np = parse_evoplayer_state(BarFeed.query_evoplayer())
+    let vol = parse_wpctl_volume(BarFeed.query_wpctl_volume())
+    let (act_j, list_j) = BarFeed.query_hypr_ws()
+    let mons = parse_hypr_monitors(BarFeed.query_hypr_monitors(), list_j)
+    let (ws, mask) = parse_hypr_workspaces(act_j, list_j)
+    let ctrl = BarCtrl.new()
+    let _ = ctrl.set_workspace(ws, mask)
+    let (rx0, tx0) = parse_proc_net_dev(BarFeed.read_optional("/proc/net/dev") ?? "")
+    let wloc = parse_weather_location(BarFeed.read_optional("${p.state_dir}/weather/location.json") ?? "")
+    let cached_wx = BarFeed.read_optional("${p.cache_dir}/weather/current.json") ?? ""
+    let weather = parse_open_meteo_weather(cached_wx, wloc)
+    let radar = parse_radar_snapshot(BarFeed.read_optional("${p.cache_dir}/weather/weather-radar.json") ?? "")
+    let cached_watch = BarFeed.read_optional("${p.home}/.cache/evo-watch/library.json") ?? ""
+    let watch = parse_watch_snapshot(cached_watch)
+    BarFeed.trigger_watch_refresh(p.evoshell_root, p.home)
+    let wall = BarFeed.wall_ns()
+    let off = BarFeed.zone_offset_sec(wall)
+    let today = today_info_from_wall(wall, off)
+    let init_cal_y = today.year
+    let init_cal_m = today.month
+    let sh_bar_out = "HDMI-A-1"
+    let sh_bar_pos = "bottom"
+    let sh_notif_out = "HDMI-A-1"
+    let sh_notif_pos = "bottom"
+    let sh_notif_align = "center"
+    let sh_raw = BarFeed.read_optional("${p.config_dir}/shell.json") ?? ""
+    if sh_raw.trim().len() > 0u64 {
+        let doc_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(sh_raw)?) } catch { std.json.Bad { .. } => .None }
+        match move doc_opt {
+            .Some(doc) => {
+                match doc.get_view("bar") {
+                    .Some(b) => {
+                        let bo = j_str(b, "output")
+                        let bp = j_str(b, "position")
+                        if bo.len() > 0u64 { sh_bar_out = bo }
+                        if bp == "top" || bp == "bottom" { sh_bar_pos = bp }
+                    },
+                    .None => {},
+                }
+                match doc.get_view("notifications") {
+                    .Some(n) => {
+                        let no = j_str(n, "output")
+                        let np_ = j_str(n, "position")
+                        let na = j_str(n, "align")
+                        if no.len() > 0u64 { sh_notif_out = no }
+                        if np_ == "top" || np_ == "bottom" { sh_notif_pos = np_ }
+                        if na == "left" || na == "center" || na == "right" { sh_notif_align = na }
+                    },
+                    .None => {},
+                }
+            },
+            .None => {},
+        }
+    }
+    BarState {
+        ctrl,
+        paths: p.clone(),
+        pal,
+        btc,
+        spcx,
+        btc_market,
+        spcx_market,
+        steam: SteamSnapshot { ok: false, running: false, installed_count: 0, owned_count: 0, total_playtime_hrs: 0, download_bps: 0u64, games: [] },
+        evosync: EvoSyncSnapshot { ok: false, status: "Idle", paused: false, synced_files: 0, syncing_count: 0, synced_bytes: 0, accounts: [] },
+        evosync_cfg_pair: "",
+        evosync_folders: [],
+        watch,
+        watch_tab: 0u8,
+        watch_show_idx: -1,
+        watch_season_idx: -1,
+        github: gh,
+        secmon,
+        bt: BluetoothSnapshot { powered: true, devices: [] },
+        monitors: mons,
+        volume: vol,
+        now_playing: np,
+        history: ScrobbleHistory { ok: false, scrobbles: 0, artists: 0, albums: 0, tracks: 0, rows: [] },
+        np_cover_img: .None,
+        np_cover_path: "",
+        hist_imgs: [],
+        hist_img_paths: [],
+        steam_imgs: [],
+        steam_img_paths: [],
+        watch_imgs: [],
+        watch_img_paths: [],
+        watch_img_view: "",
+        watch_tex_paths: [],
+        watch_tex_ids: [],
+        watch_rgba_paths: [],
+        watch_rgba_bufs: [],
+        watch_prewarm_idx: 0u64,
+        watch_thumbs_pending: false,
+        now_sec: wall / 1000000000,
+        today,
+        cal_year: init_cal_y,
+        cal_month: init_cal_m,
+        net: NetStats { initialized: true, prev_rx: rx0, prev_tx: tx0, rx_bps: 0u64, tx_bps: 0u64, rx_history: [0.0, 0.0] },
+        weather,
+        radar,
+        radar_img: .None,
+        radar_img_time: -1,
+        radar_img_aspect: 0,
+        clock_text: format_bar_clock(wall, off),
+        tick_count: 0u64,
+        ui_rev: 1u64,
+        pending_msgs: [],
+        bar_output: sh_bar_out,
+        bar_pos: sh_bar_pos,
+        notif_output: sh_notif_out,
+        notif_pos: sh_notif_pos,
+        notif_align: sh_notif_align,
+        bar_mon_x: 0,
+        bar_mon_w: 2560,
+        bar_mon_h: 1440,
+        popout_anchor_x: 1280,
+        pop_focused: false,
+        drag_active: false,
+        drag_ready: false,
+        drag_start_x: 0,
+        drag_start_y: 0,
+        drag_mons: [],
+        drag_clients: [],
+        drop_preview: empty_drop_preview(),
+        drop_rev: 1u64,
+        quit: false,
+    }
+}
+
+pub fn refresh_popout_data(mut s: BarState, id: u8) needs { BarFeed } {
+    if id == POPOUT_GITHUB {
+        s.github = parse_github_snapshot(
+            BarFeed.read_optional("${s.paths.cache_dir}/github/github.json") ?? "",
+            BarFeed.read_optional("${s.paths.cache_dir}/github/repo-dirty.json") ?? "",
+        )
+        BarFeed.trigger_github_dirty_refresh(s.paths.evoshell_root)
+    } else if id == POPOUT_STEAM {
+        s.steam = parse_steam_snapshot(BarFeed.query_steam(s.paths.evoshell_root))
+    } else if id == POPOUT_EVOSYNC {
+        s.evosync = parse_evosync_snapshot(BarFeed.query_evosync(s.paths.evoshell_root))
+        if s.evosync_cfg_pair.len() > 0u64 {
+            s.evosync_folders = parse_evosync_folders(BarFeed.evosync_folders(s.paths.evoshell_root, s.evosync_cfg_pair))
+        }
+    } else if id == POPOUT_WATCH {
+        let cached = BarFeed.read_optional("${s.paths.home}/.cache/evo-watch/library.json") ?? ""
+        let parsed = parse_watch_snapshot(cached)
+        if parsed.ok { s.watch = parsed }
+        BarFeed.trigger_watch_refresh(s.paths.evoshell_root, s.paths.home)
+    } else if id == POPOUT_SECMON {
+        s.secmon = parse_secmon_snapshot(BarFeed.read_optional("${s.paths.cache_dir}/secmon/status.json") ?? "")
+    } else if id == POPOUT_BLUETOOTH {
+        let (p, c, sh, hints) = BarFeed.query_bluetooth(s.paths.evoshell_root)
+        s.bt = parse_bluetooth_devices(p, c, sh, hints)
+    } else if id == POPOUT_DISPLAY {
+        let (_, list_j) = BarFeed.query_hypr_ws()
+        s.monitors = parse_hypr_monitors(BarFeed.query_hypr_monitors(), list_j)
+    } else if id == POPOUT_AUDIO {
+        s.volume = parse_wpctl_volume(BarFeed.query_wpctl_volume())
+        s.now_playing = parse_evoplayer_state(BarFeed.query_evoplayer())
+    } else if id == POPOUT_NOWPLAYING {
+        s.now_playing = parse_evoplayer_state(BarFeed.query_evoplayer())
+        let h_raw = BarFeed.query_scrobble_history(s.paths.evoshell_root)
+        let h = parse_scrobble_history(h_raw, s.now_playing.path, s.now_playing.title)
+        if h.ok { s.history = h }
+    } else if id == POPOUT_BTC {
+        s.btc_market = parse_market_snapshot(
+            BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/btc-30.json") ?? "",
+            BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/news-btc.json") ?? "",
+            "BTC",
+            "Kraken",
+        )
+        BarFeed.trigger_market_refresh(s.paths.evoshell_root, true)
+    } else if id == POPOUT_SPCX {
+        s.spcx_market = parse_market_snapshot(
+            BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/spcx-30.json") ?? "",
+            BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/news-spcx.json") ?? "",
+            "SPCX",
+            "Trading 212",
+        )
+        BarFeed.trigger_market_refresh(s.paths.evoshell_root, false)
+    } else if id == POPOUT_CALENDAR {
+        let wall = BarFeed.wall_ns()
+        let off = BarFeed.zone_offset_sec(wall)
+        let ti = today_info_from_wall(wall, off)
+        s.cal_year = ti.year
+        s.cal_month = ti.month
+        s.today = ti
+    } else if id == POPOUT_WEATHER {
+        let wloc = parse_weather_location(BarFeed.read_optional("${s.paths.state_dir}/weather/location.json") ?? "")
+        let raw_wx = BarFeed.fetch_open_meteo(wloc.lat, wloc.lon)
+        let w = parse_open_meteo_weather(raw_wx, wloc)
+        if w.ok {
+            s.weather = w
+            BarFeed.write_optional("${s.paths.cache_dir}/weather/current.json", raw_wx)
+        }
+        let r = parse_radar_snapshot(BarFeed.read_optional("${s.paths.cache_dir}/weather/weather-radar.json") ?? "")
+        if r.ok { s.radar = r }
+        BarFeed.trigger_radar_refresh(s.paths.evoshell_root, wloc.lat, wloc.lon)
+    }
+}
+
+priv fn sync_shell_placement(mut s: BarState) needs { BarFeed } {
+    let sh_raw = BarFeed.read_optional("${s.paths.config_dir}/shell.json") ?? ""
+    if sh_raw.trim().len() == 0u64 { return }
+    let doc_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(sh_raw)?) } catch { std.json.Bad { .. } => .None }
+    match move doc_opt {
+        .Some(doc) => {
+            match doc.get_view("bar") {
+                .Some(b) => {
+                    let bo = j_str(b, "output")
+                    let bp = j_str(b, "position")
+                    if bo.len() > 0u64 { s.bar_output = bo }
+                    if bp == "top" || bp == "bottom" { s.bar_pos = bp }
+                },
+                .None => {},
+            }
+            match doc.get_view("notifications") {
+                .Some(n) => {
+                    let no = j_str(n, "output")
+                    let np_ = j_str(n, "position")
+                    let na = j_str(n, "align")
+                    if no.len() > 0u64 { s.notif_output = no }
+                    if np_ == "top" || np_ == "bottom" { s.notif_pos = np_ }
+                    if na == "left" || na == "center" || na == "right" { s.notif_align = na }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+}
+
+pub fn refresh_bar(mut s: BarState) needs { BarFeed } {
+    s.tick_count = s.tick_count.wrapping_add(1u64)
+    sync_shell_placement(mut s)
+
+    let wall = BarFeed.wall_ns()
+    let off = BarFeed.zone_offset_sec(wall)
+    s.now_sec = wall / 1000000000
+    s.today = today_info_from_wall(wall, off)
+    s.clock_text = format_bar_clock(wall, off)
+
+    let (act_j, list_j) = BarFeed.query_hypr_ws()
+    if act_j.len() > 0u64 {
+        let (ws, mask) = parse_hypr_workspaces(act_j, list_j)
+        if ws != s.ctrl.active_ws || mask != s.ctrl.occupied_mask {
+            let prev_pop = s.ctrl.active_popout
+            let _ = s.ctrl.set_workspace(ws, mask)
+            if ws == s.ctrl.active_ws {
+                s.ctrl.active_popout = prev_pop
+            }
+        }
+    }
+
+    s.now_playing = parse_evoplayer_state(BarFeed.query_evoplayer())
+
+    let (rx, tx) = parse_proc_net_dev(BarFeed.read_optional("/proc/net/dev") ?? "")
+    if s.net.initialized {
+        s.net.rx_bps = if rx >= s.net.prev_rx { rx - s.net.prev_rx } else { 0u64 }
+        s.net.tx_bps = if tx >= s.net.prev_tx { tx - s.net.prev_tx } else { 0u64 }
+        let next_hist: Vec<f64> = []
+        let start = if s.net.rx_history.len() >= 30u64 { s.net.rx_history.len() - 29u64 } else { 0u64 }
+        let hi = start
+        while hi < s.net.rx_history.len() {
+            next_hist.push(s.net.rx_history[hi])
+            hi += 1u64
+        }
+        next_hist.push(s.net.rx_bps.to_f64())
+        s.net.rx_history = next_hist
+    }
+    s.net.prev_rx = rx
+    s.net.prev_tx = tx
+    s.net.initialized = true
+
+    if s.tick_count % 5u64 == 0u64 {
+        s.pal = BarFeed.load_palette(s.paths.theme_dir, s.paths.state_dir, s.paths.config_dir)
+        s.btc = parse_stock_quote(BarFeed.read_optional("${s.paths.cache_dir}/bar-history/btc-history.json") ?? "", "BTC")
+        s.spcx = parse_stock_quote(BarFeed.read_optional("${s.paths.cache_dir}/bar-history/spcx-history.json") ?? "", "SPCX")
+        s.github = parse_github_snapshot(
+            BarFeed.read_optional("${s.paths.cache_dir}/github/github.json") ?? "",
+            BarFeed.read_optional("${s.paths.cache_dir}/github/repo-dirty.json") ?? "",
+        )
+        s.secmon = parse_secmon_snapshot(BarFeed.read_optional("${s.paths.cache_dir}/secmon/status.json") ?? "")
+        s.volume = parse_wpctl_volume(BarFeed.query_wpctl_volume())
+        if s.ctrl.active_popout == POPOUT_WEATHER {
+            let r = parse_radar_snapshot(BarFeed.read_optional("${s.paths.cache_dir}/weather/weather-radar.json") ?? "")
+            if r.ok { s.radar = r }
+        } else if s.ctrl.active_popout == POPOUT_WATCH {
+            let w_raw = BarFeed.read_optional("${s.paths.home}/.cache/evo-watch/library.json") ?? ""
+            let w_parsed = parse_watch_snapshot(w_raw)
+            if w_parsed.ok { s.watch = w_parsed }
+        }
+    }
+    if s.tick_count == 1u64 || s.tick_count % 900u64 == 0u64 {
+        let wloc = parse_weather_location(BarFeed.read_optional("${s.paths.state_dir}/weather/location.json") ?? "")
+        let raw_wx = BarFeed.fetch_open_meteo(wloc.lat, wloc.lon)
+        let w = parse_open_meteo_weather(raw_wx, wloc)
+        if w.ok {
+            s.weather = w
+            BarFeed.write_optional("${s.paths.cache_dir}/weather/current.json", raw_wx)
+        }
+    }
+    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+}
+
+pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
+    match msg {
+        Msg.Tick => {
+            refresh_bar(mut s)
+        },
+        Msg.SwitchWs { ws } => {
+            BarFeed.switch_workspace(ws)
+            let _ = s.ctrl.set_workspace(ws, s.ctrl.occupied_mask)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.TogglePopout { id } => {
+            let _ = s.ctrl.toggle_popout(id)
+            if s.ctrl.active_popout != POPOUT_NONE {
+                // Anchor popout directly over the clicked pill/icon on the bar!
+                let (cx, _cy, ok) = BarFeed.cursor_pos()
+                if ok {
+                    let local_x = cx - s.bar_mon_x
+                    if local_x >= 0 && local_x <= s.bar_mon_w {
+                        s.popout_anchor_x = local_x
+                    }
+                }
+                // Re-dock: close any detached tiled instance of this panel so only one stays open
+                BarFeed.close_detached_panel(popout_slug(s.ctrl.active_popout))
+                refresh_popout_data(mut s, s.ctrl.active_popout)
+            }
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.DismissPopout => {
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.TogglePlayback => {
+            BarFeed.evoplayer_rpc("playback.toggle")
+            s.now_playing = parse_evoplayer_state(BarFeed.query_evoplayer())
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.PlaybackNext => {
+            BarFeed.evoplayer_rpc("playback.next")
+            s.now_playing = parse_evoplayer_state(BarFeed.query_evoplayer())
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.PlaybackPrev => {
+            BarFeed.evoplayer_rpc("playback.prev")
+            s.now_playing = parse_evoplayer_state(BarFeed.query_evoplayer())
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.PlayTrack { path } => {
+            BarFeed.play_track(path)
+            s.now_playing = parse_evoplayer_state(BarFeed.query_evoplayer())
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.SetVolume { percent } => {
+            let clamped = if percent < 0 { 0 } else if percent > 100 { 100 } else { percent }
+            if clamped != s.volume.percent || s.volume.muted {
+                let was_muted = s.volume.muted
+                s.volume.percent = clamped
+                s.volume.muted = false
+                BarFeed.wpctl_set_volume(clamped, was_muted)
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.VolumeDelta { delta } => {
+            BarFeed.wpctl_volume_delta(delta)
+            s.volume = parse_wpctl_volume(BarFeed.query_wpctl_volume())
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.ToggleMute => {
+            BarFeed.wpctl_toggle_mute()
+            s.volume = parse_wpctl_volume(BarFeed.query_wpctl_volume())
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.FocusMonitor { name } => {
+            BarFeed.focus_monitor(name)
+            let (_, list_j) = BarFeed.query_hypr_ws()
+            s.monitors = parse_hypr_monitors(BarFeed.query_hypr_monitors(), list_j)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.MoveBarPlacement { output, pos } => {
+            if output.len() > 0u64 {
+                s.bar_output = output.clone()
+                s.bar_pos = if pos == "top" { "top" } else { "bottom" }
+                BarFeed.save_shell_placement(s.paths.config_dir, s.bar_output, s.bar_pos, s.notif_output, s.notif_pos, s.notif_align)
+                let _ = s.ctrl.dismiss_popout()
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.MoveNotifPlacement { output, pos, align } => {
+            if output.len() > 0u64 {
+                s.notif_output = output.clone()
+                s.notif_pos = if pos == "top" { "top" } else { "bottom" }
+                s.notif_align = if align == "left" { "left" } else if align == "right" { "right" } else { "center" }
+                BarFeed.save_shell_placement(s.paths.config_dir, s.bar_output, s.bar_pos, s.notif_output, s.notif_pos, s.notif_align)
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.ToggleBluetooth => {
+            let next_on = !s.bt.powered
+            BarFeed.set_bluetooth_power(next_on)
+            let (p, c, sh, hints) = BarFeed.query_bluetooth(s.paths.evoshell_root)
+            s.bt = parse_bluetooth_devices(p, c, sh, hints)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.ToggleBtDevice { mac, connected } => {
+            BarFeed.toggle_bt_device(mac, !connected)
+            let (p, c, sh, hints) = BarFeed.query_bluetooth(s.paths.evoshell_root)
+            s.bt = parse_bluetooth_devices(p, c, sh, hints)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.OpenSteam => {
+            BarFeed.open_steam(s.paths.evoshell_root)
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.LaunchSteamGame { appid } => {
+            BarFeed.launch_steam_game(s.paths.evoshell_root, appid)
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.EvoSyncTogglePause { pair_id, paused } => {
+            BarFeed.evosync_toggle_pause(s.paths.evoshell_root, pair_id, !paused)
+            s.evosync = parse_evosync_snapshot(BarFeed.query_evosync(s.paths.evoshell_root))
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.EvoSyncOpenFolder { pair_id } => {
+            BarFeed.evosync_open(s.paths.evoshell_root, pair_id)
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.EvoSyncOpenFolders { pair_id } => {
+            s.evosync_cfg_pair = pair_id.clone()
+            s.evosync_folders = parse_evosync_folders(BarFeed.evosync_folders(s.paths.evoshell_root, pair_id))
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.EvoSyncCloseFolders => {
+            s.evosync_cfg_pair = ""
+            s.evosync_folders = []
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.EvoSyncToggleFolder { pair_id, folder, included } => {
+            BarFeed.evosync_set_folder(s.paths.evoshell_root, pair_id.clone(), folder, !included)
+            s.evosync_folders = parse_evosync_folders(BarFeed.evosync_folders(s.paths.evoshell_root, pair_id))
+            s.evosync = parse_evosync_snapshot(BarFeed.query_evosync(s.paths.evoshell_root))
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.WatchSetTab { tab } => {
+            s.watch_tab = tab
+            s.watch_show_idx = -1
+            s.watch_season_idx = -1
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.WatchSelectShow { idx } => {
+            s.watch_show_idx = idx
+            s.watch_season_idx = -1
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.WatchSelectSeason { idx } => {
+            s.watch_season_idx = idx
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.WatchPlayFile { path } => {
+            BarFeed.watch_play(s.paths.evoshell_root, path, false)
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.WatchPlayFolder { path } => {
+            BarFeed.watch_play(s.paths.evoshell_root, path, true)
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.WatchRefresh => {
+            BarFeed.trigger_watch_refresh(s.paths.evoshell_root, s.paths.home)
+            let w_raw = BarFeed.read_optional("${s.paths.home}/.cache/evo-watch/library.json") ?? ""
+            let w_parsed = parse_watch_snapshot(w_raw)
+            if w_parsed.ok { s.watch = w_parsed }
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.CalStepMonth { delta } => {
+            let (ny, nm) = step_cal_month(s.cal_year, s.cal_month, delta)
+            s.cal_year = ny
+            s.cal_month = nm
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.CalGoToday => {
+            s.cal_year = s.today.year
+            s.cal_month = s.today.month
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.GithubCommitRepo { path } => {
+            BarFeed.github_commit_repos(s.paths.evoshell_root, [path.clone()])
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.GithubPushRepo { path } => {
+            BarFeed.github_push_repos(s.paths.evoshell_root, [path.clone()])
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.GithubCommitAll => {
+            let paths: Vec<str> = []
+            let i: u64 = 0u64
+            while i < s.github.dirty_repos.len() {
+                if s.github.dirty_repos[i].dirty_count > 0 && s.github.dirty_repos[i].path.len() > 0u64 {
+                    paths.push(s.github.dirty_repos[i].path.clone())
+                }
+                i += 1u64
+            }
+            BarFeed.github_commit_repos(s.paths.evoshell_root, paths)
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.GithubPushAll => {
+            let paths: Vec<str> = []
+            let i: u64 = 0u64
+            while i < s.github.dirty_repos.len() {
+                if s.github.dirty_repos[i].unpushed > 0 && s.github.dirty_repos[i].path.len() > 0u64 {
+                    paths.push(s.github.dirty_repos[i].path.clone())
+                }
+                i += 1u64
+            }
+            BarFeed.github_push_repos(s.paths.evoshell_root, paths)
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.OpenUrl { url } => {
+            BarFeed.open_url(url)
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.ToggleDashboard => {
+            BarFeed.toggle_dashboard()
+        },
+        Msg.TogglePlayer => {
+            BarFeed.toggle_player()
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.Quit => {
+            s.quit = true
+        },
+    }
+}
+
+priv fn drain_pending_msgs(mut s: BarState) needs { BarFeed } {
+    if s.pending_msgs.len() == 0u64 { return }
+    let batch = std.mem.replace(mut s.pending_msgs, [])
+    for m in batch {
+        apply_msg(mut s, m)
+    }
+}
+
+priv fn stock_tone_color(tone: i8, pal: theme.Palette) -> ui.Color {
+    if tone > 0i8 { return pal.green }
+    if tone < 0i8 { return pal.urgent }
+    pal.muted
+}
+
+priv fn draw_stock_pill(mut v: ui.View<Msg>, key: str, q: StockQuote, popout_id: u8, active_popout: u8, pal: theme.Palette) {
+    let is_open = active_popout == popout_id
+    let pill_st = v.style(ui.Style {
+        pad: ui.Insets.xy(7.0, 2.0),
+        radius: 6.0,
+        bg: .Some(if is_open { ui.Color.over_srgb(pal.bg, pal.accent, 0.22) } else { ui.Color.over_srgb(pal.bg, pal.fg, 0.06) }),
+        hover_bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.14)),
+    })
+    let sym_st = v.style(ui.Style { color: .Some(if is_open { pal.accent } else { pal.muted }), font: ui.Font { face: theme.FACE_BOLD, size_pt: 10.0 } })
+    let val_st = v.style(ui.Style { color: .Some(pal.fg), font: ui.Font { face: theme.FACE_BOLD, size_pt: 10.0 } })
+    let dlt_st = v.style(ui.Style { color: .Some(stock_tone_color(q.tone, pal)), font: ui.Font { face: theme.FACE_BOLD, size_pt: 10.0 } })
+
+    v.row(key, ui.Box { style: pill_st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        v.on_click(Msg.TogglePopout { id: popout_id })
+        v.text("sym", q.symbol.clone(), sym_st)
+        v.text("px", q.price_text.clone(), val_st)
+        if q.delta_text.len() > 0u64 {
+            v.text("dlt", q.delta_text.clone(), dlt_st)
+        }
+    }
+}
+
+priv fn draw_tray_icon(
+    mut v: ui.View<Msg>,
+    key: str,
+    glyph: str,
+    popout_id: u8,
+    active_popout: u8,
+    alert: bool,
+    pal: theme.Palette,
+) {
+    let is_open = active_popout == popout_id
+    let btn_st = v.style(ui.Style {
+        pad: ui.Insets.xy(2.0, 1.0),
+        radius: 5.0,
+        bg: if is_open { .Some(ui.Color.over_srgb(pal.bg, pal.accent, 0.22)) } else { .None },
+        hover_bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.12)),
+    })
+    let fg_col = if is_open { pal.accent } else if alert { pal.urgent } else { pal.fg }
+    let txt_st = v.style(ui.Style { color: .Some(fg_col), font: ui.Font { face: theme.FACE_ICON, size_pt: 13.0 } })
+    v.row(key, ui.Box { style: btn_st, w: .Fixed(30.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(Msg.TogglePopout { id: popout_id })
+        v.text("g", glyph.clone(), txt_st)
+    }
+}
+
+pub fn draw_bar(s: BarState, mut v: ui.View<Msg>) {
+    let bar_bg = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 2.0),
+        bg: .Some(ui.Color.with_alpha(s.pal.bg, s.pal.inactive_opacity)),
+    })
+    let pill_st = v.style(ui.Style {
+        pad: ui.Insets.xy(7.0, 2.0),
+        radius: 6.0,
+        bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.06)),
+        hover_bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.14)),
+    })
+    let fg_st = v.style(ui.Style { color: .Some(s.pal.fg), font: ui.Font { face: theme.FACE_BOLD, size_pt: 10.0 } })
+    let muted_st = v.style(ui.Style { color: .Some(s.pal.muted), font: ui.Font { face: theme.FACE_REGULAR, size_pt: 9.5 } })
+    let green_st = v.style(ui.Style { color: .Some(s.pal.green), font: ui.Font { face: theme.FACE_BOLD, size_pt: 9.5 } })
+
+    v.row_rev("bar_root", s.ui_rev, ui.Box { style: bar_bg, w: .Fill, h: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+        // Left: BTC + SPCX (clickable -> opens candlestick + holdings + news popout!)
+        v.row("bar_left", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let ap0 = s.ctrl.active_popout
+            if s.btc.ok { draw_stock_pill(mut v, "stk_btc", s.btc, POPOUT_BTC, ap0, s.pal) }
+            if s.spcx.ok { draw_stock_pill(mut v, "stk_spcx", s.spcx, POPOUT_SPCX, ap0, s.pal) }
+        }
+
+        // Center: All 9 Tray Icons matching legacy bar order (click toggles floating popout panel!)
+        v.row("bar_center", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let ap = s.ctrl.active_popout
+            draw_tray_icon(mut v, "tr_stm", "󰓓", POPOUT_STEAM, ap, false, s.pal)
+            draw_tray_icon(mut v, "tr_cs", "󰋼", POPOUT_EVOSYNC, ap, s.evosync.paused, s.pal)
+            draw_tray_icon(mut v, "tr_wt", "󰿎", POPOUT_WATCH, ap, false, s.pal)
+            draw_tray_icon(mut v, "tr_gh", "", POPOUT_GITHUB, ap, s.github.dirty_repos.len() > 0u64, s.pal)
+            draw_tray_icon(mut v, "tr_sec", "󰒃", POPOUT_SECMON, ap, s.secmon.severe_count > 0, s.pal)
+            draw_tray_icon(mut v, "tr_net", "󰈀", POPOUT_NETWORK, ap, false, s.pal)
+            draw_tray_icon(mut v, "tr_bt", "󰂯", POPOUT_BLUETOOTH, ap, false, s.pal)
+            draw_tray_icon(mut v, "tr_dsp", "󰍹", POPOUT_DISPLAY, ap, false, s.pal)
+            let aud_glyph = if s.volume.muted { "󰖁" } else { "󰕾" }
+            draw_tray_icon(mut v, "tr_aud", aud_glyph, POPOUT_AUDIO, ap, s.volume.muted, s.pal)
+        }
+
+        // Right: Now Playing mini pill + Temp/Weather pill + Clock
+        v.row("bar_right", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            if s.now_playing.connected && s.now_playing.title.len() > 0u64 {
+                let icon = if s.now_playing.playing { "▶" } else { "⏸" }
+                let np_pill_st = if s.ctrl.active_popout == POPOUT_NOWPLAYING {
+                    v.style(ui.Style {
+                        pad: ui.Insets.xy(8.0, 2.0),
+                        radius: 6.0,
+                        bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
+                    })
+                } else {
+                    pill_st
+                }
+                v.row("np_mini", ui.Box { style: np_pill_st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    v.on_click(Msg.TogglePopout { id: POPOUT_NOWPLAYING })
+                    v.text("ic", icon, if s.now_playing.playing { green_st } else { muted_st })
+                    v.text("tr", s.now_playing.title.clone(), fg_st)
+                }
+            }
+            let w_txt = if s.weather.ok { "${s.weather.temp_c}°C" } else { "--°C" }
+            let w_pill_st = if s.ctrl.active_popout == POPOUT_WEATHER {
+                v.style(ui.Style {
+                    pad: ui.Insets.xy(8.0, 2.0),
+                    radius: 6.0,
+                    bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
+                })
+            } else {
+                pill_st
+            }
+            v.row("wx_pill", ui.Box { style: w_pill_st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                v.on_click(Msg.TogglePopout { id: POPOUT_WEATHER })
+                v.text("wt", w_txt, fg_st)
+            }
+            let c_pill_st = if s.ctrl.active_popout == POPOUT_CALENDAR {
+                v.style(ui.Style {
+                    pad: ui.Insets.xy(8.0, 2.0),
+                    radius: 6.0,
+                    bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
+                })
+            } else {
+                pill_st
+            }
+            v.row("clk_pill", ui.Box { style: c_pill_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                v.on_click(Msg.TogglePopout { id: POPOUT_CALENDAR })
+                v.text("clk", s.clock_text.clone(), fg_st)
+            }
+        }
+    }
+}
+
+priv fn open_popout_window(pw: f32, ph: f32, pos: str, out_idx: Option<u32>, anchor_x: i64, mon_w: i64) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    let pwi = pw.to_i64()
+    let raw_left = anchor_x - (pwi / 2)
+    let max_left = if mon_w > pwi + 10 { mon_w - pwi - 10 } else { 10 }
+    let clamped_left = if raw_left < 10 { 10 } else if raw_left > max_left { max_left } else { raw_left }
+    let opts = if pos == "top" {
+        ui.WaylandOptions {
+            layer: .Some(.Overlay),
+            top: .Some(theme.POPOUT_MARGIN),
+            left: .Some(clamped_left.to_i32()),
+            exclusive_zone: -1,
+            keyboard: .OnDemand,
+            output: out_idx,
+        }
+    } else {
+        ui.WaylandOptions {
+            layer: .Some(.Overlay),
+            bottom: .Some(theme.POPOUT_MARGIN),
+            left: .Some(clamped_left.to_i32()),
+            exclusive_zone: -1,
+            keyboard: .OnDemand,
+            output: out_idx,
+        }
+    }
+    let w = ui.Window.open_layer(pw, ph, "evo-popout", .Dark, .FloatingPanel {}, opts)
+    if w.is_open() {
+        theme.register_window_fonts(mut w)
+    }
+    w
+}
+
+priv fn open_dismiss_scrim_window(mw: f32, mh: f32, pos: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    let top_m: i32 = if pos == "top" { theme.BAR_HEIGHT.to_i32() } else { 0 }
+    let bot_m: i32 = if pos == "top" { 0 } else { theme.BAR_HEIGHT.to_i32() }
+    let opts = ui.WaylandOptions {
+        layer: .Some(.Top),
+        top: .Some(top_m),
+        bottom: .Some(bot_m),
+        left: .Some(0),
+        right: .Some(0),
+        exclusive_zone: -1,
+        keyboard: .None,
+        output: out_idx,
+    }
+    ui.Window.open_layer(mw, mh - theme.BAR_HEIGHT, "evo-popout-dismiss", .Dark, .OverlayHud { ignores_mouse: false }, opts)
+}
+
+priv fn open_bar_window(mw: f32, pos: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    let bar_h: f32 = theme.BAR_HEIGHT
+    let bar_opts = if pos == "top" {
+        ui.WaylandOptions {
+            layer: .Some(.Top), top: .Some(0), left: .Some(0), right: .Some(0),
+            exclusive_zone: theme.BAR_HEIGHT.to_i32(), keyboard: .None, output: out_idx,
+        }
+    } else {
+        ui.WaylandOptions {
+            layer: .Some(.Top), bottom: .Some(0), left: .Some(0), right: .Some(0),
+            exclusive_zone: theme.BAR_HEIGHT.to_i32(), keyboard: .None, output: out_idx,
+        }
+    }
+    let w = ui.Window.open_layer(mw, bar_h, "evo-bar", .Dark, .FloatingPanel {}, bar_opts)
+    if w.is_open() {
+        theme.register_window_fonts(mut w)
+    }
+    w
+}
+
+priv fn open_drop_overlay_window(mw: f32, mh: f32, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    let opts = ui.WaylandOptions {
+        layer: .Some(.Overlay),
+        top: .Some(0),
+        bottom: .Some(0),
+        left: .Some(0),
+        right: .Some(0),
+        exclusive_zone: -1,
+        keyboard: .None,
+        output: out_idx,
+    }
+    let w = ui.Window.open_layer(mw, mh, "evo-drop-preview", .Dark, .OverlayHud { ignores_mouse: true }, opts)
+    if w.is_open() {
+        theme.register_window_fonts(mut w)
+    }
+    w
+}
+
+fn pump_bar(
+    mut win: ui.Window,
+    mut sc: ui.Scene<Msg>,
+    mut s: BarState,
+    wait_ms: u64,
+) -> bool needs { ui.WindowHost, BarFeed } {
+    let evs: Vec<ui.engine.HostEvent> = []
+    let k: u64 = 0u64
+    while k < 32u64 {
+        evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+        k += 1u64
+    }
+    let n = win.poll(wait_ms, mut evs)
+    let i: u64 = 0u64
+    while i < n {
+        let ev = evs[i]
+        if ev.kind == ui.engine.EV_QUIT {
+            s.quit = true
+            return false
+        }
+        let _ = ui.engine.dispatch_host_event_with(ev, mut sc, mut s, { st, mut v =>
+            draw_bar(st, mut v)
+        }, { mut st, move msg, move cmds =>
+            st.pending_msgs.push(move msg)
+            move cmds
+        })
+        i += 1u64
+    }
+    let prev_rev = s.ui_rev
+    drain_pending_msgs(mut s)
+    if s.ui_rev != prev_rev {
+        sc.invalidate()
+    }
+    let cur = if !sc.hovered().is_none() { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default }
+    let _ = win.set_cursor(cur)
+    true
+}
+
+fn pump_popout(
+    mut win: ui.Window,
+    mut sc: ui.Scene<Msg>,
+    mut s: BarState,
+    wait_ms: u64,
+) -> bool needs { ui.WindowHost, BarFeed } {
+    let evs: Vec<ui.engine.HostEvent> = []
+    let k: u64 = 0u64
+    while k < 32u64 {
+        evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+        k += 1u64
+    }
+    let n = win.poll(wait_ms, mut evs)
+    let i: u64 = 0u64
+    while i < n {
+        let ev = evs[i]
+        if ev.kind == ui.engine.EV_FOCUS {
+            s.pop_focused = true
+        } else if ev.kind == ui.engine.EV_BLUR && s.pop_focused && !s.drag_active && !s.drag_ready {
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            return false
+        }
+        if ev.kind == ui.engine.EV_QUIT || (ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE) {
+            s.drag_active = false
+            s.drag_ready = false
+            s.drop_preview = empty_drop_preview()
+            s.drop_rev = s.drop_rev.wrapping_add(1u64)
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            return false
+        }
+        // Single-drag wireframe drop-to-tile:
+        // - EV_DOWN on dead space snapshots monitors/clients and records compositor cursorpos.
+        // - EV_MOVE >= 40px opens a transparent GPU wireframe previewing the exact tile half (l/r/u/d).
+        // - EV_UP focuses the target window, preselects the exact split direction, and tiles in place!
+        if ev.kind == ui.engine.EV_DOWN {
+            if sc.hovered().is_none() {
+                let (cx, cy, ok) = BarFeed.cursor_pos()
+                if ok {
+                    s.drag_active = true
+                    s.drag_ready = false
+                    s.drag_start_x = cx
+                    s.drag_start_y = cy
+                    s.drag_mons = parse_monitor_rects(BarFeed.query_hypr_monitors())
+                    s.drag_clients = parse_tiled_clients(BarFeed.query_hypr_clients())
+                }
+            }
+        } else if ev.kind == ui.engine.EV_MOVE && s.drag_active {
+            let (cx, cy, ok) = BarFeed.cursor_pos()
+            if ok {
+                let dx = cx - s.drag_start_x
+                let dy = cy - s.drag_start_y
+                let armed = (dx * dx + dy * dy) >= 1600
+                if armed {
+                    let prev_mon = s.drop_preview.mon_name.clone()
+                    let prev_dir = s.drop_preview.split_dir.clone()
+                    let prev_addr = s.drop_preview.target_addr.clone()
+                    let next_dp = compute_drop_preview(s.drag_mons, s.drag_clients, cx, cy)
+                    let changed = !s.drag_ready
+                        || prev_mon != next_dp.mon_name
+                        || prev_dir != next_dp.split_dir
+                        || prev_addr != next_dp.target_addr
+                    s.drag_ready = true
+                    s.drop_preview = next_dp
+                    if changed {
+                        s.drop_rev = s.drop_rev.wrapping_add(1u64)
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    }
+                } else if s.drag_ready {
+                    s.drag_ready = false
+                    s.drop_preview = empty_drop_preview()
+                    s.drop_rev = s.drop_rev.wrapping_add(1u64)
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                }
+            }
+        } else if ev.kind == ui.engine.EV_UP {
+            let do_detach = s.drag_active && s.drag_ready
+            let ws_id = s.drop_preview.ws_id
+            let target_addr = s.drop_preview.target_addr.clone()
+            let split_dir = s.drop_preview.split_dir.clone()
+            s.drag_active = false
+            s.drag_ready = false
+            s.drop_preview = empty_drop_preview()
+            s.drop_rev = s.drop_rev.wrapping_add(1u64)
+            if do_detach {
+                let pid = s.ctrl.active_popout
+                let slug = popout_slug(pid)
+                if slug.len() > 0u64 {
+                    BarFeed.detach_panel_into_target(slug, ws_id, target_addr, split_dir)
+                    let _ = s.ctrl.dismiss_popout()
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    return false
+                }
+            }
+        }
+        // Coalesce back-to-back EV_MOVE events in a single poll batch (keeps 150+ row scroll views instant!)
+        if ev.kind == ui.engine.EV_MOVE && !s.drag_active && (i + 1u64) < n && evs[i + 1u64].kind == ui.engine.EV_MOVE {
+            i += 1u64
+            continue
+        }
+        let _ = ui.engine.dispatch_host_event_with(ev, mut sc, mut s, { st, mut v =>
+            draw_popout(st, mut v)
+        }, { mut st, move msg, move cmds =>
+            st.pending_msgs.push(move msg)
+            move cmds
+        })
+        i += 1u64
+    }
+    let prev_rev = s.ui_rev
+    drain_pending_msgs(mut s)
+    if s.ui_rev != prev_rev {
+        sc.invalidate()
+    }
+    let cur = if s.drag_ready || !sc.hovered().is_none() { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default }
+    let _ = win.set_cursor(cur)
+    true
+}
+
+priv fn sync_radar_texture(mut win: ui.Window, mut s: BarState, map_w: f32, map_h: f32) needs { ui.WindowHost } {
+    if !win.is_open() { return }
+    let aspect_key = if map_w > 1.0 { ((map_h / map_w) * 100.0).to_i64() } else { 75 }
+    if !s.radar_img.is_none() && s.radar_img_time == s.radar.time && s.radar_img_aspect == aspect_key { return }
+    let (rgba, rw, rh) = build_radar_rgba(s.radar, map_w, map_h)
+    let id = match s.radar_img {
+        .Some(prev) => win.replace_image(prev, rgba.view_of(), rw, rh),
+        .None => win.upload_image(rgba.view_of(), rw, rh),
+    }
+    s.radar_img = .Some(id)
+    s.radar_img_time = s.radar.time
+    s.radar_img_aspect = aspect_key
+    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+}
+
+priv fn radar_box_dims(win_w: f32, win_h: f32) -> (f32, f32) {
+    let aw_raw = win_w - (theme.PANEL_PAD * 2.0) - 24.0
+    let ah_raw = win_h - (theme.PANEL_PAD * 2.0) - 116.0 - theme.STAT_BOX_H - (theme.SECTION_GAP * 2.0) - 32.0
+    let aw = if aw_raw > 180.0 { aw_raw } else { 180.0 }
+    let ah = if ah_raw > 135.0 { ah_raw } else { 135.0 }
+    let mh = if ah > aw { aw } else { ah }
+    (aw, mh)
+}
+
+priv fn sync_now_playing_textures(mut win: ui.Window, mut s: BarState) needs { ui.WindowHost, BarFeed } {
+    if !win.is_open() { return }
+    let changed = false
+    let want_cov = s.now_playing.art_path.clone()
+    if want_cov != s.np_cover_path {
+        s.np_cover_path = want_cov.clone()
+        s.np_cover_img = .None
+        if want_cov.len() > 0u64 {
+            match BarFeed.read_bytes_optional(want_cov) {
+                .Some(raw) => match decode_art_rgba(raw.view_of(), 96u32) {
+                    .Some(px) => {
+                        s.np_cover_img = .Some(win.upload_image(px.view_of(), 96u64, 96u64))
+                    },
+                    .None => {},
+                },
+                .None => {},
+            }
+        }
+        changed = true
+    }
+
+    let lim = if s.history.rows.len() > 3u64 { 3u64 } else { s.history.rows.len() }
+    let paths_same = s.hist_img_paths.len() == lim
+    if paths_same {
+        let j: u64 = 0u64
+        while j < lim {
+            if s.hist_img_paths[j] != s.history.rows[j].art_path {
+                paths_same = false
+                break
+            }
+            j += 1u64
+        }
+    }
+    if !paths_same {
+        let next_imgs: Vec<Option<ui.ImageId>> = []
+        let next_paths: Vec<str> = []
+        let j: u64 = 0u64
+        while j < lim {
+            let ap = s.history.rows[j].art_path.clone()
+            let img_id: Option<ui.ImageId> = if ap.len() > 0u64 {
+                match BarFeed.read_bytes_optional(ap) {
+                    .Some(raw) => match decode_art_rgba(raw.view_of(), 40u32) {
+                        .Some(px) => .Some(win.upload_image(px.view_of(), 40u64, 40u64)),
+                        .None => .None,
+                    },
+                    .None => .None,
+                }
+            } else {
+                .None
+            }
+            next_imgs.push(img_id)
+            next_paths.push(ap)
+            j += 1u64
+        }
+        s.hist_imgs = next_imgs
+        s.hist_img_paths = next_paths
+        changed = true
+    }
+    if changed {
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    }
+}
+
+priv fn sync_steam_textures(mut win: ui.Window, mut s: BarState) needs { ui.WindowHost, BarFeed } {
+    if !win.is_open() { return }
+    let lim = if s.steam.games.len() > 3u64 { 3u64 } else { s.steam.games.len() }
+    let paths_same = s.steam_img_paths.len() == lim
+    if paths_same {
+        let j: u64 = 0u64
+        while j < lim {
+            if s.steam_img_paths[j] != s.steam.games[j].icon_path {
+                paths_same = false
+                break
+            }
+            j += 1u64
+        }
+    }
+    if !paths_same {
+        let next_imgs: Vec<Option<ui.ImageId>> = []
+        let next_paths: Vec<str> = []
+        let j: u64 = 0u64
+        while j < lim {
+            let ap = s.steam.games[j].icon_path.clone()
+            let img_id: Option<ui.ImageId> = if ap.len() > 0u64 {
+                match BarFeed.read_bytes_optional(ap) {
+                    .Some(raw) => match decode_art_rgba(raw.view_of(), 84u32) {
+                        .Some(px) => .Some(win.upload_image(px.view_of(), 84u64, 84u64)),
+                        .None => .None,
+                    },
+                    .None => .None,
+                }
+            } else {
+                .None
+            }
+            next_imgs.push(img_id)
+            next_paths.push(ap)
+            j += 1u64
+        }
+        s.steam_imgs = next_imgs
+        s.steam_img_paths = next_paths
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    }
+}
+
+priv fn lookup_watch_tex(s: BarState, ap: str) -> Option<ui.ImageId> {
+    let j: u64 = 0u64
+    while j < s.watch_tex_paths.len() {
+        if s.watch_tex_paths[j] == ap {
+            return .Some(s.watch_tex_ids[j])
+        }
+        j += 1u64
+    }
+    .None
+}
+
+priv fn lookup_watch_rgba_idx(s: BarState, ap: str) -> i64 {
+    let j: u64 = 0u64
+    while j < s.watch_rgba_paths.len() {
+        if s.watch_rgba_paths[j] == ap {
+            return j.to_i64()
+        }
+        j += 1u64
+    }
+    -1
+}
+
+/// Pre-decodes up to `budget` TV show / Film thumbnails into RAM (`56x32` RGBA = 7 KB each) during idle ticks
+/// so opening Watch or switching TV/Films uploads textures instantaneously with zero JPEG decoding!
+priv fn prewarm_watch_rgba(mut s: BarState, budget: u64) needs { BarFeed } {
+    if !s.watch.ok { return }
+    let n_shows = s.watch.shows.len()
+    let n_films = s.watch.films.len()
+    let total = n_shows + n_films
+    if s.watch_prewarm_idx >= total { return }
+    let done: u64 = 0u64
+    while s.watch_prewarm_idx < total && done < budget {
+        let idx = s.watch_prewarm_idx
+        s.watch_prewarm_idx += 1u64
+        let ap = if idx < n_shows {
+            s.watch.shows[idx].thumb.clone()
+        } else {
+            s.watch.films[idx - n_shows].thumb.clone()
+        }
+        if ap.len() > 0u64 && lookup_watch_rgba_idx(s, ap) < 0 {
+            match BarFeed.read_bytes_optional(ap.clone()) {
+                .Some(raw) => match decode_thumb_rgba(raw.view_of(), 56u32, 32u32) {
+                    .Some(px) => {
+                        s.watch_rgba_paths.push(ap)
+                        s.watch_rgba_bufs.push(px)
+                    },
+                    .None => {},
+                },
+                .None => {},
+            }
+            done += 1u64
+        }
+    }
+}
+
+priv fn sync_watch_textures(mut win: ui.Window, mut s: BarState) needs { ui.WindowHost, BarFeed } {
+    s.watch_thumbs_pending = false
+    if !win.is_open() || !s.watch.ok { return }
+    let view_key = "${s.watch_tab}:${s.watch_show_idx}:${s.watch_season_idx}"
+    let want: Vec<str> = []
+    if s.watch_tab == 1u8 {
+        let i: u64 = 0u64
+        while i < s.watch.films.len() {
+            want.push(s.watch.films[i].thumb.clone())
+            i += 1u64
+        }
+    } else if s.watch_show_idx >= 0 && s.watch_show_idx.to_u64() < s.watch.shows.len() {
+        let sh = s.watch.shows[s.watch_show_idx.to_u64()]
+        if s.watch_season_idx >= 0 && s.watch_season_idx.to_u64() < sh.seasons.len() {
+            let se = sh.seasons[s.watch_season_idx.to_u64()]
+            let i: u64 = 0u64
+            while i < se.episodes.len() {
+                want.push(se.episodes[i].thumb.clone())
+                i += 1u64
+            }
+        } else {
+            let i: u64 = 0u64
+            while i < sh.seasons.len() {
+                want.push(sh.seasons[i].thumb.clone())
+                i += 1u64
+            }
+        }
+    } else {
+        let i: u64 = 0u64
+        while i < s.watch.shows.len() {
+            want.push(s.watch.shows[i].thumb.clone())
+            i += 1u64
+        }
+    }
+
+    if s.watch_img_view != view_key || s.watch_img_paths.len() != want.len() {
+        s.watch_img_view = view_key
+        s.watch_imgs = []
+        s.watch_img_paths = []
+        let k: u64 = 0u64
+        while k < want.len() {
+            s.watch_imgs.push(.None)
+            s.watch_img_paths.push("")
+            k += 1u64
+        }
+    }
+
+    // 1. Existing GPU textures resolve in 0ms.
+    // 2. Pre-decoded RAM RGBA buffers upload directly to GPU (~0.05ms each, up to 24/frame!).
+    // 3. Cold JPEGs decode at most 3/frame into the persistent RAM cache so clicks never stall!
+    let changed = false
+    let decoded: u64 = 0u64
+    let uploaded: u64 = 0u64
+    let i: u64 = 0u64
+    while i < want.len() {
+        let ap = want[i].clone()
+        if s.watch_img_paths[i] != ap {
+            if ap.len() == 0u64 {
+                s.watch_img_paths[i] = ""
+                s.watch_imgs[i] = .None
+            } else {
+                match lookup_watch_tex(s, ap) {
+                    .Some(tid) => {
+                        s.watch_img_paths[i] = ap
+                        s.watch_imgs[i] = .Some(tid)
+                        changed = true
+                    },
+                    .None => {
+                        let ridx = lookup_watch_rgba_idx(s, ap)
+                        if ridx >= 0 {
+                            if uploaded >= 24u64 {
+                                s.watch_thumbs_pending = true
+                                break
+                            }
+                            let tid = win.upload_image(s.watch_rgba_bufs[ridx.to_u64()].view_of(), 56u64, 32u64)
+                            s.watch_tex_paths.push(ap.clone())
+                            s.watch_tex_ids.push(tid)
+                            s.watch_img_paths[i] = ap
+                            s.watch_imgs[i] = .Some(tid)
+                            uploaded += 1u64
+                            changed = true
+                        } else {
+                            if decoded >= 3u64 {
+                                s.watch_thumbs_pending = true
+                                break
+                            }
+                            s.watch_img_paths[i] = ap.clone()
+                            match BarFeed.read_bytes_optional(ap.clone()) {
+                                .Some(raw) => match decode_thumb_rgba(raw.view_of(), 56u32, 32u32) {
+                                    .Some(px) => {
+                                        let tid = win.upload_image(px.view_of(), 56u64, 32u64)
+                                        s.watch_rgba_paths.push(ap.clone())
+                                        s.watch_rgba_bufs.push(px)
+                                        s.watch_tex_paths.push(ap)
+                                        s.watch_tex_ids.push(tid)
+                                        s.watch_imgs[i] = .Some(tid)
+                                    },
+                                    .None => { s.watch_imgs[i] = .None },
+                                },
+                                .None => { s.watch_imgs[i] = .None },
+                            }
+                            decoded += 1u64
+                            changed = true
+                        }
+                    },
+                }
+            }
+        }
+        i += 1u64
+    }
+    if changed {
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    }
+}
+
+priv fn run_detached_panel(mut s: BarState, pid: u8) -> u8 needs { ui.WindowHost, BarFeed } {
+    let _ = s.ctrl.toggle_popout(pid)
+    refresh_popout_data(mut s, pid)
+    let (pw, ph) = popout_size(pid)
+    let title = popout_title(pid)
+
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    r.font(theme.FACE_REGULAR, theme.FONT_REGULAR_PATH, 0u8)
+    r.font(theme.FACE_BOLD, theme.FONT_BOLD_PATH, 3u8)
+    r.font(theme.FACE_ICON, theme.FONT_ICON_PATH, 0u8)
+    defer r.close()
+
+    let cur_w: f32 = pw
+    let cur_h: f32 = ph
+    while !r.should_exit() && !s.quit {
+        if pid == POPOUT_WEATHER {
+            let (mw, mh) = radar_box_dims(cur_w, cur_h)
+            let _ = r.with_window(ui.app.MAIN) { mut win =>
+                sync_radar_texture(mut win, mut s, mw, mh)
+            }
+        } else if pid == POPOUT_NOWPLAYING {
+            let _ = r.with_window(ui.app.MAIN) { mut win =>
+                sync_now_playing_textures(mut win, mut s)
+            }
+        } else if pid == POPOUT_STEAM {
+            let _ = r.with_window(ui.app.MAIN) { mut win =>
+                sync_steam_textures(mut win, mut s)
+            }
+        } else if pid == POPOUT_WATCH {
+            let _ = r.with_window(ui.app.MAIN) { mut win =>
+                sync_watch_textures(mut win, mut s)
+            }
+        }
+        let keep = r.next(mut s, { _st, mut shell =>
+            shell.window(ui.app.MAIN, title, pw, ph)
+            shell.every("tick", std.time.millis(1000), Msg.Tick)
+        }, { _id, st, mut v =>
+            cur_w = v.width()
+            cur_h = v.height()
+            draw_detached_panel(st, mut v, pid)
+        }, { mut st, move msg, mut cmds =>
+            if msg is Msg.Quit {
+                st.quit = true
+                cmds.quit()
+            } else {
+                st.pending_msgs.push(move msg)
+            }
+        })
+        let prev_tick = s.tick_count
+        drain_pending_msgs(mut s)
+        if s.tick_count != prev_tick && s.tick_count % 5u64 == 0u64 && pid != POPOUT_WEATHER && pid != POPOUT_WATCH {
+            refresh_popout_data(mut s, pid)
+        }
+        if !keep { break }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.WaylandHost, sys.SysHost, LiveBarFeed } {
+        std.sys.Process.ignore_sigpipe()
+        let p = config.load_paths()
+        let s = load_bar_state(p)
+
+        // Detached Hyprland tiling window mode: `evobar --panel <slug>`
+        // Note: `std.sys.Env.arg(0)` is the first CLI argument (`argv[1]`).
+        let a0 = std.sys.Env.arg(0u64) ?? ""
+        let a1 = std.sys.Env.arg(1u64) ?? ""
+        let a2 = std.sys.Env.arg(2u64) ?? ""
+        let det_slug = if a0 == "--panel" { a1 } else if a1 == "--panel" { a2 } else { "" }
+        if det_slug.len() > 0u64 {
+            let pid = parse_popout_slug(det_slug)
+            if pid != POPOUT_NONE {
+                return run_detached_panel(mut s, pid)
+            }
+            return 1u8
+        }
+
+        let out_name = std.sys.Env.var("EVO_BAR_OUTPUT") ?? "HDMI-A-1"
+        let pos = std.sys.Env.var("EVO_BAR_POS") ?? "bottom"
+        s.bar_output = out_name.clone()
+        s.bar_pos = pos.clone()
+        let out_idx = sys.wl_output_index(out_name)
+        let mrects = parse_monitor_rects(BarFeed.query_hypr_monitors())
+        let mi: u64 = 0u64
+        while mi < mrects.len() {
+            if mrects[mi].name == out_name {
+                s.bar_mon_x = mrects[mi].x
+                s.bar_mon_w = mrects[mi].w
+                s.bar_mon_h = mrects[mi].h
+                s.popout_anchor_x = mrects[mi].w / 2
+                break
+            }
+            mi += 1u64
+        }
+        let bar_h: f32 = theme.BAR_HEIGHT
+        let bar_win = open_bar_window(s.bar_mon_w.to_f32(), pos, out_idx)
+        if !bar_win.is_open() { return 1u8 }
+        defer bar_win.close()
+
+        let active_bar_out = out_name.clone()
+        let active_bar_pos = pos.clone()
+        let bar_scene = ui.Scene.open<Msg>(1024u64, s.bar_mon_w.to_f32(), bar_h)
+        let dismiss_win = ui.Window.headless(.Dark)
+        let dismiss_scene = ui.Scene.open<Msg>(64u64, s.bar_mon_w.to_f32(), s.bar_mon_h.to_f32())
+        let dismiss_open = false
+        let dismiss_evs: Vec<ui.engine.HostEvent> = []
+        let sck: u64 = 0u64
+        while sck < 8u64 {
+            dismiss_evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+            sck += 1u64
+        }
+        let pop_win = ui.Window.headless(.Dark)
+        let pop_scene = ui.Scene.open<Msg>(2048u64, 430.0, 310.0)
+        let opened_popout: u8 = POPOUT_NONE
+        let drop_win = ui.Window.headless(.Dark)
+        let drop_scene = ui.Scene.open<Msg>(256u64, 2560.0, 1440.0)
+        let drop_mon: str = ""
+        let last_drop_rev: u64 = 0u64
+        let drop_evs: Vec<ui.engine.HostEvent> = []
+        let dk: u64 = 0u64
+        while dk < 8u64 {
+            drop_evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+            dk += 1u64
+        }
+        defer {
+            if drop_mon.len() > 0u64 && drop_win.is_open() {
+                drop_win.close()
+            }
+            if opened_popout != POPOUT_NONE && pop_win.is_open() {
+                pop_win.close()
+            }
+            if dismiss_open && dismiss_win.is_open() {
+                dismiss_win.close()
+            }
+        }
+
+        let last_tick_ns = std.sys.Clock.now()
+        let last_bar_rev: u64 = 0u64
+        let last_pop_rev: u64 = 0u64
+
+        while bar_win.is_open() && !s.quit {
+            // Reconcile bar monitor / top-vs-bottom placement live from Display panel
+            if active_bar_out != s.bar_output || active_bar_pos != s.bar_pos {
+                if opened_popout != POPOUT_NONE && pop_win.is_open() {
+                    pop_win.close()
+                    opened_popout = POPOUT_NONE
+                }
+                if dismiss_open && dismiss_win.is_open() {
+                    dismiss_win.close()
+                    dismiss_open = false
+                }
+                let _ = s.ctrl.dismiss_popout()
+                bar_win.close()
+                active_bar_out = s.bar_output.clone()
+                active_bar_pos = s.bar_pos.clone()
+                out_idx = sys.wl_output_index(active_bar_out)
+                let mr2 = parse_monitor_rects(BarFeed.query_hypr_monitors())
+                let k2: u64 = 0u64
+                while k2 < mr2.len() {
+                    if mr2[k2].name == active_bar_out {
+                        s.bar_mon_x = mr2[k2].x
+                        s.bar_mon_w = mr2[k2].w
+                        s.bar_mon_h = mr2[k2].h
+                        s.popout_anchor_x = mr2[k2].w / 2
+                        break
+                    }
+                    k2 += 1u64
+                }
+                bar_win = open_bar_window(s.bar_mon_w.to_f32(), active_bar_pos, out_idx)
+                bar_scene = ui.Scene.open<Msg>(1024u64, s.bar_mon_w.to_f32(), bar_h)
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+
+            // Reconcile on-demand layer-shell popout window + click-outside dismiss scrim
+            if opened_popout != s.ctrl.active_popout {
+                s.drag_active = false
+                s.drag_ready = false
+                s.pop_focused = false
+                s.drop_preview = empty_drop_preview()
+                if opened_popout != POPOUT_NONE && pop_win.is_open() {
+                    pop_win.close()
+                }
+                if dismiss_open && dismiss_win.is_open() {
+                    dismiss_win.close()
+                    dismiss_open = false
+                }
+                opened_popout = s.ctrl.active_popout
+                s.radar_img = .None
+                s.radar_img_time = -1
+                s.radar_img_aspect = 0
+                s.np_cover_img = .None
+                s.np_cover_path = ""
+                s.hist_imgs = []
+                s.hist_img_paths = []
+                s.steam_imgs = []
+                s.steam_img_paths = []
+                s.watch_imgs = []
+                s.watch_img_paths = []
+                s.watch_img_view = ""
+                s.watch_tex_paths = []
+                s.watch_tex_ids = []
+                s.watch_thumbs_pending = false
+                last_pop_rev = 0u64
+                if opened_popout != POPOUT_NONE {
+                    // Open transparent click-catcher scrim FIRST so pop_win stacks ABOVE it
+                    dismiss_win = open_dismiss_scrim_window(s.bar_mon_w.to_f32(), s.bar_mon_h.to_f32(), active_bar_pos, out_idx)
+                    dismiss_scene = ui.Scene.open<Msg>(64u64, s.bar_mon_w.to_f32(), s.bar_mon_h.to_f32() - bar_h)
+                    dismiss_open = dismiss_win.is_open()
+                    let (pw, ph0) = measure_popout_size_live(opened_popout, s, bar_win.host_text())
+                    let ph = if opened_popout == POPOUT_EVOSYNC {
+                        let avail_h = if s.bar_mon_h > 160 { s.bar_mon_h.to_f32() - bar_h - 48.0 } else { 680.0 }
+                        let cap_h = if avail_h > 720.0 { 720.0 } else { avail_h }
+                        if cap_h > ph0 { cap_h } else { ph0 }
+                    } else {
+                        ph0
+                    }
+                    pop_win = open_popout_window(pw, ph, active_bar_pos, out_idx, s.popout_anchor_x, s.bar_mon_w)
+                    pop_scene = ui.Scene.open<Msg>(4096u64, pw, ph)
+                }
+            }
+            if opened_popout == POPOUT_WEATHER && pop_win.is_open() {
+                let (pw, ph) = popout_size(POPOUT_WEATHER)
+                let (mw, mh) = radar_box_dims(pw, ph)
+                sync_radar_texture(mut pop_win, mut s, mw, mh)
+            } else if opened_popout == POPOUT_NOWPLAYING && pop_win.is_open() {
+                sync_now_playing_textures(mut pop_win, mut s)
+            } else if opened_popout == POPOUT_STEAM && pop_win.is_open() {
+                sync_steam_textures(mut pop_win, mut s)
+            } else if opened_popout == POPOUT_WATCH && pop_win.is_open() {
+                sync_watch_textures(mut pop_win, mut s)
+            }
+
+            // Reconcile wireframe drop-zone overlay across monitors during active drag
+            let want_drop_mon = if s.drag_ready && s.drop_preview.active { s.drop_preview.mon_name.clone() } else { "" }
+            if drop_mon != want_drop_mon {
+                if drop_mon.len() > 0u64 && drop_win.is_open() {
+                    drop_win.close()
+                }
+                drop_mon = want_drop_mon
+                last_drop_rev = 0u64
+                if drop_mon.len() > 0u64 {
+                    let d_out = sys.wl_output_index(drop_mon)
+                    let dw = s.drop_preview.mon_w
+                    let dh = s.drop_preview.mon_h
+                    drop_win = open_drop_overlay_window(dw, dh, d_out)
+                    drop_scene = ui.Scene.open<Msg>(256u64, dw, dh)
+                }
+            }
+
+            // Step & present bar (invalidate whenever state revision advances!)
+            if last_bar_rev != s.ui_rev {
+                last_bar_rev = s.ui_rev
+                bar_scene.invalidate()
+            }
+            let bar_kind = bar_scene.step_host_with(s, mut bar_win, draw_bar)
+            if !(bar_kind is ui.engine.FrameKind.Idle) {
+                let _ = ui.Window.present(mut bar_win, mut bar_scene, bar_kind, false)
+            }
+
+            // Step & present transparent dismiss scrim (click anywhere outside popout closes it!)
+            if dismiss_open && dismiss_win.is_open() {
+                let sc_kind = dismiss_scene.step_host_with(s, mut dismiss_win, draw_dismiss_scrim)
+                if !(sc_kind is ui.engine.FrameKind.Idle) {
+                    let _ = ui.Window.present(mut dismiss_win, mut dismiss_scene, sc_kind, false)
+                }
+                let dn = dismiss_win.poll(0u64, mut dismiss_evs)
+                let di: u64 = 0u64
+                while di < dn {
+                    if dismiss_evs[di].kind == ui.engine.EV_DOWN && !s.drag_active && !s.drag_ready {
+                        let _ = s.ctrl.dismiss_popout()
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        break
+                    }
+                    di += 1u64
+                }
+            }
+
+            // Step & present popout when open (invalidate whenever state/textures advance so single clicks paint immediately!)
+            if opened_popout != POPOUT_NONE && pop_win.is_open() {
+                if last_pop_rev != s.ui_rev {
+                    last_pop_rev = s.ui_rev
+                    pop_scene.invalidate()
+                }
+                let pop_kind = pop_scene.step_host_with(s, mut pop_win, draw_popout)
+                if !(pop_kind is ui.engine.FrameKind.Idle) {
+                    let _ = ui.Window.present(mut pop_win, mut pop_scene, pop_kind, false)
+                }
+            }
+
+            // Step & present wireframe drop overlay when armed (invalidate whenever split/target changes!)
+            if drop_mon.len() > 0u64 && drop_win.is_open() {
+                let _ = drop_win.poll(0u64, mut drop_evs)
+                if last_drop_rev != s.drop_rev {
+                    last_drop_rev = s.drop_rev
+                    drop_scene.invalidate()
+                }
+                let dw_kind = drop_scene.step_host_with(s, mut drop_win, draw_drop_wireframe)
+                if !(dw_kind is ui.engine.FrameKind.Idle) {
+                    let _ = ui.Window.present(mut drop_win, mut drop_scene, dw_kind, false)
+                }
+            }
+
+            // Gently pre-decode TV/Film thumbnails into RAM while no popout is open (4 per idle tick -> ~10s total)
+            if opened_popout == POPOUT_NONE {
+                prewarm_watch_rgba(mut s, 4u64)
+            }
+
+            // Poll events (4ms while streaming thumbnails, 20ms when popout open, 250ms idle)
+            let wait_ms: u64 = if s.watch_thumbs_pending { 4u64 } else if opened_popout != POPOUT_NONE { 20u64 } else { 250u64 }
+            let _ = pump_bar(mut bar_win, mut bar_scene, mut s, if opened_popout != POPOUT_NONE { 0u64 } else { wait_ms })
+            if opened_popout != POPOUT_NONE && pop_win.is_open() {
+                let _ = pump_popout(mut pop_win, mut pop_scene, mut s, wait_ms)
+            }
+
+            // 1-second live telemetry tick
+            let now_ns = std.sys.Clock.now()
+            if now_ns >= last_tick_ns && (now_ns - last_tick_ns) >= 1000000000u64 {
+                last_tick_ns = now_ns
+                refresh_bar(mut s)
+            }
+        }
+        0u8
+    }
+}

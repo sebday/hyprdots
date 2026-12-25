@@ -1,0 +1,15 @@
+[Unit]
+Description=evo-overlays native Blood desktop overlays & OSD daemon
+After=graphical-session.target pipewire-pulse.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/evoshell/environment
+ExecStart=%h/.local/bin/evo-overlays
+OOMScoreAdjust=-300
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

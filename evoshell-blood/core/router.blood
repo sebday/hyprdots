@@ -1,0 +1,526 @@
+namespace core
+
+// ---- 1. Verified PanelRouter FSM ----
+// Panel IDs: 0 = None, 1 = Dashboard, 2 = Launcher, 3 = Notifications, 4 = ControlCenter.
+
+pub const PANEL_NONE: u8 = 0u8
+pub const PANEL_DASHBOARD: u8 = 1u8
+pub const PANEL_LAUNCHER: u8 = 2u8
+pub const PANEL_NOTIFICATIONS: u8 = 3u8
+pub const PANEL_CONTROL: u8 = 4u8
+pub const PANEL_MAX: u8 = 4u8
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct PanelRouter {
+    pub active_panel: u8,
+    pub locked: bool,
+    pub polkit_active: bool,
+    pub revision: u8,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PanelRouter.new() -> PanelRouter {
+    PanelRouter {
+        active_panel: PANEL_NONE,
+        locked: false,
+        polkit_active: false,
+        revision: 0u8,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn panel_id_from_name(name: str) -> Option<u8> {
+    if name == "dashboard" || name == "evo.shopify" { return .Some(PANEL_DASHBOARD) }
+    if name == "launcher" || name == "evo.launcher" { return .Some(PANEL_LAUNCHER) }
+    if name == "notifications" || name == "evo.notifications" { return .Some(PANEL_NOTIFICATIONS) }
+    if name == "control" || name == "evo.control" { return .Some(PANEL_CONTROL) }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+pub fn panel_name(id: u8) -> str {
+    if id == PANEL_DASHBOARD { return "dashboard" }
+    if id == PANEL_LAUNCHER { return "launcher" }
+    if id == PANEL_NOTIFICATIONS { return "notifications" }
+    if id == PANEL_CONTROL { return "control" }
+    "none"
+}
+
+/// Summons a non-privileged panel. Refused while locked or while polkit prompt owns focus.
+@budget(max_heap_allocs: 0)
+pub fn PanelRouter.summon(mut r: PanelRouter, panel: u8) -> bool {
+    if panel == PANEL_NONE || panel > PANEL_MAX {
+        return false
+    }
+    if r.locked || r.polkit_active {
+        return false
+    }
+    r.active_panel = panel
+    r.revision = (r.revision + 1u8) % 8u8
+    true
+}
+
+/// Dismisses a specific panel (or any active panel when `panel == PANEL_NONE`).
+@budget(max_heap_allocs: 0)
+pub fn PanelRouter.dismiss(mut r: PanelRouter, panel: u8) -> bool {
+    if r.active_panel == PANEL_NONE {
+        return false
+    }
+    if panel != PANEL_NONE && r.active_panel != panel {
+        return false
+    }
+    r.active_panel = PANEL_NONE
+    r.revision = (r.revision + 1u8) % 8u8
+    true
+}
+
+/// Toggles a panel cleanly. Refused while locked or while polkit prompt owns focus.
+@budget(max_heap_allocs: 0)
+pub fn PanelRouter.toggle(mut r: PanelRouter, panel: u8) -> bool {
+    if panel == PANEL_NONE || panel > PANEL_MAX {
+        return false
+    }
+    if r.locked || r.polkit_active {
+        return false
+    }
+    if r.active_panel == panel {
+        r.active_panel = PANEL_NONE
+    } else {
+        r.active_panel = panel
+    }
+    r.revision = (r.revision + 1u8) % 8u8
+    true
+}
+
+/// Engages the lock screen: immediately clears any non-privileged panel and polkit overlay.
+@budget(max_heap_allocs: 0)
+pub fn PanelRouter.lock(mut r: PanelRouter) -> bool {
+    if r.locked {
+        return false
+    }
+    r.locked = true
+    r.active_panel = PANEL_NONE
+    r.polkit_active = false
+    r.revision = (r.revision + 1u8) % 8u8
+    true
+}
+
+/// Releases the lock screen without resurrecting stale panels.
+@budget(max_heap_allocs: 0)
+pub fn PanelRouter.unlock(mut r: PanelRouter) -> bool {
+    if !r.locked {
+        return false
+    }
+    r.locked = false
+    r.active_panel = PANEL_NONE
+    r.revision = (r.revision + 1u8) % 8u8
+    true
+}
+
+/// Begins a polkit elevation prompt (refused while locked; dismisses non-privileged modal).
+@budget(max_heap_allocs: 0)
+pub fn PanelRouter.begin_polkit(mut r: PanelRouter) -> bool {
+    if r.locked || r.polkit_active {
+        return false
+    }
+    r.polkit_active = true
+    r.active_panel = PANEL_NONE
+    r.revision = (r.revision + 1u8) % 8u8
+    true
+}
+
+/// Settles an active polkit elevation prompt.
+@budget(max_heap_allocs: 0)
+pub fn PanelRouter.finish_polkit(mut r: PanelRouter) -> bool {
+    if !r.polkit_active {
+        return false
+    }
+    r.polkit_active = false
+    r.revision = (r.revision + 1u8) % 8u8
+    true
+}
+
+// ---- 2. Hyprland Socket2 State Reducer ----
+
+pub struct HyprState {
+    pub active_workspace: i64,
+    pub focused_monitor: str,
+    pub active_class: str,
+    pub active_title: str,
+    pub monitors: Vec<str>,
+}
+
+pub fn HyprState.new() -> HyprState {
+    HyprState {
+        active_workspace: 1,
+        focused_monitor: "",
+        active_class: "",
+        active_title: "",
+        monitors: [],
+    }
+}
+
+priv fn ascii_slice(s: str, lo: u64, hi: u64) -> str {
+    let out = ""
+    let i = lo
+    while i < hi && i < s.len() {
+        let b = s.byte(i)
+        if b < 128u8 {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn parse_ws_id(raw: str) -> Option<i64> {
+    let s = raw.trim()
+    if s.len() == 0u64 || s.len() > 8u64 {
+        return .None
+    }
+    let neg = s.byte(0u64) == 45u8
+    let i: u64 = if neg { 1u64 } else { 0u64 }
+    if i >= s.len() {
+        return .None
+    }
+    let acc: i64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+        acc = acc * 10 + (b - 48u8).to_i64()
+        i += 1u64
+    }
+    let v = if neg { -acc } else { acc }
+    if v < -99 || v > 999 {
+        return .None
+    }
+    .Some(v)
+}
+
+/// Applies one Hyprland socket2 event line (`EVENT>>PAYLOAD`) without ever panicking.
+pub fn HyprState.apply_event(mut h: HyprState, line: str) -> bool {
+    let trimmed = line.trim()
+    let sep = try {
+        trimmed.find(">>")?
+    } catch {
+        std.NotFound { .. } => return false,
+    }
+    let ev = ascii_slice(trimmed, 0u64, sep)
+    let payload_start = sep + 2u64
+    let payload_len = if trimmed.len() > payload_start { trimmed.len() - payload_start } else { 0u64 }
+    let payload = config.plain_text(trimmed, trimmed.len())
+    let data = if payload_start < payload.len() {
+        ascii_slice(payload, payload_start, payload.len())
+    } else if payload_len > 0u64 {
+        ascii_slice(trimmed, payload_start, trimmed.len())
+    } else {
+        ""
+    }
+
+    if ev == "workspace" || ev == "workspacev2" {
+        let first_comma = try { data.find(",")? } catch { std.NotFound { .. } => data.len() }
+        let ws_tok = ascii_slice(data, 0u64, first_comma)
+        match parse_ws_id(ws_tok) {
+            .Some(id) => {
+                h.active_workspace = id
+                return true
+            },
+            .None => return false,
+        }
+    }
+    if ev == "focusedmon" {
+        let comma = try { data.find(",")? } catch { std.NotFound { .. } => data.len() }
+        let mon = ascii_slice(data, 0u64, comma).trim()
+        if mon.len() > 0u64 {
+            h.focused_monitor = mon
+        }
+        if comma + 1u64 < data.len() {
+            match parse_ws_id(ascii_slice(data, comma + 1u64, data.len())) {
+                .Some(id) => { h.active_workspace = id },
+                .None => {},
+            }
+        }
+        return true
+    }
+    if ev == "activewindow" {
+        let comma = try { data.find(",")? } catch { std.NotFound { .. } => data.len() }
+        h.active_class = config.plain_text(ascii_slice(data, 0u64, comma), 96u64)
+        h.active_title = if comma + 1u64 < data.len() {
+            config.plain_text(ascii_slice(data, comma + 1u64, data.len()), 160u64)
+        } else {
+            ""
+        }
+        return true
+    }
+    if ev == "monitoradded" {
+        let mon = config.plain_text(data, 64u64)
+        if mon.len() == 0u64 || h.monitors.len() >= 16u64 {
+            return false
+        }
+        let exists = false
+        for m in h.monitors {
+            if m == mon { exists = true }
+        }
+        if !exists {
+            h.monitors.push(mon)
+            return true
+        }
+        return false
+    }
+    if ev == "monitorremoved" {
+        let mon = config.plain_text(data, 64u64)
+        let next: Vec<str> = []
+        let removed = false
+        for m in h.monitors {
+            if m == mon {
+                removed = true
+            } else {
+                next.push(m.clone())
+            }
+        }
+        h.monitors = next
+        return removed
+    }
+    false
+}
+
+// ---- 3. NDJSON IPC Protocol ----
+
+pub enum IpcCmd {
+    Ping
+    Status
+    List
+    Summon { panel: str }
+    Dismiss { panel: str }
+    Toggle { panel: str }
+    Lock
+    Unlock
+    PolkitBegin
+    PolkitFinish
+    Shutdown
+    Invalid { reason: str }
+}
+
+pub fn parse_ipc_request(line: str) -> IpcCmd {
+    let trimmed = line.trim()
+    if trimmed.len() == 0u64 || trimmed.len() > 16384u64 {
+        return IpcCmd.Invalid { reason: "empty_or_oversized" }
+    }
+    let doc = try {
+        std.json.Value.parse(trimmed)?
+    } catch {
+        std.json.Bad { .. } => return IpcCmd.Invalid { reason: "bad_json" },
+    }
+    if !doc.is_object() {
+        return IpcCmd.Invalid { reason: "expected_object" }
+    }
+    let cmd = match doc.get_view("cmd") {
+        .Some(v) => config.plain_text(v.as_str() ?? "", 32u64),
+        .None => "",
+    }
+    let panel = match doc.get_view("panel") {
+        .Some(v) => config.plain_text(v.as_str() ?? "", 64u64),
+        .None => "",
+    }
+    if cmd == "ping" { return IpcCmd.Ping }
+    if cmd == "status" { return IpcCmd.Status }
+    if cmd == "list" { return IpcCmd.List }
+    if cmd == "summon" { return IpcCmd.Summon { panel } }
+    if cmd == "dismiss" { return IpcCmd.Dismiss { panel } }
+    if cmd == "toggle" { return IpcCmd.Toggle { panel } }
+    if cmd == "lock" { return IpcCmd.Lock }
+    if cmd == "unlock" { return IpcCmd.Unlock }
+    if cmd == "polkit_begin" { return IpcCmd.PolkitBegin }
+    if cmd == "polkit_finish" { return IpcCmd.PolkitFinish }
+    if cmd == "shutdown" { return IpcCmd.Shutdown }
+    IpcCmd.Invalid { reason: "unknown_cmd" }
+}
+
+pub fn ipc_socket_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("EVOSHELL_IPC_SOCK") {
+        .Some(v) => if v.len() > 0u64 { return v },
+        .None => {},
+    }
+    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
+    "${rt}/evoshell/ipc.sock"
+}
+
+pub service DaemonHost {
+    fn launch_panel(panel_id: u8)
+    fn close_panel(panel_id: u8)
+    fn uptime_ms() -> i64
+}
+
+pub struct DaemonState {
+    pub router: PanelRouter,
+    pub hypr: HyprState,
+    pub should_stop: bool,
+}
+
+pub fn DaemonState.new() -> DaemonState {
+    DaemonState {
+        router: PanelRouter.new(),
+        hypr: HyprState.new(),
+        should_stop: false,
+    }
+}
+
+/// Dispatches one parsed IPC command, mutating `DaemonState` and returning a single-line JSON reply.
+pub fn dispatch_ipc(mut st: DaemonState, move cmd: IpcCmd) -> str needs { DaemonHost } {
+    match cmd {
+        IpcCmd.Ping => {
+            let up = DaemonHost.uptime_ms()
+            "{\"ok\":true,\"pong\":true,\"uptimeMs\":${up}}\n"
+        },
+        IpcCmd.Status => {
+            let active = panel_name(st.router.active_panel)
+            let lk = if st.router.locked { "true" } else { "false" }
+            let pk = if st.router.polkit_active { "true" } else { "false" }
+            let ws = st.hypr.active_workspace
+            "{\"ok\":true,\"active\":\"${active}\",\"locked\":${lk},\"polkit\":${pk},\"workspace\":${ws}}\n"
+        },
+        IpcCmd.List => {
+            "{\"ok\":true,\"panels\":[\"dashboard\",\"launcher\",\"notifications\",\"control\"]}\n"
+        },
+        IpcCmd.Summon { panel } => {
+            match panel_id_from_name(panel) {
+                .Some(id) => {
+                    let prev = st.router.active_panel
+                    if st.router.summon(id) {
+                        if prev != PANEL_NONE && prev != id {
+                            DaemonHost.close_panel(prev)
+                        }
+                        DaemonHost.launch_panel(id)
+                        "{\"ok\":true,\"active\":\"${panel_name(id)}\"}\n"
+                    } else {
+                        "{\"ok\":false,\"error\":\"blocked_by_lock_or_polkit\"}\n"
+                    }
+                },
+                .None => "{\"ok\":false,\"error\":\"unknown_panel\"}\n",
+            }
+        },
+        IpcCmd.Dismiss { panel } => {
+            let target = if panel.len() == 0u64 {
+                PANEL_NONE
+            } else {
+                match panel_id_from_name(panel) {
+                    .Some(id) => id,
+                    .None => return "{\"ok\":false,\"error\":\"unknown_panel\"}\n",
+                }
+            }
+            let prev = st.router.active_panel
+            if st.router.dismiss(target) {
+                if prev != PANEL_NONE {
+                    DaemonHost.close_panel(prev)
+                }
+                "{\"ok\":true,\"active\":\"none\"}\n"
+            } else {
+                "{\"ok\":true,\"active\":\"${panel_name(st.router.active_panel)}\"}\n"
+            }
+        },
+        IpcCmd.Toggle { panel } => {
+            match panel_id_from_name(panel) {
+                .Some(id) => {
+                    let prev = st.router.active_panel
+                    if st.router.toggle(id) {
+                        if prev != PANEL_NONE {
+                            DaemonHost.close_panel(prev)
+                        }
+                        if st.router.active_panel != PANEL_NONE {
+                            DaemonHost.launch_panel(st.router.active_panel)
+                        }
+                        "{\"ok\":true,\"active\":\"${panel_name(st.router.active_panel)}\"}\n"
+                    } else {
+                        "{\"ok\":false,\"error\":\"blocked_by_lock_or_polkit\"}\n"
+                    }
+                },
+                .None => "{\"ok\":false,\"error\":\"unknown_panel\"}\n",
+            }
+        },
+        IpcCmd.Lock => {
+            let prev = st.router.active_panel
+            if st.router.lock() {
+                if prev != PANEL_NONE {
+                    DaemonHost.close_panel(prev)
+                }
+                "{\"ok\":true,\"locked\":true}\n"
+            } else {
+                "{\"ok\":true,\"locked\":true}\n"
+            }
+        },
+        IpcCmd.Unlock => {
+            let _ = st.router.unlock()
+            "{\"ok\":true,\"locked\":false}\n"
+        },
+        IpcCmd.PolkitBegin => {
+            let prev = st.router.active_panel
+            if st.router.begin_polkit() {
+                if prev != PANEL_NONE {
+                    DaemonHost.close_panel(prev)
+                }
+                "{\"ok\":true,\"polkit\":true}\n"
+            } else {
+                "{\"ok\":false,\"error\":\"cannot_begin_polkit\"}\n"
+            }
+        },
+        IpcCmd.PolkitFinish => {
+            let _ = st.router.finish_polkit()
+            "{\"ok\":true,\"polkit\":false}\n"
+        },
+        IpcCmd.Shutdown => {
+            st.should_stop = true
+            "{\"ok\":true,\"shutdown\":true}\n"
+        },
+        IpcCmd.Invalid { reason } => {
+            "{\"ok\":false,\"error\":\"${reason}\"}\n"
+        },
+    }
+}
+
+/// Reads a single newline-delimited request (capped at 16 KiB) from a connected socket,
+/// dispatches it, and writes back the JSON response.
+pub fn handle_connection(mut st: DaemonState, move conn: std.os.Fd) needs { std.sys.Net, DaemonHost } {
+    defer std.sys.Net.close_quiet(move conn)
+    let req_buf: Vec<u8> = Vec.with_capacity<u8>(512u64)
+    let limit: u64 = 16384u64
+    let done = false
+    while !done && req_buf.len() < limit {
+        let chunk = std.bytes.Bytes.with_capacity(512u64)
+        let n = try {
+            std.sys.Net.recv(conn, mut chunk)?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n == 0u64 {
+            break
+        }
+        let i: u64 = 0u64
+        while i < chunk.len() && req_buf.len() < limit {
+            let b = chunk.view_of()[i]
+            req_buf.push(b)
+            if b == 10u8 {
+                done = true
+                break
+            }
+            i += 1u64
+        }
+    }
+    let line_opt: Option<str> = try {
+        .Some(std.bytes.to_str(req_buf.view_of())?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let reply = match line_opt {
+        .Some(line) => dispatch_ipc(mut st, parse_ipc_request(line)),
+        .None => "{\"ok\":false,\"error\":\"invalid_utf8\"}\n",
+    }
+    let rb: [u8] = reply
+    let _ = try {
+        std.sys.Net.send(conn, rb)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

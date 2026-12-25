@@ -1,4 +1,0 @@
-module notifications
-NotificationsModule 1.0 NotificationsModule.qml
-NotificationMetaPill 1.0 NotificationMetaPill.qml
-NotificationHistoryEntry 1.0 NotificationHistoryEntry.qml

@@ -1,0 +1,321 @@
+namespace config
+
+pub struct StoreConfig {
+    pub key: str,
+    pub title: str,
+}
+
+pub struct ShopifyConfig {
+    pub api_url: str,
+    pub timezone: str,
+    pub poll_interval_min: i64,
+    pub stores: Vec<StoreConfig>,
+}
+
+pub struct Paths {
+    pub home: str,
+    pub evoshell_root: str,
+    pub config_dir: str,
+    pub state_dir: str,
+    pub cache_dir: str,
+    pub theme_dir: str,
+}
+
+pub fn default_shopify() -> ShopifyConfig {
+    ShopifyConfig {
+        api_url: "https://data.day.marketing",
+        timezone: "Europe/London",
+        poll_interval_min: 5,
+        stores: [],
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn store_key_ok(key: str) -> bool {
+    let n = key.len()
+    if n == 0u64 || n > 64u64 {
+        return false
+    }
+    if key == "__proto__" || key == "constructor" || key == "prototype" {
+        return false
+    }
+    let first = key.byte(0u64)
+    let first_ok = (first >= 48u8 && first <= 57u8)
+        || (first >= 65u8 && first <= 90u8)
+        || (first >= 97u8 && first <= 122u8)
+    if !first_ok {
+        return false
+    }
+    let i: u64 = 1u64
+    while i < n {
+        let b = key.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 46u8 || b == 95u8 || b == 45u8
+        if !ok {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
+    let out = ""
+    let i = lo
+    while i < hi && i < s.len() {
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+pub fn sanitize_https_url(raw: str) -> str {
+    let trimmed = strip_spaces(raw)
+    if !trimmed.starts_with("https://") {
+        return ""
+    }
+    let end = trimmed.len()
+    while end > 8u64 && trimmed.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    if end <= 8u64 {
+        return ""
+    }
+    sub_str(trimmed, 0u64, end)
+}
+
+pub fn strip_spaces(raw: str) -> str {
+    let out = ""
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b < 128u8 && b != 32u8 && b != 9u8 && b != 10u8 && b != 13u8 {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out
+}
+
+@budget(max_heap_allocs: 0)
+pub fn clamp_poll_minutes(v: i64) -> i64 {
+    if v < 1 {
+        return 1
+    }
+    if v > 60 {
+        return 60
+    }
+    v
+}
+
+priv fn utf8_seq_len(lead: u8) -> u64 {
+    if lead < 0x80u8 { return 1u64 }
+    if lead >= 0xC2u8 && lead <= 0xDFu8 { return 2u64 }
+    if lead >= 0xE0u8 && lead <= 0xEFu8 { return 3u64 }
+    if lead >= 0xF0u8 && lead <= 0xF4u8 { return 4u64 }
+    0u64
+}
+
+pub fn plain_text(raw: str, max_len: u64) -> str {
+    let buf: Vec<u8> = []
+    let i: u64 = 0u64
+    let n = raw.len()
+    while i < n && buf.len() < max_len {
+        let b = raw.byte(i)
+        if b < 0x80u8 {
+            if b >= 32u8 && b != 127u8 {
+                buf.push(b)
+            } else if b == 9u8 || b == 10u8 || b == 13u8 {
+                buf.push(32u8)
+            }
+            i += 1u64
+        } else {
+            let need = utf8_seq_len(b)
+            if need >= 2u64 && i + need <= n && buf.len() + need <= max_len {
+                let valid = true
+                let k: u64 = 1u64
+                while k < need {
+                    if (raw.byte(i + k) & 0xC0u8) != 0x80u8 {
+                        valid = false
+                        break
+                    }
+                    k += 1u64
+                }
+                if valid {
+                    let j: u64 = 0u64
+                    while j < need {
+                        buf.push(raw.byte(i + j))
+                        j += 1u64
+                    }
+                    i += need
+                } else {
+                    i += 1u64
+                }
+            } else {
+                break
+            }
+        }
+    }
+    let decoded: Option<str> = try {
+        .Some(std.bytes.to_str(buf.view_of())?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match decoded {
+        .Some(s) => s.trim(),
+        .None => "",
+    }
+}
+
+pub fn parse_shopify_overlay(move base: ShopifyConfig, json_text: str) -> ShopifyConfig {
+    let parsed = try {
+        std.json.Value.parse(json_text)?
+    } catch {
+        std.json.Bad { .. } => return move base,
+    }
+    let shop = match parsed.get_view("shopify") {
+        .Some(v) => v,
+        .None => return move base,
+    }
+    let api_url = base.api_url.clone()
+    match shop.get_view("apiUrl") {
+        .Some(v) => {
+            match v.as_str() {
+                .Some(s) => {
+                    let clean = sanitize_https_url(s)
+                    if clean.len() > 0u64 {
+                        api_url = clean
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    let timezone = base.timezone.clone()
+    match shop.get_view("timezone") {
+        .Some(v) => {
+            match v.as_str() {
+                .Some(s) => {
+                    let clean = strip_spaces(s)
+                    if clean.len() > 0u64 && clean.len() <= 64u64 {
+                        timezone = clean
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    let poll_min = base.poll_interval_min
+    match shop.get_view("pollIntervalMinutes") {
+        .Some(v) => {
+            match v.as_i64() {
+                .Some(n) => {
+                    poll_min = clamp_poll_minutes(n)
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    let stores = base.stores.clone()
+    match shop.get_view("stores") {
+        .Some(arr) => {
+            if arr.is_array() {
+                let next: Vec<StoreConfig> = []
+                let n = arr.len()
+                let limit = if n > 16u64 { 16u64 } else { n }
+                let i: u64 = 0u64
+                while i < limit {
+                    match arr.at_view(i) {
+                        .Some(item) => {
+                            let k = match item.get_view("key") {
+                                .Some(kv) => plain_text(kv.as_str() ?? "", 64u64),
+                                .None => "",
+                            }
+                            if store_key_ok(k) {
+                                let t = match item.get_view("title") {
+                                    .Some(tv) => plain_text(tv.as_str() ?? "", 80u64),
+                                    .None => "",
+                                }
+                                let title = if t.len() > 0u64 { t } else { k.clone() }
+                                next.push(StoreConfig { key: k, title })
+                            }
+                        },
+                        .None => {},
+                    }
+                    i += 1u64
+                }
+                stores = next
+            }
+        },
+        .None => {},
+    }
+    ShopifyConfig {
+        api_url,
+        timezone,
+        poll_interval_min: poll_min,
+        stores,
+    }
+}
+
+pub fn load_paths() -> Paths needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/home/seb"
+    let evoshell_root = match std.sys.Env.var("EVOSHELL_ROOT") {
+        .Some(v) => if v.len() > 0u64 { v } else { "${home}/Projects/evoshell/evoshell" },
+        .None => "${home}/Projects/evoshell/evoshell",
+    }
+    let config_dir = match std.sys.Env.var("EVOSHELL_CONFIG") {
+        .Some(v) => if v.len() > 0u64 { v } else { "${home}/.config/evoshell" },
+        .None => "${home}/.config/evoshell",
+    }
+    let state_dir = match std.sys.Env.var("EVOSHELL_STATE") {
+        .Some(v) => if v.len() > 0u64 { v } else { "${home}/.local/state/evoshell" },
+        .None => "${home}/.local/state/evoshell",
+    }
+    let cache_dir = match std.sys.Env.var("EVOSHELL_CACHE") {
+        .Some(v) => if v.len() > 0u64 { v } else { "${home}/.cache/evoshell" },
+        .None => "${home}/.cache/evoshell",
+    }
+    let theme_dir = "${home}/.themes/current"
+    Paths {
+        home,
+        evoshell_root,
+        config_dir,
+        state_dir,
+        cache_dir,
+        theme_dir,
+    }
+}
+
+priv fn read_optional_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        _ => .None,
+    }
+}
+
+pub fn load_shopify(p: Paths) -> ShopifyConfig needs { std.sys.Fs } {
+    let cfg = default_shopify()
+    match read_optional_file("${p.evoshell_root}/shell.json") {
+        .Some(default_txt) => {
+            if default_txt.len() > 0u64 {
+                cfg = parse_shopify_overlay(move cfg, default_txt)
+            }
+        },
+        .None => {},
+    }
+    match read_optional_file("${p.config_dir}/shell.json") {
+        .Some(user_txt) => {
+            if user_txt.len() > 0u64 {
+                cfg = parse_shopify_overlay(move cfg, user_txt)
+            }
+        },
+        .None => {},
+    }
+    cfg
+}

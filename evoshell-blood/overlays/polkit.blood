@@ -1,0 +1,93 @@
+namespace overlays
+
+// ---- Step 5: Polkit Authentication Dialog ----
+
+pub struct PolkitPromptState {
+    pub cookie: str,
+    pub message: str,
+    pub user: str,
+    pub error: str,
+    pub password: str,
+    pub expected_program: str,
+    pub expected_label: str,
+    pub expected_until_ns: u64,
+}
+
+pub fn PolkitPromptState.empty() -> PolkitPromptState {
+    PolkitPromptState {
+        cookie: "",
+        message: "",
+        user: "",
+        error: "",
+        password: "",
+        expected_program: "",
+        expected_label: "",
+        expected_until_ns: 0u64,
+    }
+}
+
+pub fn polkit_window_size() -> (f32, f32) {
+    (440.0, 214.0)
+}
+
+pub fn mask_password_dots(n: u64) -> str {
+    let out = ""
+    let cap = if n > 32u64 { 32u64 } else { n }
+    let i: u64 = 0u64
+    while i < cap {
+        out.push("●")
+        i += 1u64
+    }
+    out
+}
+
+pub fn draw_polkit(s: OverlayUiState, mut v: ui.View<Msg>) {
+    let p = s.pal
+    let has_err = s.polkit.error.len() > 0u64
+    let border_col = if has_err { p.urgent } else { p.accent }
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(16.0),
+        radius: p.corner_radius,
+        bg: .Some(ui.Color.with_alpha(p.bg, 0.97)),
+        border_w: 2.0,
+        border: .Some(border_col),
+        clip_children: true,
+    })
+    v.col("pk_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        let heading = if s.polkit.expected_label.len() > 0u64 {
+            s.polkit.expected_label.clone()
+        } else {
+            "Authentication Required"
+        }
+        theme.panel_header_left<Msg>(mut v, "pk_hdr", "󰌾", heading, "User: ${s.polkit.user}", p)
+        v.text("pk_msg", theme.truncate_utf8(s.polkit.message, 90u64), v.style(theme.muted_style(p, theme.TYPE_LABEL)))
+
+        // Masked password box
+        let pw_st = v.style(ui.Style {
+            pad: ui.Insets.xy(12.0, 10.0),
+            radius: theme.RADIUS_MD,
+            bg: .Some(p.mantle),
+            border_w: 1.5,
+            border: .Some(border_col),
+        })
+        let cur_st = v.style(ui.Style { bg: .Some(p.accent), radius: 1.0 })
+        v.row("pk_in", ui.Box { style: pw_st, w: .Fill, h: .Fixed(42.0), gap: 3.0, align: .Center }) { mut v =>
+            if s.polkit.password.len() > 0u64 {
+                v.text("dots", mask_password_dots(s.polkit.password.len()), v.style(theme.text_style(p.fg, 14.0, true)))
+                v.rect("cur", ui.Box { style: cur_st, w: .Fixed(2.0), h: .Fixed(18.0) })
+            } else if has_err {
+                v.text("err", theme.truncate_utf8(s.polkit.error, 42u64), v.style(theme.text_style(p.urgent, theme.TYPE_BODY, true)))
+            } else {
+                v.text("ph", "Enter password…", v.style(theme.muted_style(p, theme.TYPE_BODY)))
+            }
+        }
+
+        v.row("pk_foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("pk_hint", "Enter to authorize · Esc to cancel", v.style(theme.muted_style(p, theme.TYPE_MICRO)))
+            v.row("pk_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                theme.action_btn<Msg>(mut v, "pk_can", "Cancel", Msg.PolkitCancel, p)
+                theme.action_btn<Msg>(mut v, "pk_ok", "Authorize", Msg.PolkitSubmit, p)
+            }
+        }
+    }
+}

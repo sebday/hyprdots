@@ -1,0 +1,728 @@
+namespace overlays
+
+// ---- Step 3: Clipboard + Emoji, Runner, and System Menu (Themes / Wallpapers / Looks) ----
+
+pub struct ClipItem {
+    pub id: str,
+    pub preview: str,
+    pub pinned: bool,
+}
+
+pub struct EmojiItem {
+    pub glyph: str,
+    pub name: str,
+    pub keywords: str,
+}
+
+pub struct ThemeItem {
+    pub name: str,
+    pub bg: ui.Color,
+    pub fg: ui.Color,
+    pub accent: ui.Color,
+    pub green: ui.Color,
+    pub blue: ui.Color,
+    pub yellow: ui.Color,
+    pub active: bool,
+}
+
+pub struct WallpaperItem {
+    pub path: str,
+    pub filename: str,
+    pub theme_name: str,
+    pub active: bool,
+}
+
+pub struct LooksState {
+    pub rounding_on: bool,
+    pub gaps_on: bool,
+    pub animations_on: bool,
+    pub window_mode: bool,
+    pub active_opacity: i64,
+    pub inactive_opacity: i64,
+}
+
+pub fn LooksState.default() -> LooksState {
+    LooksState {
+        rounding_on: false,
+        gaps_on: false,
+        animations_on: true,
+        window_mode: false,
+        active_opacity: 97,
+        inactive_opacity: 88,
+    }
+}
+
+pub struct RunnerItem {
+    pub kind: str,   // "app", "cmd", "theme", "math"
+    pub id: str,
+    pub name: str,
+    pub subtitle: str,
+    pub icon: str,
+    pub exec_cmd: str,
+    pub terminal: bool,
+    pub score: i64,
+}
+
+// ---- Parsers ----
+
+pub fn parse_clip_list(raw: str) -> Vec<ClipItem> {
+    let out: Vec<ClipItem> = []
+    let pos: u64 = 0u64
+    let n = raw.len()
+    while pos < n {
+        let end = pos
+        while end < n && raw.byte(end) != 10u8 { end += 1u64 }
+        let line = raw[pos..end]
+        pos = if end < n { end + 1u64 } else { n }
+        if line.trim().len() == 0u64 { continue }
+        let t1 = try { line.find("\t")? } catch { std.NotFound { .. } => continue }
+        let id = line[0u64..t1].trim().clone()
+        let rest = line[t1 + 1u64..line.len()]
+        // Find last tab for pinned flag (0/1)
+        let last_tab: i64 = -1
+        let k: u64 = 0u64
+        while k < rest.len() {
+            if rest.byte(k) == 9u8 { last_tab = k.to_i64() }
+            k += 1u64
+        }
+        let preview = if last_tab >= 0 {
+            config.plain_text(rest[0u64..last_tab.to_u64()], 140u64)
+        } else {
+            config.plain_text(rest, 140u64)
+        }
+        let pinned = if last_tab >= 0 && (last_tab.to_u64() + 1u64) < rest.len() {
+            rest[last_tab.to_u64() + 1u64..rest.len()].trim() == "1"
+        } else {
+            false
+        }
+        if id.len() > 0u64 {
+            out.push(ClipItem { id, preview, pinned })
+        }
+    }
+    out
+}
+
+pub fn parse_emoji_json(raw: str) -> Vec<EmojiItem> {
+    let out: Vec<EmojiItem> = []
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return out }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    if !doc.is_array() { return out }
+    let i: u64 = 0u64
+    let limit = if doc.len() > 2500u64 { 2500u64 } else { doc.len() }
+    while i < limit {
+        match doc.at_view(i) {
+            .Some(item) => {
+                let c = match item.get_view("c") { .Some(v) => v.as_str() ?? "", .None => "" }
+                let nm = match item.get_view("n") { .Some(v) => v.as_str() ?? "", .None => "" }
+                let kws = ""
+                match item.get_view("k") {
+                    .Some(arr) => {
+                        if arr.is_array() {
+                            let ki: u64 = 0u64
+                            while ki < arr.len() {
+                                match arr.at_view(ki) {
+                                    .Some(kv) => {
+                                        let ks = kv.as_str() ?? ""
+                                        if ks.len() > 0u64 {
+                                            if kws.len() > 0u64 { kws.push(" ") }
+                                            kws.push(ks)
+                                        }
+                                    },
+                                    .None => {},
+                                }
+                                ki += 1u64
+                            }
+                        }
+                    },
+                    .None => {},
+                }
+                if c.len() > 0u64 && nm.len() > 0u64 {
+                    out.push(EmojiItem { glyph: c.clone(), name: nm.clone(), keywords: ascii_lower(kws) })
+                }
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn parse_looks_json(raw: str) -> LooksState {
+    let def = LooksState.default()
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return def }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return def }
+    if !doc.is_object() { return def }
+    let ro = match doc.get_view("roundingOn") { .Some(v) => v.as_bool() ?? def.rounding_on, .None => def.rounding_on }
+    let go = match doc.get_view("gapsOn") { .Some(v) => v.as_bool() ?? def.gaps_on, .None => def.gaps_on }
+    let ao = match doc.get_view("animationsOn") { .Some(v) => v.as_bool() ?? def.animations_on, .None => def.animations_on }
+    let wm = match doc.get_view("windowMode") { .Some(v) => v.as_bool() ?? def.window_mode, .None => def.window_mode }
+    let act_f = match doc.get_view("activeOpacity") { .Some(v) => v.as_f64() ?? 0.97, .None => 0.97 }
+    let inact_f = match doc.get_view("inactiveOpacity") { .Some(v) => v.as_f64() ?? 0.88, .None => 0.88 }
+    let act_pct = (act_f * 100.0 + 0.5).to_i64()
+    let inact_pct = (inact_f * 100.0 + 0.5).to_i64()
+    LooksState {
+        rounding_on: ro,
+        gaps_on: go,
+        animations_on: ao,
+        window_mode: wm,
+        active_opacity: if act_pct < 30 { 30 } else if act_pct > 100 { 100 } else { act_pct },
+        inactive_opacity: if inact_pct < 30 { 30 } else if inact_pct > 100 { 100 } else { inact_pct },
+    }
+}
+
+pub fn parse_payload_view(payload: str) -> str {
+    let trimmed = payload.trim()
+    if trimmed.len() == 0u64 { return "" }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return "" }
+    if !doc.is_object() { return "" }
+    let v = match doc.get_view("view") { .Some(x) => x.as_str() ?? "", .None => "" }
+    if v.len() > 0u64 { return ascii_lower(v.trim()) }
+    let sub = match doc.get_view("submenu") { .Some(x) => x.as_str() ?? "", .None => "" }
+    if sub.len() > 0u64 { return ascii_lower(sub.trim()) }
+    let tab = match doc.get_view("tab") { .Some(x) => x.as_str() ?? "", .None => "" }
+    ascii_lower(tab.trim())
+}
+
+// ---- Filtering & Scoring ----
+
+pub fn filter_clip_indices(items: Vec<ClipItem>, query: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let q = ascii_lower(query.trim())
+    let i: u64 = 0u64
+    while i < items.len() {
+        if q.len() == 0u64 || ascii_lower(items[i].preview).contains(q) {
+            out.push(i)
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn filter_emoji_indices(items: Vec<EmojiItem>, query: str, max_items: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let q = ascii_lower(query.trim())
+    let i: u64 = 0u64
+    while i < items.len() && out.len() < max_items {
+        if q.len() == 0u64 || ascii_lower(items[i].name).contains(q) || items[i].keywords.contains(q) {
+            out.push(i)
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn fuzzy_match_score(haystack: str, needle: str) -> i64 {
+    if needle.len() == 0u64 { return 1 }
+    let h = ascii_lower(haystack)
+    if h == needle { return 1000 }
+    if h.starts_with(needle) { return 700 }
+    if h.contains(needle) { return 400 }
+    // Ordered subsequence check
+    let hi: u64 = 0u64
+    let ni: u64 = 0u64
+    let streak: i64 = 0
+    let best: i64 = 0
+    while hi < h.len() && ni < needle.len() {
+        if h.byte(hi) == needle.byte(ni) {
+            streak += 1
+            if streak > best { best = streak }
+            ni += 1u64
+        } else {
+            streak = 0
+        }
+        hi += 1u64
+    }
+    if ni == needle.len() { 100 + best * 20 } else { 0 }
+}
+
+pub fn build_runner_results(
+    query: str,
+    apps: Vec<DesktopApp>,
+    themes: Vec<ThemeItem>,
+    home: str,
+    runs_json: str,
+) -> Vec<RunnerItem> {
+    let q = ascii_lower(query.trim())
+    let out: Vec<RunnerItem> = []
+    let evo = "${home}/.local/bin/evo"
+    let lib = "${home}/.local/lib/evoshell/bin"
+
+    // Inline math evaluation right in Runner!
+    if q.len() >= 3u64 {
+        match eval_math_expr(query) {
+            .Some(res) => {
+                if res != query.trim() {
+                    out.push(RunnerItem {
+                        kind: "math",
+                        id: "math",
+                        name: "= ${res}",
+                        subtitle: "Copy result (${query.trim()})",
+                        icon: "󰪚",
+                        exec_cmd: res,
+                        terminal: false,
+                        score: 2000,
+                    })
+                }
+            },
+            .None => {},
+        }
+    }
+
+    // Built-in commands
+    let cmds: Vec<RunnerItem> = [
+        RunnerItem { kind: "cmd", id: "cmd_player", name: "Evoplayer", subtitle: "Music player", icon: "󰎈", exec_cmd: "${lib}/evo-blood-player", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_dash", name: "Dashboard", subtitle: "Shopify, AI & Monitor", icon: "󰕮", exec_cmd: "${lib}/evodash", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_top", name: "Evotop", subtitle: "System monitor", icon: "󰍛", exec_cmd: "${lib}/evo-blood-top", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_calc", name: "Calculator", subtitle: "Quick math", icon: "󰪚", exec_cmd: "${evo} ipc shell toggle evo.calculator", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_themes", name: "Themes", subtitle: "Switch desktop theme", icon: "󰸌", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"themes\"}'", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_walls", name: "Wallpapers", subtitle: "Choose wallpaper", icon: "󰏘", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"wallpapers\"}'", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_looks", name: "Looks & Settings", subtitle: "Gaps, rounding, opacity", icon: "󰒠", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"looks\"}'", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_clip", name: "Clipboard", subtitle: "Clipboard history", icon: "󰅍", exec_cmd: "${evo} ipc shell toggle evo.sys.clipboard '{\"view\":\"clipboard\"}'", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_emoji", name: "Emoji", subtitle: "Emoji picker", icon: "󰞅", exec_cmd: "${evo} ipc shell toggle evo.sys.clipboard '{\"view\":\"emoji\"}'", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_snap", name: "Screenshot", subtitle: "Capture screen (omasnap)", icon: "󰆴", exec_cmd: "omasnap", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_lock", name: "Lock", subtitle: "Lock screen", icon: "󰌾", exec_cmd: "${evo} system lock", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_restart", name: "Restart shell", subtitle: "Restart evoshell", icon: "󰑐", exec_cmd: "${evo} system restart", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_reboot", name: "Reboot", subtitle: "Reboot system", icon: "󰜉", exec_cmd: "${evo} system reboot", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_off", name: "Shutdown", subtitle: "Power off system", icon: "󰐥", exec_cmd: "${evo} system shutdown", terminal: false, score: 0 },
+    ]
+
+    let ci: u64 = 0u64
+    while ci < cmds.len() {
+        let c = cmds[ci]
+        let sc = if q.len() == 0u64 {
+            150 - ci.to_i64()
+        } else {
+            let s1 = fuzzy_match_score(c.name, q)
+            let s2 = fuzzy_match_score(c.subtitle, q) / 2
+            if s1 >= s2 { s1 } else { s2 }
+        }
+        if sc > 0 {
+            out.push(RunnerItem {
+                kind: c.kind.clone(), id: c.id.clone(), name: c.name.clone(),
+                subtitle: c.subtitle.clone(), icon: c.icon.clone(),
+                exec_cmd: c.exec_cmd.clone(), terminal: false, score: sc,
+            })
+        }
+        ci += 1u64
+    }
+
+    // Parse run-count map once for frequency boost
+    let runs_doc_opt: Option<std.json.Value> = if runs_json.trim().len() > 0u64 {
+        try { .Some(std.json.Value.parse(runs_json.trim())?) } catch { _ => .None }
+    } else { .None }
+
+    // Installed .desktop apps
+    let ai: u64 = 0u64
+    while ai < apps.len() {
+        let a = apps[ai]
+        let run_boost: i64 = match runs_doc_opt {
+            .Some(d) => match d.get_view(a.id) {
+                .Some(v) => (v.as_i64() ?? 0) * 15,
+                .None => 0,
+            },
+            .None => 0,
+        }
+        let sc = if q.len() == 0u64 {
+            200 + run_boost
+        } else {
+            let s1 = fuzzy_match_score(a.name, q)
+            let s2 = fuzzy_match_score(a.id, q) - 50
+            let s3 = fuzzy_match_score(a.keywords, q) / 2
+            let best = if s1 >= s2 { s1 } else { s2 }
+            let best2 = if best >= s3 { best } else { s3 }
+            if best2 > 0 { best2 + run_boost } else { 0 }
+        }
+        if sc > 0 {
+            out.push(RunnerItem {
+                kind: "app",
+                id: a.id.clone(),
+                name: a.name.clone(),
+                subtitle: "Application",
+                icon: "󰀻",
+                exec_cmd: a.exec_cmd.clone(),
+                terminal: a.terminal,
+                score: sc,
+            })
+        }
+        ai += 1u64
+    }
+
+    // Themes (when searching)
+    if q.len() >= 2u64 {
+        let ti: u64 = 0u64
+        while ti < themes.len() {
+            let th = themes[ti]
+            let sc = fuzzy_match_score(th.name, q)
+            if sc > 0 {
+                out.push(RunnerItem {
+                    kind: "theme",
+                    id: "theme_${th.name}",
+                    name: th.name.clone(),
+                    subtitle: "Theme",
+                    icon: "󰸌",
+                    exec_cmd: "${lib}/evo-theme ${th.name}",
+                    terminal: false,
+                    score: sc - 40,
+                })
+            }
+            ti += 1u64
+        }
+    }
+
+    // Selection-sort top 24 results by descending score
+    let top: Vec<RunnerItem> = []
+    let used: Vec<bool> = []
+    let ui: u64 = 0u64
+    while ui < out.len() { used.push(false); ui += 1u64 }
+    let max_out: u64 = if out.len() < 24u64 { out.len() } else { 24u64 }
+    let picked: u64 = 0u64
+    while picked < max_out {
+        let best_i: i64 = -1
+        let best_s: i64 = -999999
+        let j: u64 = 0u64
+        while j < out.len() {
+            if !used[j] && out[j].score > best_s {
+                best_s = out[j].score
+                best_i = j.to_i64()
+            }
+            j += 1u64
+        }
+        if best_i < 0 { break }
+        let bi = best_i.to_u64()
+        used[bi] = true
+        let it = out[bi]
+        top.push(RunnerItem {
+            kind: it.kind.clone(), id: it.id.clone(), name: it.name.clone(),
+            subtitle: it.subtitle.clone(), icon: it.icon.clone(),
+            exec_cmd: it.exec_cmd.clone(), terminal: it.terminal, score: it.score,
+        })
+        picked += 1u64
+    }
+    top
+}
+
+// ---- Views: Clipboard/Emoji, Runner, System Menu ----
+
+pub fn clipboard_window_size() -> (f32, f32) { (580.0, 470.0) }
+pub fn runner_window_size() -> (f32, f32) { (580.0, 480.0) }
+pub fn menu_window_size() -> (f32, f32) { (620.0, 480.0) }
+
+pub fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
+    let p = s.pal
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(14.0),
+        radius: p.corner_radius,
+        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
+        border_w: 2.0,
+        border: .Some(p.accent),
+        clip_children: true,
+    })
+    v.col("clip_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        // Top tab bar + search box
+        v.row("clip_top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("clip_tabs", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                theme.tab_btn<Msg>(mut v, "tab_clip", "󰅍 Clipboard", s.clip_tab == 0u8, Msg.ClipSetTab { tab: 0u8 }, p)
+                theme.tab_btn<Msg>(mut v, "tab_emoji", "󰞅 Emoji", s.clip_tab == 1u8, Msg.ClipSetTab { tab: 1u8 }, p)
+            }
+            if s.clip_tab == 0u8 && s.clip_items.len() > 0u64 {
+                theme.action_btn<Msg>(mut v, "clip_clr", "Clear", Msg.ClipClear, p)
+            }
+        }
+        // Search box
+        let sb_st = v.style(theme.fieldset_frame_style(p, ui.Insets.xy(10.0, 8.0), false))
+        let q_st = v.style(theme.text_style(p.fg, 12.0, true))
+        let ph_st = v.style(theme.muted_style(p, 11.0))
+        let cur_st = v.style(ui.Style { bg: .Some(p.accent), radius: 1.0 })
+        v.row("clip_sb", ui.Box { style: sb_st, w: .Fill, h: .Fixed(36.0), gap: 6.0, align: .Center }) { mut v =>
+            v.text("si", "", v.style(theme.icon_style(p.muted, 13.0)))
+            if s.clip_query.len() > 0u64 {
+                v.text("sq", theme.truncate_utf8(s.clip_query, 44u64), q_st)
+                v.rect("sc", ui.Box { style: cur_st, w: .Fixed(2.0), h: .Fixed(16.0) })
+            } else {
+                v.text("sph", if s.clip_tab == 1u8 { "Search emoji…" } else { "Search clipboard…" }, ph_st)
+            }
+        }
+
+        if s.clip_tab == 0u8 {
+            // Clipboard list
+            let idxs = filter_clip_indices(s.clip_items, s.clip_query)
+            let g = theme.open_fieldset<Msg>(mut v, "clip_fs", 4.0, true, p)
+            if idxs.len() == 0u64 {
+                v.col("c_emp", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.text("t", "No clipboard entries", v.style(theme.muted_style(p, theme.TYPE_BODY)))
+                }
+            } else {
+                let start: u64 = if s.clip_sel >= 9u64 { s.clip_sel - 8u64 } else { 0u64 }
+                let shown: u64 = 0u64
+                let row_i = start
+                while row_i < idxs.len() && shown < 10u64 {
+                    let it = s.clip_items[idxs[row_i]]
+                    let hot = (row_i == s.clip_sel)
+                    let r_st = v.style(theme.row_card_style(p, true, hot))
+                    let txt_st = v.style(theme.text_style(if hot { p.fg } else { p.fg }, theme.TYPE_BODY, hot))
+                    let cid = it.id.clone()
+                    let cid_pin = it.id.clone()
+                    let cid_del = it.id.clone()
+                    v.row("cl_${row_i}", ui.Box { style: r_st, w: .Fill, h: .Fixed(32.0), gap: 6.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.row("cl_main", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                            v.on_click(Msg.ClipCopy { id: cid })
+                            if it.pinned {
+                                v.text("pin_ic", "󰐃", v.style(theme.icon_style(p.accent, 13.0)))
+                            }
+                            v.text("pv", theme.truncate_utf8(it.preview, 48u64), txt_st)
+                        }
+                        v.row("cl_acts", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            theme.icon_btn<Msg>(mut v, "pin", "󰐃", 22.0, 12.0, if it.pinned { p.accent } else { p.muted }, p.mantle, Msg.ClipTogglePin { id: cid_pin })
+                            theme.icon_btn<Msg>(mut v, "del", "󰆴", 22.0, 12.0, p.muted, p.mantle, Msg.ClipDelete { id: cid_del })
+                        }
+                    }
+                    row_i += 1u64
+                    shown += 1u64
+                }
+            }
+            theme.close_fieldset<Msg>(mut v, move g, "Clipboard (${idxs.len()})", p)
+        } else {
+            // Emoji grid (8 columns x 5 visible rows)
+            let idxs = filter_emoji_indices(s.emoji_items, s.clip_query, 160u64)
+            let g = theme.open_fieldset<Msg>(mut v, "emoji_fs", 6.0, true, p)
+            if idxs.len() == 0u64 {
+                v.col("e_emp", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.text("t", "No matching emoji", v.style(theme.muted_style(p, theme.TYPE_BODY)))
+                }
+            } else {
+                let cols: u64 = 8u64
+                let sel_row = s.clip_sel / cols
+                let start_row: u64 = if sel_row >= 5u64 { sel_row - 4u64 } else { 0u64 }
+                let r: u64 = 0u64
+                while r < 5u64 {
+                    let row_start = (start_row + r) * cols
+                    if row_start >= idxs.len() { break }
+                    v.row("er_${r}", ui.Box { w: .Fill, h: .Fixed(50.0), gap: 6.0, align: .Center, justify: .Start }) { mut v =>
+                        let c: u64 = 0u64
+                        while c < cols && (row_start + c) < idxs.len() {
+                            let flat = row_start + c
+                            let em = s.emoji_items[idxs[flat]]
+                            let hot = (flat == s.clip_sel)
+                            let cell_st = v.style(ui.Style {
+                                radius: theme.RADIUS_SM,
+                                bg: if hot { .Some(ui.Color.over_srgb(p.mantle, p.accent, 0.22)) } else { .None },
+                                hover_bg: .Some(ui.Color.over_srgb(p.mantle, p.fg, 0.10)),
+                                border_w: if hot { 1.0 } else { 0.0 },
+                                border: if hot { .Some(p.accent) } else { .None },
+                            })
+                            let g_copy = em.glyph.clone()
+                            v.row("ec_${flat}", ui.Box { style: cell_st, w: .Fixed(58.0), h: .Fixed(46.0), align: .Center, justify: .Center }) { mut v =>
+                                v.on_click(Msg.EmojiCopy { glyph: g_copy })
+                                v.text("g", em.glyph.clone(), v.style(theme.text_style(p.fg, 22.0, false)))
+                            }
+                            c += 1u64
+                        }
+                    }
+                    r += 1u64
+                }
+                // Active emoji caption
+                let safe = if s.clip_sel < idxs.len() { s.clip_sel } else { 0u64 }
+                let active_em = s.emoji_items[idxs[safe]]
+                v.text("e_lbl", "${active_em.glyph}  ${active_em.name}", v.style(theme.muted_style(p, theme.TYPE_LABEL)))
+            }
+            theme.close_fieldset<Msg>(mut v, move g, "Emoji (${idxs.len()})", p)
+        }
+        v.text("c_hint", "Tab switch · ↑/↓ select · Enter copy · Esc close", v.style(theme.muted_style(p, theme.TYPE_MICRO)))
+    }
+}
+
+pub fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
+    let p = s.pal
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(14.0),
+        radius: p.corner_radius,
+        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
+        border_w: 2.0,
+        border: .Some(p.accent),
+        clip_children: true,
+    })
+    v.col("run_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        // Search box
+        let sb_st = v.style(theme.fieldset_frame_style(p, ui.Insets.xy(12.0, 8.0), false))
+        let q_st = v.style(theme.text_style(p.fg, 14.0, true))
+        let ph_st = v.style(theme.muted_style(p, 12.0))
+        let cur_st = v.style(ui.Style { bg: .Some(p.accent), radius: 1.0 })
+        v.row("run_sb", ui.Box { style: sb_st, w: .Fill, h: .Fixed(42.0), gap: 8.0, align: .Center }) { mut v =>
+            v.text("ri", "", v.style(theme.icon_style(p.accent, 15.0)))
+            if s.runner_query.len() > 0u64 {
+                v.text("rq", theme.truncate_utf8(s.runner_query, 42u64), q_st)
+                v.rect("rc", ui.Box { style: cur_st, w: .Fixed(2.0), h: .Fixed(18.0) })
+            } else {
+                v.text("rph", "Search apps, commands, themes, or math…", ph_st)
+            }
+        }
+
+        let g = theme.open_fieldset<Msg>(mut v, "run_fs", 4.0, true, p)
+        if s.runner_results.len() == 0u64 {
+            v.col("r_emp", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("t", "No matching results", v.style(theme.muted_style(p, theme.TYPE_BODY)))
+            }
+        } else {
+            let start: u64 = if s.runner_sel >= 9u64 { s.runner_sel - 8u64 } else { 0u64 }
+            let shown: u64 = 0u64
+            let ri = start
+            while ri < s.runner_results.len() && shown < 9u64 {
+                let it = s.runner_results[ri]
+                let hot = (ri == s.runner_sel)
+                let r_st = v.style(theme.row_card_style(p, true, hot))
+                let nm_st = v.style(theme.text_style(p.fg, theme.TYPE_BODY, hot))
+                let sub_st = v.style(theme.muted_style(p, theme.TYPE_MICRO))
+                let ic_col = if hot { p.accent } else { p.muted }
+                let idx = ri
+                v.row("rr_${ri}", ui.Box { style: r_st, w: .Fill, h: .Fixed(36.0), gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.on_click(Msg.RunnerRun { idx })
+                    v.row("rr_l", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                        v.text("ic", it.icon.clone(), v.style(theme.icon_style(ic_col, 16.0)))
+                        v.text("nm", theme.truncate_utf8(it.name, 36u64), nm_st)
+                    }
+                    v.text("sub", it.subtitle.clone(), sub_st)
+                }
+                ri += 1u64
+                shown += 1u64
+            }
+        }
+        theme.close_fieldset<Msg>(mut v, move g, "Results (${s.runner_results.len()})", p)
+        v.text("r_hint", "↑/↓ select · Enter launch · Esc close", v.style(theme.muted_style(p, theme.TYPE_MICRO)))
+    }
+}
+
+pub fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
+    let p = s.pal
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(14.0),
+        radius: p.corner_radius,
+        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
+        border_w: 2.0,
+        border: .Some(p.accent),
+        clip_children: true,
+    })
+    v.col("menu_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        // Top zone tabs: Themes | Wallpapers | Looks
+        v.row("menu_tabs", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("mt_l", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                theme.tab_btn<Msg>(mut v, "mt_th", "󰸌 Themes", s.menu_tab == 0u8, Msg.MenuSetTab { tab: 0u8 }, p)
+                theme.tab_btn<Msg>(mut v, "mt_wp", "󰏘 Wallpapers", s.menu_tab == 1u8, Msg.MenuSetTab { tab: 1u8 }, p)
+                theme.tab_btn<Msg>(mut v, "mt_lk", "󰒠 Looks", s.menu_tab == 2u8, Msg.MenuSetTab { tab: 2u8 }, p)
+            }
+            if s.menu_tab == 2u8 {
+                theme.action_btn<Msg>(mut v, "lk_rst", "Reset", Msg.LooksReset, p)
+            }
+        }
+
+        if s.menu_tab == 0u8 {
+            // Themes list with color swatches
+            let g = theme.open_fieldset<Msg>(mut v, "th_fs", 4.0, true, p)
+            let start: u64 = if s.menu_sel >= 10u64 { s.menu_sel - 9u64 } else { 0u64 }
+            let shown: u64 = 0u64
+            let ti = start
+            while ti < s.menu_themes.len() && shown < 10u64 {
+                let th = s.menu_themes[ti]
+                let hot = (ti == s.menu_sel)
+                let r_st = v.style(theme.row_card_style(p, true, hot || th.active))
+                let nm_st = v.style(theme.text_style(if th.active { p.accent } else { p.fg }, theme.TYPE_BODY, hot || th.active))
+                let tname = th.name.clone()
+                v.row("th_${ti}", ui.Box { style: r_st, w: .Fill, h: .Fixed(34.0), gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.on_click(Msg.MenuApplyTheme { name: tname })
+                    v.row("th_l", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("nm", th.name.clone(), nm_st)
+                        if th.active {
+                            theme.pill<Msg>(mut v, "act", "Active", p.accent, true, p)
+                        }
+                    }
+                    // 5-dot palette preview strip
+                    v.row("sw", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        v.rect("s0", ui.Box { style: v.style(ui.Style { bg: .Some(th.bg), radius: 6.0, border_w: 1.0, border: .Some(p.divider) }), w: .Fixed(14.0), h: .Fixed(14.0) })
+                        v.rect("s1", ui.Box { style: v.style(ui.Style { bg: .Some(th.accent), radius: 6.0 }), w: .Fixed(14.0), h: .Fixed(14.0) })
+                        v.rect("s2", ui.Box { style: v.style(ui.Style { bg: .Some(th.green), radius: 6.0 }), w: .Fixed(14.0), h: .Fixed(14.0) })
+                        v.rect("s3", ui.Box { style: v.style(ui.Style { bg: .Some(th.blue), radius: 6.0 }), w: .Fixed(14.0), h: .Fixed(14.0) })
+                        v.rect("s4", ui.Box { style: v.style(ui.Style { bg: .Some(th.yellow), radius: 6.0 }), w: .Fixed(14.0), h: .Fixed(14.0) })
+                    }
+                }
+                ti += 1u64
+                shown += 1u64
+            }
+            theme.close_fieldset<Msg>(mut v, move g, "Themes (${s.menu_themes.len()})", p)
+        } else if s.menu_tab == 1u8 {
+            // Wallpapers list
+            let g = theme.open_fieldset<Msg>(mut v, "wp_fs", 4.0, true, p)
+            if s.menu_wallpapers.len() == 0u64 {
+                v.col("wp_e", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.text("t", "No wallpapers found", v.style(theme.muted_style(p, theme.TYPE_BODY)))
+                }
+            } else {
+                let start: u64 = if s.menu_sel >= 10u64 { s.menu_sel - 9u64 } else { 0u64 }
+                let shown: u64 = 0u64
+                let wi = start
+                while wi < s.menu_wallpapers.len() && shown < 10u64 {
+                    let wp = s.menu_wallpapers[wi]
+                    let hot = (wi == s.menu_sel)
+                    let r_st = v.style(theme.row_card_style(p, true, hot || wp.active))
+                    let nm_st = v.style(theme.text_style(if wp.active { p.accent } else { p.fg }, theme.TYPE_BODY, hot || wp.active))
+                    let wpath = wp.path.clone()
+                    v.row("wp_${wi}", ui.Box { style: r_st, w: .Fill, h: .Fixed(34.0), gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.on_click(Msg.MenuApplyWallpaper { path: wpath })
+                        v.text("fn", theme.truncate_utf8(wp.filename, 38u64), nm_st)
+                        v.row("wpr", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            if wp.active { theme.pill<Msg>(mut v, "wa", "Current", p.accent, true, p) }
+                            theme.pill<Msg>(mut v, "wt", wp.theme_name.clone(), p.muted, true, p)
+                        }
+                    }
+                    wi += 1u64
+                    shown += 1u64
+                }
+            }
+            theme.close_fieldset<Msg>(mut v, move g, "Wallpapers (${s.menu_wallpapers.len()})", p)
+        } else {
+            // Looks toggles & opacity sliders
+            let g = theme.open_fieldset<Msg>(mut v, "lk_fs", 10.0, true, p)
+            let lk = s.looks
+            let lbl_st = v.style(theme.body_style(p, true))
+            let val_st = v.style(theme.text_style(p.accent, theme.TYPE_BODY, true))
+
+            v.row("lk_rnd", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("l", "Rounded corners", lbl_st)
+                theme.toggle_switch<Msg>(mut v, "sw_rnd", lk.rounding_on, Msg.LooksToggle { key: "rounding" }, p)
+            }
+            v.row("lk_gap", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("l", "Window gaps", lbl_st)
+                theme.toggle_switch<Msg>(mut v, "sw_gap", lk.gaps_on, Msg.LooksToggle { key: "gaps" }, p)
+            }
+            v.row("lk_ani", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("l", "Animations", lbl_st)
+                theme.toggle_switch<Msg>(mut v, "sw_ani", lk.animations_on, Msg.LooksToggle { key: "animations" }, p)
+            }
+            v.row("lk_win", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("l", "Windows mode", lbl_st)
+                theme.toggle_switch<Msg>(mut v, "sw_win", lk.window_mode, Msg.LooksToggle { key: "window-mode" }, p)
+            }
+            theme.divider<Msg>(mut v, "lk_d", p)
+            v.row("lk_aop", ui.Box { w: .Fill, h: .Fixed(34.0), gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("l", "Active opacity", lbl_st)
+                v.row("sl_a", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    theme.slider<Msg>(mut v, "sld_a", lk.active_opacity, 50, 100, 220.0, p.accent, p) { nv: i64 =>
+                        Msg.LooksOpacity { which: "active", pct: nv }
+                    }
+                    v.text("va", "${lk.active_opacity}%", val_st)
+                }
+            }
+            v.row("lk_iop", ui.Box { w: .Fill, h: .Fixed(34.0), gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("l", "Inactive opacity", lbl_st)
+                v.row("sl_i", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    theme.slider<Msg>(mut v, "sld_i", lk.inactive_opacity, 50, 100, 220.0, p.accent, p) { nv: i64 =>
+                        Msg.LooksOpacity { which: "inactive", pct: nv }
+                    }
+                    v.text("vi", "${lk.inactive_opacity}%", val_st)
+                }
+            }
+            theme.close_fieldset<Msg>(mut v, move g, "Appearance & Hyprland Looks", p)
+        }
+        v.text("m_hint", "Tab switch · ↑/↓ select · Enter apply · Esc close", v.style(theme.muted_style(p, theme.TYPE_MICRO)))
+    }
+}

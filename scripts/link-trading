@@ -3,7 +3,7 @@
 set -euo pipefail
 
 TRADING_ROOT="${TRADING_ROOT:-${HOME}/Projects/tradingbot}"
-EVOSHELL_ROOT="${EVOSHELL_ROOT:-${HOME}/Projects/hyprdots/evoshell}"
+EVOSHELL_ROOT="${EVOSHELL_ROOT:-${HOME}/Projects/evoshell/evoshell}"
 VENDOR_LINK="${EVOSHELL_ROOT}/vendor/trading"
 
 if [[ ! -f "${TRADING_ROOT}/manifest.json" ]]; then

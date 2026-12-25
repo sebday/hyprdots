@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# IPC wrapper for the running evoshell Quickshell instance.
+# Native Blood IPC wrapper for evoshell ($XDG_RUNTIME_DIR/evoshell/ipc.sock).
 
 set -euo pipefail
 
@@ -7,40 +7,76 @@ _ipc_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 source "${_ipc_dir}/evo-paths-lib"
 
-if ! command -v quickshell >/dev/null 2>&1; then
-    echo "quickshell is not installed. Install with: sudo pacman -S quickshell" >&2
-    exit 1
-fi
-
 target="${1:-shell}"
 method="${2:-ping}"
 arg1="${3:-}"
 arg2="${4:-}"
 
-ipc_args=(--any-display -p "$EVOSHELL_ROOT")
+EVOCTL="${HOME}/.local/bin/evoctl"
 
-# Direct plugin IPC (e.g. evo.sys.media.audio stepUp)
-if [[ "$target" != "shell" ]]; then
-    if [[ -n "$arg2" ]]; then
-        quickshell ipc "${ipc_args[@]}" call "$target" "$method" "$arg1" "$arg2"
-    elif [[ -n "$arg1" ]]; then
-        quickshell ipc "${ipc_args[@]}" call "$target" "$method" "$arg1"
-    else
-        quickshell ipc "${ipc_args[@]}" call "$target" "$method"
-    fi
-    exit 0
+if [[ ! -x "$EVOCTL" ]]; then
+    echo "evo ipc: missing ${EVOCTL}" >&2
+    exit 1
 fi
 
-# toggle/summon always need a payloadJson argument (use "" when omitted)
-if [[ "$method" == "toggle" || "$method" == "summon" ]]; then
-    quickshell ipc "${ipc_args[@]}" call "$target" "$method" "$arg1" "${arg2:-}"
-    exit 0
-fi
+case "$target" in
+    evo.sys.media.audio)
+        case "$method" in
+            stepUp|stepDown|toggleMute) exec "$EVOCTL" audio "$method" >/dev/null ;;
+            step) exec "$EVOCTL" audio "$arg1" >/dev/null ;;
+        esac
+        ;;
+    evo.osd)
+        case "$method" in
+            show) exec "$EVOCTL" osd "$arg1" >/dev/null ;;
+            close) exec "$EVOCTL" hide "evo.osd" >/dev/null ;;
+            ping) "$EVOCTL" ping >/dev/null && echo "ok" && exit 0 ;;
+        esac
+        ;;
+    evo.sys.wallpaper)
+        case "$method" in
+            set) exec "$EVOCTL" wallpaper "$arg1" >/dev/null ;;
+        esac
+        ;;
+    evo.sys.polkit)
+        case "$method" in
+            expect) exec "$EVOCTL" polkit_expect "$arg1" "$arg2" >/dev/null ;;
+            ping) "$EVOCTL" ping >/dev/null && echo "ok" && exit 0 ;;
+        esac
+        ;;
+    evo.sys.lock-screen.lock)
+        case "$method" in
+            lock) exec "${_ipc_dir}/_system" lock ;;
+            status) exec "$EVOCTL" status ;;
+        esac
+        ;;
+    shell)
+        case "$method" in
+            ping)
+                "$EVOCTL" ping >/dev/null && echo "ok" && exit 0
+                ;;
+            status)
+                exec "$EVOCTL" status
+                ;;
+            reloadConfig)
+                exec "${_ipc_dir}/_system" restart
+                ;;
+            toggle|summon|hide)
+                case "$arg1" in
+                    evo.panels.player)
+                        exec "${_ipc_dir}/evo-blood-player" "$method"
+                        ;;
+                    evo.shopify)
+                        exec "${_ipc_dir}/evodash" "$method"
+                        ;;
+                    *)
+                        exec "$EVOCTL" "$method" "$arg1" "$arg2" >/dev/null
+                        ;;
+                esac
+                ;;
+        esac
+        ;;
+esac
 
-if [[ -n "$arg2" ]]; then
-    quickshell ipc "${ipc_args[@]}" call "$target" "$method" "$arg1" "$arg2"
-elif [[ -n "$arg1" ]]; then
-    quickshell ipc "${ipc_args[@]}" call "$target" "$method" "$arg1"
-else
-    quickshell ipc "${ipc_args[@]}" call "$target" "$method"
-fi
+echo "evo ipc: unsupported call: ${target} ${method} ${arg1}" >&2
+exit 1

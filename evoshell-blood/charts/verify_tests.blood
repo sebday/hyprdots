@@ -1,0 +1,63 @@
+namespace charts
+
+test "nice_ceil always bounds positive input from above and stays positive" {
+    verify.property(.{ name: "nice_ceil_bounds", seed: 301u64, trials: 300u64 }) { mut t =>
+        let raw = t.uint_span(0u64, 5000000u64).to_f64() / 100.0
+        let ticks = t.int_span(1, 8)
+        let top = nice_ceil(raw, ticks)
+        top > 0.0 && top >= raw
+    }
+}
+
+test "axis_label always produces non-empty currency and percent labels" {
+    assert axis_label(.Currency, 12500.0, "£") == "£13k"
+    assert axis_label(.Currency, 1250.0, "£") == "£1.3k"
+    assert axis_label(.Percent, 0.035, "") == "3.5%"
+
+    verify.property(.{ name: "axis_label_invariants", seed: 302u64, trials: 250u64 }) { mut t =>
+        let v = t.uint_span(0u64, 20000000u64).to_f64() / 100.0
+        let cur = axis_label(.Currency, v, "£")
+        let pct = axis_label(.Percent, v / 100000.0, "")
+        cur.starts_with("£") && cur.len() >= 2u64 && pct.ends_with("%") && pct.len() >= 2u64
+    }
+}
+
+test "weekday_align preserves current length and handles arbitrary dates" {
+    let cur: Vec<ChartPoint> = [
+        ChartPoint { date: "2026-12-18", value: 100.0 },
+        ChartPoint { date: "2026-12-19", value: 200.0 },
+        ChartPoint { date: "2026-12-20", value: 300.0 },
+    ]
+    let prev: Vec<ChartPoint> = [
+        ChartPoint { date: "2026-12-11", value: 90.0 },
+        ChartPoint { date: "2026-12-12", value: 180.0 },
+        ChartPoint { date: "2026-12-13", value: 270.0 },
+    ]
+    let aligned = weekday_align(cur, prev)
+    assert aligned.len() == 3u64
+    match aligned[0].value {
+        .Some(v) => assert v == 90.0,
+        .None => assert false,
+    }
+    assert add_days_iso("2026-12-24", -7) == "2026-12-17"
+    assert format_short_day("2026-12-24") == "Dec 24"
+
+    verify.property(.{ name: "weekday_align_len", seed: 303u64, trials: 200u64 }) { mut t =>
+        let n = t.uint_span(1u64, 14u64)
+        let m = t.uint_span(1u64, 14u64)
+        let c_list: Vec<ChartPoint> = []
+        let p_list: Vec<ChartPoint> = []
+        let i: u64 = 0u64
+        while i < n {
+            c_list.push(ChartPoint { date: add_days_iso("2026-12-18", i.to_i64()), value: i.to_f64() })
+            i += 1u64
+        }
+        let j: u64 = 0u64
+        while j < m {
+            p_list.push(ChartPoint { date: add_days_iso("2026-12-10", j.to_i64()), value: j.to_f64() })
+            j += 1u64
+        }
+        let out = weekday_align(c_list, p_list)
+        out.len() == n
+    }
+}

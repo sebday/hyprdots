@@ -1,7 +1,0 @@
-[binds]
-<Return> = exec sh -c '~/.local/bin/evo ipc evo.sys.wallpaper set "$imv_current_file"'; quit
-# Delete and then close an open image by pressing 'del'
-<Delete> = exec rm "$imv_current_file"; close
-# Rotate clockwise / counter-clockwise by 90 degrees
-<Ctrl+r> = rotate by 90
-<Ctrl+Shift+R> = rotate by -90

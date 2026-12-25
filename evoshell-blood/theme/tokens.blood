@@ -1,0 +1,627 @@
+namespace theme
+
+// ---- Canonical Design Tokens for All Evoshell Blood Panels ----
+
+// Font faces & paths
+pub const FACE_REGULAR: u8 = 16u8
+pub const FACE_BOLD: u8 = 17u8
+pub const FACE_ICON: u8 = 18u8
+pub const FONT_REGULAR_PATH: str = "/usr/share/fonts/TTF/CaskaydiaMonoNerdFont-Regular.ttf"
+pub const FONT_BOLD_PATH: str = "/usr/share/fonts/TTF/CaskaydiaMonoNerdFont-Bold.ttf"
+pub const FONT_ICON_PATH: str = "/usr/share/fonts/TTF/CaskaydiaMonoNerdFontPropo-Regular.ttf"
+
+// Typography scale (pt) — strictly monotonic and always >= 6.0pt
+pub const TYPE_MICRO: f32 = 8.5
+pub const TYPE_LABEL: f32 = 9.5
+pub const TYPE_BODY: f32 = 10.5
+pub const TYPE_META: f32 = 11.0
+pub const TYPE_UNIT: f32 = 12.0
+pub const TYPE_TITLE: f32 = 14.0
+pub const TYPE_TRACK: f32 = 15.0
+pub const TYPE_KPI_SM: f32 = 21.0
+pub const TYPE_KPI: f32 = 24.0
+
+// Backward-compatible KPI aliases
+pub const KPI_VALUE_PT: f32 = TYPE_KPI
+pub const KPI_COMPACT_PT: f32 = TYPE_KPI_SM
+pub const KPI_UNIT_PT: f32 = TYPE_UNIT
+pub const KPI_SUB_PT: f32 = TYPE_BODY
+pub const KPI_LABEL_PT: f32 = TYPE_LABEL
+
+// Spacing scale (px) — strictly monotonic
+pub const SPACE_XXS: f32 = 2.0
+pub const SPACE_XS: f32 = 4.0
+pub const SPACE_SM: f32 = 6.0
+pub const SPACE_MD: f32 = 10.0
+pub const SPACE_LG: f32 = 14.0
+pub const SPACE_XL: f32 = 18.0
+
+// Layout rhythm
+pub const PANEL_PAD: f32 = SPACE_LG
+pub const SECTION_GAP: f32 = SPACE_MD
+pub const CARD_GAP: f32 = 8.0
+pub const ROW_GAP: f32 = SPACE_SM
+
+// Radii & border widths (px)
+pub const RADIUS_XS: f32 = 3.0
+pub const RADIUS_SM: f32 = 6.0
+pub const RADIUS_MD: f32 = 8.0
+pub const RADIUS_LG: f32 = 10.0
+pub const RADIUS_PILL: f32 = 18.0
+pub const RADIUS_FULL: f32 = 999.0
+pub const BORDER_THIN: f32 = 1.0
+pub const BORDER_PANEL: f32 = 1.5
+
+// Icon glyph scale (pt) and icon-button box sizes (px)
+pub const ICON_XS: f32 = 12.0
+pub const ICON_SM: f32 = 14.0
+pub const ICON_MD: f32 = 16.0
+pub const ICON_LG: f32 = 20.0
+pub const ICON_XL: f32 = 24.0
+pub const ICON_BTN_SM: f32 = 24.0
+pub const ICON_BTN_MD: f32 = 28.0
+pub const ICON_BTN_LG: f32 = 34.0
+
+// Standard component dimensions (px)
+pub const BAR_HEIGHT: f32 = 28.0
+pub const POPOUT_MARGIN: i32 = 34
+pub const STAT_BOX_H: f32 = 76.0
+pub const COMPACT_STAT_H: f32 = 70.0
+pub const HEADER_ICON_PT: f32 = 30.0
+pub const HEADER_ICON_BOX: f32 = 36.0
+pub const HEADER_BADGE_H: f32 = 38.0
+pub const POPOUT_W_MD: f32 = 360.0
+pub const POPOUT_W_LG: f32 = 440.0
+
+// ---- Font Registration ----
+
+/// Registers the canonical shell fonts (`FACE_REGULAR`, `FACE_BOLD`, `FACE_ICON`) on any `ui.Window`.
+pub fn register_window_fonts(mut w: ui.Window) needs { ui.WindowHost } {
+    let _ = w.font(FACE_REGULAR, FONT_REGULAR_PATH, 0u8)
+    let _ = w.font(FACE_BOLD, FONT_BOLD_PATH, 3u8)
+    let _ = w.font(FACE_ICON, FONT_ICON_PATH, 0u8)
+}
+
+// ---- Typography Style Constructors ----
+
+pub fn text_style(col: ui.Color, size_pt: f32, bold: bool) -> ui.Style {
+    let face = if bold { FACE_BOLD } else { FACE_REGULAR }
+    ui.Style { color: .Some(col), font: ui.Font { face, size_pt } }
+}
+
+pub fn title_style(p: Palette) -> ui.Style {
+    text_style(p.fg, TYPE_TITLE, true)
+}
+
+pub fn body_style(p: Palette, bold: bool) -> ui.Style {
+    text_style(p.fg, TYPE_BODY, bold)
+}
+
+pub fn muted_style(p: Palette, size_pt: f32) -> ui.Style {
+    text_style(p.muted, size_pt, false)
+}
+
+pub fn kpi_value_style(col: ui.Color) -> ui.Style {
+    text_style(col, TYPE_KPI, true)
+}
+
+pub fn kpi_unit_style(col: ui.Color) -> ui.Style {
+    text_style(col, TYPE_UNIT, true)
+}
+
+pub fn icon_style(col: ui.Color, size_pt: f32) -> ui.Style {
+    ui.Style { color: .Some(col), font: ui.Font { face: FACE_ICON, size_pt } }
+}
+
+/// UTF-8-safe truncation appending `"…"` if the string exceeds `max_chars` Unicode scalars.
+pub fn truncate_utf8(s: str, max_chars: u64) -> str {
+    if max_chars < 4u64 { return s.clone() }
+    let chars: u64 = 0u64
+    let i: u64 = 0u64
+    let cut_byte: u64 = 0u64
+    let keep = max_chars - 1u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if (b & 0xC0u8) != 0x80u8 {
+            if chars == keep { cut_byte = i }
+            chars += 1u64
+        }
+        i += 1u64
+    }
+    if chars <= max_chars { return s.clone() }
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(cut_byte)
+    let j: u64 = 0u64
+    while j < cut_byte {
+        bytes.push(s.byte(j))
+        j += 1u64
+    }
+    let prefix = try { std.bytes.to_str(bytes.view_of())? } catch { _ => "" }
+    "${prefix}…"
+}
+
+// ---- Surface & Component Style Constructors ----
+
+/// Floating popout panel container matching `hypr-looks.json` (`active_opacity` + `corner_radius`).
+pub fn popout_card_style(p: Palette) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.all(PANEL_PAD),
+        radius: p.corner_radius,
+        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
+        border_w: BORDER_PANEL,
+        border: .Some(p.accent),
+        clip_children: true,
+    }
+}
+
+/// Inner frame style for FieldsetBox containers (uses `p.mantle`, matching dashboard chart cards).
+pub fn fieldset_frame_style(p: Palette, pad: ui.Insets, clickable: bool) -> ui.Style {
+    ui.Style {
+        pad,
+        radius: RADIUS_MD,
+        bg: .Some(p.mantle),
+        hover_bg: if clickable { .Some(ui.Color.over_srgb(p.mantle, p.fg, 0.06)) } else { .None },
+        border_w: BORDER_THIN,
+        border: .Some(p.divider),
+        clip_children: true,
+    }
+}
+
+/// Legend chip style that breaks the top border line behind the legend text.
+pub fn fieldset_chip_style(p: Palette) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(5.0, 0.0),
+        bg: .Some(p.bg),
+    }
+}
+
+/// Bold `TYPE_LABEL` (`9.5pt`) muted legend typography across every FieldsetBox.
+pub fn fieldset_label_style(p: Palette) -> ui.Style {
+    text_style(p.muted, TYPE_LABEL, true)
+}
+
+/// Standard inner padding for FieldsetBox content containers.
+pub fn fieldset_pad() -> ui.Insets {
+    ui.Insets { left: SPACE_MD, top: 12.0, right: SPACE_MD, bottom: SPACE_MD, specified: true }
+}
+
+/// Standard top padding on the inner frame wrapper so the legend sits centered on the top border.
+pub fn fieldset_wrap_pad() -> ui.Insets {
+    ui.Insets { left: 0.0, top: SPACE_SM, right: 0.0, bottom: 0.0, specified: true }
+}
+
+/// Borderless interactive or static row inside a FieldsetBox (clean hover highlight, no nested frame border).
+pub fn list_row_style(p: Palette, clickable: bool) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(SPACE_SM, 5.0),
+        radius: RADIUS_SM,
+        hover_bg: if clickable { .Some(ui.Color.over_srgb(p.mantle, p.fg, 0.08)) } else { .None },
+    }
+}
+
+/// Standard interactive or static list row inside popout panels.
+pub fn row_card_style(p: Palette, clickable: bool, active: bool) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(SPACE_MD, SPACE_SM),
+        radius: RADIUS_SM,
+        bg: .Some(if active { ui.Color.over_srgb(p.mantle, p.accent, 0.14) } else { p.mantle }),
+        hover_bg: if clickable { .Some(ui.Color.over_srgb(p.mantle, p.fg, 0.07)) } else { .None },
+        border_w: BORDER_THIN,
+        border: .Some(if active { p.accent } else { p.divider }),
+    }
+}
+
+/// Compact pill badge (status tags, counts, dirty-repo chips).
+pub fn pill_style(p: Palette, tint: ui.Color, alpha: f32) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(8.0, 2.0),
+        radius: RADIUS_LG,
+        bg: .Some(ui.Color.over_srgb(p.bg, tint, alpha)),
+    }
+}
+
+/// Tight pill badge for dense list rows (e.g. GitHub unstaged/unpushed tags).
+pub fn compact_pill_style(p: Palette, tint: ui.Color, alpha: f32) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(SPACE_SM, 2.5),
+        radius: RADIUS_FULL,
+        bg: .Some(ui.Color.over_srgb(p.mantle, tint, alpha)),
+    }
+}
+
+/// Square icon button hover surface.
+pub fn icon_btn_style(base_bg: ui.Color, hover_tint: ui.Color, alpha: f32) -> ui.Style {
+    ui.Style {
+        radius: RADIUS_SM,
+        hover_bg: .Some(ui.Color.over_srgb(base_bg, hover_tint, alpha)),
+    }
+}
+
+/// Segmented tab button style (active vs inactive).
+pub fn tab_btn_style(p: Palette, active: bool) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(SPACE_MD, SPACE_XS),
+        radius: RADIUS_SM,
+        bg: .Some(if active { ui.Color.over_srgb(p.bg, p.accent, 0.18) } else { ui.Color.over_srgb(p.bg, p.fg, 0.06) }),
+        hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.22)),
+        border_w: BORDER_THIN,
+        border: .Some(if active { p.accent } else { p.divider }),
+    }
+}
+
+/// Interactive button inside popout panels.
+pub fn action_btn_style(p: Palette) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(SPACE_MD, SPACE_XS),
+        radius: RADIUS_SM,
+        bg: .Some(ui.Color.over_srgb(p.bg, p.fg, 0.07)),
+        hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.22)),
+        border_w: BORDER_THIN,
+        border: .Some(p.divider),
+    }
+}
+
+// ---- Reusable View Primitives ----
+
+/// Renders a canonical `TYPE_KPI` (`24pt`) figure with an optional leading glyph and
+/// baseline-aligned `TYPE_UNIT` (`12pt`) unit suffix.
+pub fn kpi_with_unit<M>(
+    mut v: ui.View<M>,
+    key: str,
+    icon: str,
+    value: str,
+    unit: str,
+    unit_gap: f32,
+    col: ui.Color,
+) {
+    let val_st = v.style(kpi_value_style(col))
+    let unit_st = v.style(kpi_unit_style(col))
+    let icon_st = v.style(ui.Style { color: .Some(col), font: ui.Font { face: FACE_ICON, size_pt: 22.0 } })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: .End }) { mut v =>
+        if icon.len() > 0u64 {
+            v.row("icw", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 5.0, bottom: 2.0, specified: true } }) { mut v =>
+                v.text("ic", icon.clone(), icon_st)
+            }
+        }
+        v.text("n", value.clone(), val_st)
+        if unit.len() > 0u64 {
+            v.row("uw", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: unit_gap, top: 0.0, right: 0.0, bottom: 3.5, specified: true } }) { mut v =>
+                v.text("u", unit.clone(), unit_st)
+            }
+        }
+    }
+}
+
+/// Renders the canonical border-overlapping legend overlay inside a `v.stack`.
+pub fn fieldset_legend<M>(mut v: ui.View<M>, label: str, pal: Palette) {
+    let chip_st = v.style(fieldset_chip_style(pal))
+    let lbl_st = v.style(fieldset_label_style(pal))
+    v.row("lwrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: SPACE_MD, top: 0.0, right: SPACE_SM, bottom: 0.0, specified: true } }) { mut v =>
+        v.row("lchip", ui.Box { style: chip_st, w: .Hug, h: .Hug }) { mut v =>
+            v.text("lbl", label.clone(), lbl_st)
+        }
+    }
+}
+
+/// Open-handle for a canonical FieldsetBox section (`open_fieldset` / `close_fieldset`).
+pub struct FieldsetGroup {
+    pub st: ui.Group,
+    pub wr: ui.Group,
+    pub fr: ui.Group,
+}
+
+/// Opens a canonical FieldsetBox container using `fieldset_pad()`. Pair with `close_fieldset`.
+pub fn open_fieldset<M>(mut v: ui.View<M>, key: str, gap: f32, fill_h: bool, pal: Palette) -> FieldsetGroup {
+    let h: ui.Sizing = if fill_h { .Fill } else { .Hug }
+    let frame_st = v.style(fieldset_frame_style(pal, fieldset_pad(), false))
+    let st = v.open_stack(key, ui.Box { w: .Fill, h })
+    let wr = v.open_col("fwrap", ui.Box { w: .Fill, h, pad: fieldset_wrap_pad() })
+    let fr = v.open_col("frame", ui.Box { style: frame_st, w: .Fill, h, gap })
+    FieldsetGroup { st, wr, fr }
+}
+
+/// Closes a canonical FieldsetBox container and renders its border-cutout legend.
+pub fn close_fieldset<M>(mut v: ui.View<M>, move g: FieldsetGroup, label: str, pal: Palette) {
+    v.end(move g.fr)
+    v.end(move g.wr)
+    fieldset_legend<M>(mut v, label, pal)
+    v.end(move g.st)
+}
+
+/// Renders a canonical standard-size (`STAT_BOX_H`, `TYPE_KPI`) centered stat FieldsetBox.
+pub fn fieldset_stat_std<M>(
+    mut v: ui.View<M>,
+    key: str,
+    label: str,
+    value: str,
+    val_col: ui.Color,
+    pal: Palette,
+) {
+    fieldset_stat<M>(mut v, key, label, value, val_col, STAT_BOX_H, TYPE_KPI, pal)
+}
+
+/// Renders a canonical text action button inside popout panels.
+pub fn action_btn<M>(mut v: ui.View<M>, key: str, label: str, move msg: M, pal: Palette) {
+    let btn_st = v.style(action_btn_style(pal))
+    let txt_st = v.style(body_style(pal, true))
+    v.row(key, ui.Box { style: btn_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.text("t", label.clone(), txt_st)
+    }
+}
+
+/// Renders a canonical square hover icon button.
+pub fn icon_btn<M>(
+    mut v: ui.View<M>,
+    key: str,
+    icon: str,
+    box_sz: f32,
+    icon_pt: f32,
+    col: ui.Color,
+    base_bg: ui.Color,
+    move msg: M,
+) {
+    let btn_st = v.style(icon_btn_style(base_bg, col, 0.20))
+    let ico_st = v.style(icon_style(col, icon_pt))
+    v.row(key, ui.Box { style: btn_st, w: .Fixed(box_sz), h: .Fixed(box_sz), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.text("i", icon.clone(), ico_st)
+    }
+}
+
+/// Renders a canonical tinted pill badge (`compact` uses tighter padding + `TYPE_MICRO` for dense rows).
+pub fn pill<M>(
+    mut v: ui.View<M>,
+    key: str,
+    label: str,
+    tint: ui.Color,
+    compact: bool,
+    pal: Palette,
+) {
+    let st = v.style(if compact { compact_pill_style(pal, tint, 0.16) } else { pill_style(pal, tint, 0.16) })
+    let txt = v.style(text_style(tint, if compact { TYPE_MICRO } else { TYPE_LABEL }, true))
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug }) { mut v =>
+        v.text("t", label.clone(), txt)
+    }
+}
+
+/// Renders a canonical segmented tab button.
+pub fn tab_btn<M>(mut v: ui.View<M>, key: str, label: str, active: bool, move msg: M, pal: Palette) {
+    let st = v.style(tab_btn_style(pal, active))
+    let txt = v.style(text_style(if active { pal.accent } else { pal.fg }, TYPE_BODY, true))
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.text("t", label.clone(), txt)
+    }
+}
+
+/// Renders a canonical `44x24` ON/OFF toggle pill switch (shared by Bluetooth and Settings).
+pub fn toggle_switch<M>(mut v: ui.View<M>, key: str, on: bool, move msg: M, pal: Palette) {
+    let track_bg = if on { pal.green } else { ui.Color.over_srgb(pal.bg, pal.fg, 0.18) }
+    let knob_bg = if on { pal.bg } else { pal.fg }
+    let track_st = v.style(ui.Style {
+        pad: ui.Insets.all(3.0),
+        radius: 12.0,
+        bg: .Some(track_bg),
+        hover_bg: .Some(ui.Color.over_srgb(track_bg, pal.fg, 0.10)),
+    })
+    let knob_st = v.style(ui.Style { radius: 9.0, bg: .Some(knob_bg) })
+    let just: ui.Justify = if on { .End } else { .Start }
+    v.row(key, ui.Box { style: track_st, w: .Fixed(44.0), h: .Fixed(24.0), align: .Center, justify: just }) { mut v =>
+        v.on_click(move msg)
+        v.rect("knob", ui.Box { style: knob_st, w: .Fixed(18.0), h: .Fixed(18.0) })
+    }
+}
+
+/// Renders a `1px` horizontal theme divider.
+pub fn divider<M>(mut v: ui.View<M>, key: str, pal: Palette) {
+    let div_st = v.style(ui.Style { bg: .Some(pal.divider) })
+    v.rect(key, ui.Box { style: div_st, w: .Fill, h: .Fixed(BORDER_THIN) })
+}
+
+/// Renders a canonical centered single-stat FieldsetBox.
+pub fn fieldset_stat<M>(
+    mut v: ui.View<M>,
+    key: str,
+    label: str,
+    value: str,
+    val_col: ui.Color,
+    h: f32,
+    val_pt: f32,
+    pal: Palette,
+) {
+    let pad = ui.Insets { left: SPACE_SM, top: CARD_GAP, right: SPACE_SM, bottom: SPACE_SM, specified: true }
+    let frame_st = v.style(fieldset_frame_style(pal, pad, false))
+    let val_st = v.style(text_style(val_col, val_pt, true))
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: fieldset_wrap_pad() }) { mut v =>
+            v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("v", value.clone(), val_st)
+            }
+        }
+        fieldset_legend<M>(mut v, label, pal)
+    }
+}
+
+/// Renders a canonical centered single-stat FieldsetBox with a smaller baseline-aligned unit suffix (e.g. `25 days`).
+pub fn fieldset_stat_unit<M>(
+    mut v: ui.View<M>,
+    key: str,
+    label: str,
+    value: str,
+    unit: str,
+    val_col: ui.Color,
+    h: f32,
+    val_pt: f32,
+    unit_pt: f32,
+    pal: Palette,
+) {
+    let pad = ui.Insets { left: SPACE_SM, top: CARD_GAP, right: SPACE_SM, bottom: SPACE_SM, specified: true }
+    let frame_st = v.style(fieldset_frame_style(pal, pad, false))
+    let val_st = v.style(text_style(val_col, val_pt, true))
+    let unit_st = v.style(text_style(val_col, unit_pt, true))
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: fieldset_wrap_pad() }) { mut v =>
+            v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.row("vu", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .End }) { mut v =>
+                    v.text("v", value.clone(), val_st)
+                    v.row("uw", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.5, specified: true } }) { mut v =>
+                        v.text("u", unit.clone(), unit_st)
+                    }
+                }
+            }
+        }
+        fieldset_legend<M>(mut v, label, pal)
+    }
+}
+
+/// Renders a canonical centered stat FieldsetBox with an optional muted sub-label below and optional click message.
+pub fn fieldset_stat_sub<M>(
+    mut v: ui.View<M>,
+    key: str,
+    label: str,
+    value: str,
+    sub: str,
+    val_col: ui.Color,
+    h: f32,
+    val_pt: f32,
+    move click_msg: Option<M>,
+    pal: Palette,
+) {
+    let clickable = !click_msg.is_none()
+    let pad = ui.Insets { left: SPACE_SM, top: CARD_GAP, right: SPACE_SM, bottom: SPACE_SM, specified: true }
+    let frame_st = v.style(fieldset_frame_style(pal, pad, clickable))
+    let val_st = v.style(text_style(val_col, val_pt, true))
+    let sub_st = v.style(muted_style(pal, TYPE_LABEL))
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: fieldset_wrap_pad() }) { mut v =>
+            v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
+                match move click_msg {
+                    .Some(m) => { v.on_click(move m) },
+                    .None => {},
+                }
+                v.text("v", value.clone(), val_st)
+                if sub.len() > 0u64 {
+                    v.text("s", sub.clone(), sub_st)
+                }
+            }
+        }
+        fieldset_legend<M>(mut v, label, pal)
+    }
+}
+
+/// Renders the canonical left side of a panel header (GitHub-style: 30x30 icon + bold title + muted subtitle).
+pub fn panel_header_left<M>(
+    mut v: ui.View<M>,
+    key: str,
+    icon: str,
+    title: str,
+    subtitle: str,
+    pal: Palette,
+) {
+    let icon_st = v.style(ui.Style { color: .Some(pal.fg), font: ui.Font { face: FACE_ICON, size_pt: HEADER_ICON_PT } })
+    let title_st = v.style(title_style(pal))
+    let sub_st = v.style(muted_style(pal, TYPE_LABEL))
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: SPACE_MD, align: .Center }) { mut v =>
+        v.row("icb", ui.Box { w: .Fixed(HEADER_ICON_BOX), h: .Fixed(HEADER_ICON_BOX), align: .Center, justify: .Center }) { mut v =>
+            v.text("ic", icon.clone(), icon_st)
+        }
+        v.col("ht", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+            v.text("t", title.clone(), title_st)
+            if subtitle.len() > 0u64 {
+                v.text("s", subtitle.clone(), sub_st)
+            }
+        }
+    }
+}
+
+/// Renders the canonical circular/pill KPI badge on the right side of a panel header (GitHub-style count badge).
+pub fn panel_header_badge<M>(
+    mut v: ui.View<M>,
+    key: str,
+    value: str,
+    tint: ui.Color,
+    pal: Palette,
+) {
+    let badge_st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 4.0),
+        radius: 19.0,
+        bg: .Some(ui.Color.over_srgb(pal.bg, tint, 0.14)),
+    })
+    let badge_txt = v.style(text_style(tint, 17.0, true))
+    v.row(key, ui.Box { style: badge_st, w: .Hug, h: .Fixed(HEADER_BADGE_H), align: .Center, justify: .Center }) { mut v =>
+        v.text("cnt", value.clone(), badge_txt)
+    }
+}
+
+/// Renders a themed interactive horizontal integer slider (click-to-jump + continuous pointer drag).
+pub fn slider<M>(
+    mut v: ui.View<M>,
+    key: str,
+    value: i64,
+    min_v: i64,
+    max_v: i64,
+    width: f32,
+    fill_col: ui.Color,
+    pal: Palette,
+    on_change: |i64| -> M,
+) {
+    let safe_w = if width > 40.0 { width } else { 40.0 }
+    let thumb_sz: f32 = 16.0
+    let track_h: f32 = 6.0
+    let hit_h: f32 = 24.0
+    let span_v = if max_v > min_v { (max_v - min_v).to_f32() } else { 1.0 }
+    let clamped_v = if value < min_v { min_v } else if value > max_v { max_v } else { value }
+    let ratio = (clamped_v - min_v).to_f32() / span_v
+    let travel = safe_w - thumb_sz
+    let thumb_x = travel * ratio
+    let fill_w = if ratio > 0.0 { thumb_x + thumb_sz * 0.5 } else { 0.0 }
+
+    let track_st = v.style(ui.Style {
+        radius: 3.0,
+        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.16)),
+        clip_children: true,
+    })
+    let fill_st = v.style(ui.Style {
+        radius: 3.0,
+        bg: .Some(fill_col),
+    })
+    let thumb_st = v.style(ui.Style {
+        radius: 8.0,
+        bg: .Some(pal.fg),
+        border_w: 1.5,
+        border: .Some(fill_col),
+    })
+    let hit_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+
+    v.stack(key, ui.Box { w: .Fixed(safe_w), h: .Fixed(hit_h) }) { mut v =>
+        v.row("track_row", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.row("track", ui.Box { style: track_st, w: .Fill, h: .Fixed(track_h) }) { mut v =>
+                if fill_w > 0.5 {
+                    v.rect("fill", ui.Box { style: fill_st, w: .Fixed(fill_w), h: .Fill })
+                }
+            }
+        }
+        v.row("thumb_row", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            align: .Center,
+            pad: ui.Insets { left: thumb_x, top: 0.0, right: 0.0, bottom: 0.0, specified: true },
+        }) { mut v =>
+            v.rect("thumb", ui.Box { style: thumb_st, w: .Fixed(thumb_sz), h: .Fixed(thumb_sz) })
+        }
+        v.rect("hit", ui.Box { style: hit_st, w: .Fill, h: .Fill })
+        v.on_drag(|ev: ui.DragEvent| -> Option<M> {
+            if ev.kind is .Cancel { return .None }
+            let span = ev.rect.w - thumb_sz
+            let r = if span > 0.0 {
+                (ev.x - ev.rect.x - thumb_sz * 0.5) / span
+            } else {
+                0.0
+            }
+            let rc = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+            let next = min_v + (rc * span_v + 0.5).to_i64()
+            let nc = if next < min_v { min_v } else if next > max_v { max_v } else { next }
+            if nc == clamped_v { .None } else { .Some(on_change(nc)) }
+        })
+    }
+}

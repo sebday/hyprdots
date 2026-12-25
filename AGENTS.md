@@ -1,11 +1,11 @@
 # Agent guide
 
-Quickshell desktop shell for Hyprland. One long-running instance (`quickshell -n -p ~/Projects/hyprdots/evoshell`), supervised by `evo system start`, controlled via `evo ipc`.
+Desktop shell for Hyprland — 100% native Blood (`evoshell-blood/`: `evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evotop`, `evoctl`, + C desktop bridges) + `evoshell/` themes and helper scripts. Zero Quickshell. Personal dotfiles live in `~/Projects/dotfiles` (`sebday/dotfiles`).
 
 ## Paths
 
 ```bash
-EVOSHELL_ROOT="${EVOSHELL_ROOT:-$HOME/Projects/hyprdots/evoshell}"
+EVOSHELL_ROOT="${EVOSHELL_ROOT:-$HOME/Projects/evoshell/evoshell}"
 EVOSHELL_LIB="${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}"
 EVOSHELL_BIN="${EVOSHELL_BIN:-$EVOSHELL_LIB}"
 EVOSHELL_CONFIG="${EVOSHELL_CONFIG:-$HOME/.config/evoshell}"
@@ -13,7 +13,7 @@ EVOSHELL_STATE="${EVOSHELL_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/evoshell
 EVOSHELL_CACHE="${EVOSHELL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/evoshell}"
 ```
 
-Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and [`evoshell/commons/Util.qml`](evoshell/commons/Util.qml). Secrets go through [`evoshell/bin/evo-secrets-lib`](evoshell/bin/evo-secrets-lib) (`pass` prefix `evoshell/`). Config layout is in [README.md](README.md). Hyprland config is [`.config/hypr`](.config/hypr). Keybindings live in [`.config/hypr/bindings.lua`](.config/hypr/bindings.lua).
+Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and `evoshell-blood/config/lib.blood`. Secrets go through [`evoshell/bin/evo-secrets-lib`](evoshell/bin/evo-secrets-lib) (`pass` prefix `evoshell/`). Config layout is in [README.md](README.md). Hyprland config lives in `~/Projects/dotfiles/.config/hypr`.
 
 ## Layout
 
@@ -76,18 +76,23 @@ After a visual change: `evo system restart`, confirm `journalctl --user -t evosh
 
 ## Evoplayer
 
-Player source is the separate evoplayer repo (`evoshell/vendor/evoplayer` symlink). After clone or pull, `bash evoshell/vendor/evoplayer/scripts/install` (or `bash ~/Projects/evoplayer/scripts/install`). Dashboard ids: `evo.panels.player`, `evo.panels.player.monitor`.
+The headless music daemon, CLI, DSP/EQ, library DB, and MPRIS bridge live in the separate `evoplayer` repo (`~/Projects/evoplayer`, linked via `evoshell/vendor/evoplayer`). The native Blood UI panel (`evoplayer-panel`) lives right here in `evoshell-blood/evoplayer/` and shares `evoshell-blood/theme`.
 
-## CloudSync
+## EvoSync
 
-Daemon source is the separate cloudsync repo next to hyprdots. After clone or pull, `bash scripts/link-cloudsync`. The bar panel calls `~/.local/bin/cloudsync`. Watch reads Drive through rclone and `~/.config/cloudsync/rclone.conf`.
+Daemon source is the separate headless Blood `evosync` repo next to evoshell (`~/Projects/evosync`). After clone or pull, `bash scripts/link-evosync`. The bar popout calls `~/.local/bin/evosync`.
+
+## Evotop
+
+The headless multi-host telemetry daemon (`evotop serve` over `$XDG_RUNTIME_DIR/evotop.sock`) and CLI live in the separate `evotop` repo (`~/Projects/evotop`). The native Blood UI panel (`evotop-panel`) lives right here in `evoshell-blood/evotop/` and shares `evoshell-blood/theme` and `evoshell-blood/charts`.
 
 ## Testing and commits
 
 ```bash
-bash -n evoshell/bin/* scripts/* .install/*
+bash -n evoshell/bin/* scripts/*
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood test # from evoshell-blood/
 bash scripts/polkit-test.sh
 evo ipc shell ping
 ```
 
-Commit subjects are imperative sentence case, for example `Replace the docked side panel with a centered calculator`. Default branch is `master`.
+Commit subjects are imperative sentence case, for example `Replace the docked side panel with a centered calculator`. Default branch is `blood`.

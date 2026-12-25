@@ -1,0 +1,108 @@
+namespace theme
+
+priv fn hex_char(n: u32) -> u8 {
+    let v = n & 0xfu32
+    if v < 10u32 { (48u32 + v).to_u8() } else { (97u32 + (v - 10u32)).to_u8() }
+}
+
+priv fn format_hex(rgb: u32) -> str {
+    let s = "#"
+    s.push_byte(hex_char(rgb >> 20u32))
+    s.push_byte(hex_char(rgb >> 16u32))
+    s.push_byte(hex_char(rgb >> 12u32))
+    s.push_byte(hex_char(rgb >> 8u32))
+    s.push_byte(hex_char(rgb >> 4u32))
+    s.push_byte(hex_char(rgb))
+    s
+}
+
+test "parse_hex_rgb round-trips every 24-bit color" {
+    verify.property(.{ name: "hex_rgb_roundtrip", seed: 201u64, trials: 300u64 }) { mut t =>
+        let rgb = t.draw<u32>() & 0xffffffu32
+        let text = format_hex(rgb)
+        match parse_hex_rgb(text) {
+            .Some(got) => got == rgb,
+            .None => false,
+        }
+    }
+}
+
+test "parse_hex_rgb rejects arbitrary malformed strings safely" {
+    assert parse_hex_rgb("") is .None
+    assert parse_hex_rgb("#fff") is .None
+    assert parse_hex_rgb("1e1e2e") is .None
+    assert parse_hex_rgb("#zzzzzz") is .None
+
+    verify.property(.{ name: "hex_rgb_malformed_safe", seed: 202u64, trials: 250u64 }) { mut t =>
+        let s = t.ascii(16u64)
+        match parse_hex_rgb(s) {
+            .Some(rgb) => rgb <= 0xffffffu32,
+            .None => true,
+        }
+    }
+}
+
+test "parse_colors_toml and store_color map known theme tokens" {
+    let p = parse_colors_toml("background = \"#112233\"\ncolor4 = \"#89b4fa\"\ncolor10 = \"#a6e3a1\"\n", default_palette())
+    assert p.bg == ui.Color.from_rgb(0x112233u32, 1.0)
+    assert store_color("TGS", 0u64, p) == p.blue
+    assert store_color("in", 0u64, p) == p.green
+    assert store_color("DIY", 0u64, p) == p.cyan
+}
+
+test "design tokens maintain strictly monotonic scales and legibility floor" {
+    // Every text token >= 6.0pt (matches ui.LayoutLintConfig.check_text_below_6pt)
+    assert TYPE_MICRO >= 6.0
+    assert TYPE_MICRO < TYPE_LABEL
+    assert TYPE_LABEL < TYPE_BODY
+    assert TYPE_BODY < TYPE_META
+    assert TYPE_META < TYPE_UNIT
+    assert TYPE_UNIT < TYPE_TITLE
+    assert TYPE_TITLE < TYPE_TRACK
+    assert TYPE_TRACK < TYPE_KPI_SM
+    assert TYPE_KPI_SM < TYPE_KPI
+
+    // Luminance-aware on_fill contrast picks dark ink on bright accents and light ink on dark accents
+    let blood = parse_colors_toml("background = \"#0b0708\"\nforeground = \"#ede4e6\"\naccent = \"#e01e3b\"\ncolor0 = \"#1a1114\"\n", default_palette())
+    assert blood.surface == ui.Color.from_rgb(0x1a1114u32, 1.0)
+    assert on_fill(blood.accent, blood) == blood.fg
+    let mocha = default_palette()
+    assert on_fill(mocha.accent, mocha) == mocha.bg
+
+    // Strictly monotonic spacing, icon, and radius scales
+    assert SPACE_XXS > 0.0 && SPACE_XXS < SPACE_XS
+    assert SPACE_XS < SPACE_SM
+    assert SPACE_SM < SPACE_MD
+    assert SPACE_MD < SPACE_LG
+    assert SPACE_LG < SPACE_XL
+    assert RADIUS_XS > 0.0 && RADIUS_XS < RADIUS_SM
+    assert RADIUS_SM < RADIUS_MD
+    assert RADIUS_MD < RADIUS_LG
+    assert RADIUS_LG < RADIUS_PILL
+    assert RADIUS_PILL < RADIUS_FULL
+    assert ICON_XS < ICON_SM && ICON_SM < ICON_MD && ICON_MD < ICON_LG && ICON_LG < ICON_XL
+    assert ICON_BTN_SM < ICON_BTN_MD && ICON_BTN_MD < ICON_BTN_LG
+    assert BORDER_THIN > 0.0 && BORDER_THIN < BORDER_PANEL
+    assert COMPACT_STAT_H > 0.0 && COMPACT_STAT_H < STAT_BOX_H
+    assert HEADER_ICON_PT >= TYPE_TITLE && HEADER_ICON_BOX >= HEADER_ICON_PT && HEADER_BADGE_H >= HEADER_ICON_BOX
+    assert POPOUT_W_MD > 0.0 && POPOUT_W_MD < POPOUT_W_LG
+
+    // UTF-8-safe truncation preserves multibyte symbols without panicking
+    assert truncate_utf8("Command & Conquer™ Remastered", 20u64) == "Command & Conquer™ …"
+    assert truncate_utf8("short", 20u64) == "short"
+    assert truncate_utf8("a — b — c — d", 8u64) == "a — b —…"
+
+    // Style constructors use `p.mantle` fill (matching chart cards) and `p.bg` border-cutout chip
+    let p = default_palette()
+    let f = fieldset_frame_style(p, ui.Insets.all(SPACE_MD), false)
+    let c = fieldset_chip_style(p)
+    assert f.bg == .Some(p.mantle) && c.bg == .Some(p.bg) && f.radius == RADIUS_MD && f.border_w == BORDER_THIN
+
+    // hypr-looks.json opacity + rounding parsing & clamping
+    let p2 = parse_hypr_looks_json("{\"activeOpacity\":0.96,\"inactiveOpacity\":0.84,\"roundingOn\":true,\"rounding\":9}", default_palette())
+    assert p2.active_opacity > 0.95 && p2.active_opacity < 0.97
+    assert p2.inactive_opacity > 0.83 && p2.inactive_opacity < 0.85
+    assert p2.corner_radius == 9.0
+    let p3 = parse_hypr_looks_json("{\"activeOpacity\":0.01,\"inactiveOpacity\":5.0,\"roundingOn\":false,\"rounding\":12}", default_palette())
+    assert p3.active_opacity == 0.25 && p3.inactive_opacity == 1.0 && p3.corner_radius == 0.0
+}

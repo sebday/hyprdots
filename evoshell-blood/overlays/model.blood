@@ -1,0 +1,871 @@
+namespace overlays
+
+// ---- 1. Verified Overlay & OSD Controller FSM ----
+
+pub const OV_NONE: u8 = 0u8
+pub const OV_POWER: u8 = 1u8
+pub const OV_CALC: u8 = 2u8
+pub const OV_DOCK: u8 = 3u8
+pub const OV_CLIPBOARD: u8 = 4u8
+pub const OV_RUNNER: u8 = 5u8
+pub const OV_MENU: u8 = 6u8
+pub const OV_POLKIT: u8 = 7u8
+pub const OV_MAX: u8 = 7u8
+
+@budget(max_heap_allocs: 0)
+pub fn overlay_id_from_name(name: str) -> u8 {
+    if name == "power" || name == "evo.power" { return OV_POWER }
+    if name == "calculator" || name == "calc" || name == "evo.calculator" { return OV_CALC }
+    if name == "dock" || name == "evo.dock" { return OV_DOCK }
+    if name == "clipboard" || name == "evo.sys.clipboard" || name == "evo.side.clipboard" { return OV_CLIPBOARD }
+    if name == "runner" || name == "launcher" || name == "evo.sys.runner" { return OV_RUNNER }
+    if name == "menu" || name == "evo.sys.menu" || name == "evo.sys.themes" || name == "evo.sys.settings" || name == "evo.sys.wallpaper" { return OV_MENU }
+    if name == "polkit" || name == "evo.sys.polkit" { return OV_POLKIT }
+    OV_NONE
+}
+
+@budget(max_heap_allocs: 0)
+pub fn overlay_name(id: u8) -> str {
+    if id == OV_POWER { return "evo.power" }
+    if id == OV_CALC { return "evo.calculator" }
+    if id == OV_DOCK { return "evo.dock" }
+    if id == OV_CLIPBOARD { return "evo.sys.clipboard" }
+    if id == OV_RUNNER { return "evo.sys.runner" }
+    if id == OV_MENU { return "evo.sys.menu" }
+    if id == OV_POLKIT { return "evo.sys.polkit" }
+    "none"
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct OverlayController {
+    pub active: u8,
+    pub osd_visible: bool,
+    pub locked: bool,
+    pub rev: u8,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OverlayController.new() -> OverlayController {
+    OverlayController {
+        active: OV_NONE,
+        osd_visible: false,
+        locked: false,
+        rev: 0u8,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OverlayController.summon(mut c: OverlayController, id: u8) -> bool {
+    if id == OV_NONE || id > OV_MAX || c.locked { return false }
+    c.active = id
+    c.rev = (c.rev + 1u8) % 8u8
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OverlayController.toggle(mut c: OverlayController, id: u8) -> bool {
+    if id == OV_NONE || id > OV_MAX || c.locked { return false }
+    if c.active == id {
+        c.active = OV_NONE
+    } else {
+        c.active = id
+    }
+    c.rev = (c.rev + 1u8) % 8u8
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OverlayController.dismiss(mut c: OverlayController, id: u8) -> bool {
+    if c.active == OV_NONE { return false }
+    if id != OV_NONE && c.active != id { return false }
+    c.active = OV_NONE
+    c.rev = (c.rev + 1u8) % 8u8
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OverlayController.show_osd(mut c: OverlayController) -> bool {
+    if c.locked { return false }
+    c.osd_visible = true
+    c.rev = (c.rev + 1u8) % 8u8
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OverlayController.hide_osd(mut c: OverlayController) -> bool {
+    if !c.osd_visible { return false }
+    c.osd_visible = false
+    c.rev = (c.rev + 1u8) % 8u8
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OverlayController.engage_lock(mut c: OverlayController) -> bool {
+    if c.locked { return false }
+    c.locked = true
+    c.active = OV_NONE
+    c.osd_visible = false
+    c.rev = (c.rev + 1u8) % 8u8
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OverlayController.release_lock(mut c: OverlayController) -> bool {
+    if !c.locked { return false }
+    c.locked = false
+    c.active = OV_NONE
+    c.rev = (c.rev + 1u8) % 8u8
+    true
+}
+
+// ---- 2. OSD Model (parity with OsdModel.js) ----
+
+pub struct OsdData {
+    pub icon_key: str,
+    pub icon: str,
+    pub message: str,
+    pub value: i64,
+    pub max_value: i64,
+    pub has_progress: bool,
+    pub duration_ms: u64,
+    pub deadline_ns: u64,
+}
+
+pub fn OsdData.empty() -> OsdData {
+    OsdData {
+        icon_key: "",
+        icon: "",
+        message: "",
+        value: 0,
+        max_value: 100,
+        has_progress: true,
+        duration_ms: 1200u64,
+        deadline_ns: 0u64,
+    }
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            bytes.push(b + 32u8)
+        } else {
+            bytes.push(b)
+        }
+        i += 1u64
+    }
+    try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn osd_icon_for(name: str, percent: i64) -> str {
+    let n = ascii_lower(name.trim())
+    if n == "volume-muted" || n == "volume-mute" || n == "muted" || n == "mute" { return "" }
+    if n == "volume-low" { return "" }
+    if n == "volume-medium" { return "" }
+    if n == "volume-high" || n == "volume" { return "" }
+    if n == "microphone-muted" || n == "microphone-off" || n == "mic-muted" || n == "mic-off" { return "󰍭" }
+    if n == "microphone" || n == "mic" { return "󰍬" }
+    if n == "keyboard" { return "󰌌" }
+    if n == "brightness" || n == "display" { return "󰍹" }
+    if n == "touchpad" { return "󰟸" }
+    if n == "touch" || n == "touchscreen" { return "󰝁" }
+    if n == "reboot" || n == "restart" { return "󰜉" }
+    if n == "shutdown" || n == "power" || n == "poweroff" { return "󰐥" }
+    if n == "logout" || n == "sign-out" || n == "leave" { return "󰍃" }
+    if n == "media" || n == "player" || n == "media-source" || n == "player-source" { return "󰝚" }
+    if n == "media-play" || n == "player-play" { return "󰐊" }
+    if n == "media-pause" || n == "player-pause" { return "󰏤" }
+    if n == "media-next" || n == "player-next" { return "󰒭" }
+    if n == "media-previous" || n == "player-previous" { return "󰒮" }
+    if n == "copy" || n == "calculator" { return "󰪚" }
+    if n.len() > 0u64 { return name.trim().clone() }
+    if percent <= 0 { return "" }
+    if percent <= 33 { return "" }
+    if percent <= 66 { return "" }
+    ""
+}
+
+priv fn j_str_field(v: view std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => match x.as_str() {
+            .Some(s) => config.plain_text(s, 180u64),
+            .None => match x.as_i64() {
+                .Some(n) => "${n}",
+                .None => "",
+            },
+        },
+        .None => "",
+    }
+}
+
+priv fn j_i64_field(v: view std.json.Value, key: str) -> Option<i64> {
+    match v.get_view(key) {
+        .Some(x) => match x.as_i64() {
+            .Some(n) => .Some(n),
+            .None => match x.as_f64() {
+                .Some(f) => .Some(f.to_i64()),
+                .None => match x.as_str() {
+                    .Some(s) => try { .Some(s.trim().parse_i64()?) } catch { _ => .None },
+                    .None => .None,
+                },
+            },
+        },
+        .None => .None,
+    }
+}
+
+pub fn parse_osd_payload(payload: str, now_ns: u64) -> OsdData {
+    let trimmed = payload.trim()
+    if trimmed.len() == 0u64 {
+        return OsdData.empty()
+    }
+    let doc = try {
+        std.json.Value.parse(trimmed)?
+    } catch {
+        std.json.Bad { .. } => return OsdData.empty(),
+    }
+    let icon_name = j_str_field(doc, "icon")
+    let raw_msg = j_str_field(doc, "message")
+    let prog_txt = j_str_field(doc, "progressText")
+    let max_raw = j_i64_field(doc, "max") ?? 100
+    let max_val = if max_raw < 1 { 1 } else { max_raw }
+    let val_opt = j_i64_field(doc, "value")
+    let has_prog = !(val_opt is .None) && raw_msg.len() == 0u64
+    let raw_val = val_opt ?? 0
+    let clamped = if raw_val < 0 { 0 } else if raw_val > max_val { max_val } else { raw_val }
+    let pct = if has_prog { (clamped * 100 + max_val / 2) / max_val } else { -1 }
+    let dur_raw = j_i64_field(doc, "duration") ?? 1200
+    let dur_ms: u64 = if dur_raw < 0 { 0u64 } else if dur_raw > 10000 { 10000u64 } else { dur_raw.to_u64() }
+    let msg = if raw_msg.len() > 0u64 {
+        raw_msg
+    } else if has_prog {
+        if prog_txt.len() > 0u64 { prog_txt } else { "${pct}%" }
+    } else {
+        ""
+    }
+    let deadline = if dur_ms > 0u64 { now_ns + dur_ms * 1000000u64 } else { 0u64 }
+    OsdData {
+        icon_key: ascii_lower(icon_name),
+        icon: osd_icon_for(icon_name, pct),
+        message: msg,
+        value: if has_prog { clamped } else { 0 },
+        max_value: max_val,
+        has_progress: has_prog,
+        duration_ms: dur_ms,
+        deadline_ns: deadline,
+    }
+}
+
+pub fn osd_for_volume(pct: i64, muted: bool, now_ns: u64) -> OsdData {
+    let clamped = if pct < 0 { 0 } else if pct > 100 { 100 } else { pct }
+    let icon_key = if muted { "volume-muted" } else { "" }
+    let msg = if muted { "Muted" } else { "${pct}%" }
+    OsdData {
+        icon_key,
+        icon: osd_icon_for(icon_key, if muted { 0 } else { clamped }),
+        message: msg,
+        value: if muted { 0 } else { clamped },
+        max_value: 100,
+        has_progress: true,
+        duration_ms: 1200u64,
+        deadline_ns: now_ns + 1200000000u64,
+    }
+}
+
+pub fn osd_for_brief(icon_name: str, msg: str, now_ns: u64) -> OsdData {
+    OsdData {
+        icon_key: ascii_lower(icon_name),
+        icon: osd_icon_for(icon_name, -1),
+        message: config.plain_text(msg, 120u64),
+        value: 0,
+        max_value: 100,
+        has_progress: false,
+        duration_ms: 1400u64,
+        deadline_ns: now_ns + 1400000000u64,
+    }
+}
+
+// ---- 3. Pure-Blood Calculator Evaluator & History ----
+
+pub struct CalcEntry {
+    pub expr: str,
+    pub result: str,
+}
+
+/// Strips `,`, `£` (UTF-8 0xC2 0xA3), and `$`, and normalizes `×` (0xC3 0x97) / `x` / `X` to `*`.
+pub fn clean_calc_input(raw: str) -> str {
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(raw.len())
+    let i: u64 = 0u64
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        if b == 44u8 || b == 36u8 {
+            i += 1u64
+            continue
+        }
+        if b == 0xC2u8 && i + 1u64 < n && raw.byte(i + 1u64) == 0xA3u8 {
+            i += 2u64
+            continue
+        }
+        if b == 0xC3u8 && i + 1u64 < n && raw.byte(i + 1u64) == 0x97u8 {
+            bytes.push(42u8)
+            i += 2u64
+            continue
+        }
+        if (b == 120u8 || b == 88u8) && bytes.len() > 0u64 {
+            let prev = bytes[bytes.len() - 1u64]
+            let prev_ok = (prev >= 48u8 && prev <= 57u8) || prev == 41u8 || prev == 46u8
+            let next_ok = if i + 1u64 < n {
+                let nb = raw.byte(i + 1u64)
+                (nb >= 48u8 && nb <= 57u8) || nb == 40u8 || nb == 46u8
+            } else { false }
+            if prev_ok && next_ok {
+                bytes.push(42u8)
+                i += 1u64
+                continue
+            }
+        }
+        bytes.push(b)
+        i += 1u64
+    }
+    try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "" }
+}
+
+struct CalcParser {
+    src: str,
+    pos: u64,
+    depth: u64,
+    err: bool,
+}
+
+priv fn cp_skip_ws(mut p: CalcParser) {
+    while p.pos < p.src.len() {
+        let b = p.src.byte(p.pos)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            p.pos += 1u64
+        } else {
+            break
+        }
+    }
+}
+
+priv fn cp_peek(mut p: CalcParser) -> u8 {
+    cp_skip_ws(mut p)
+    if p.pos < p.src.len() { p.src.byte(p.pos) } else { 0u8 }
+}
+
+priv fn cp_parse_expr(mut p: CalcParser) -> f64 {
+    if p.err || p.depth > 64u64 {
+        p.err = true
+        return 0.0
+    }
+    p.depth += 1u64
+    let v = cp_parse_term(mut p)
+    while !p.err {
+        let c = cp_peek(mut p)
+        if c == 43u8 {
+            p.pos += 1u64
+            v = v + cp_parse_term(mut p)
+        } else if c == 45u8 {
+            p.pos += 1u64
+            v = v - cp_parse_term(mut p)
+        } else {
+            break
+        }
+    }
+    p.depth -= 1u64
+    v
+}
+
+priv fn cp_parse_term(mut p: CalcParser) -> f64 {
+    let v = cp_parse_unary(mut p)
+    while !p.err {
+        let c = cp_peek(mut p)
+        if c == 42u8 {
+            p.pos += 1u64
+            v = v * cp_parse_unary(mut p)
+        } else if c == 47u8 {
+            p.pos += 1u64
+            let rhs = cp_parse_unary(mut p)
+            if rhs == 0.0 {
+                p.err = true
+                return 0.0
+            }
+            v = v / rhs
+        } else if c == 37u8 {
+            p.pos += 1u64
+            let rhs = cp_parse_unary(mut p)
+            if rhs == 0.0 {
+                p.err = true
+                return 0.0
+            }
+            let q = (v / rhs).to_i64().to_f64()
+            v = v - q * rhs
+        } else {
+            break
+        }
+    }
+    v
+}
+
+priv fn cp_parse_unary(mut p: CalcParser) -> f64 {
+    let c = cp_peek(mut p)
+    if c == 43u8 {
+        p.pos += 1u64
+        return cp_parse_unary(mut p)
+    }
+    if c == 45u8 {
+        p.pos += 1u64
+        return -cp_parse_unary(mut p)
+    }
+    cp_parse_primary(mut p)
+}
+
+pub fn parse_f64_simple(s: str) -> Option<f64> {
+    let t = s.trim()
+    if t.len() == 0u64 { return .None }
+    let i: u64 = 0u64
+    let neg = false
+    if t.byte(0u64) == 45u8 { neg = true; i = 1u64 }
+    else if t.byte(0u64) == 43u8 { i = 1u64 }
+    let whole: f64 = 0.0
+    let frac: f64 = 0.0
+    let scale: f64 = 1.0
+    let in_frac = false
+    let digits: u64 = 0u64
+    while i < t.len() {
+        let b = t.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            digits += 1u64
+            let d = (b - 48u8).to_f64()
+            if !in_frac {
+                whole = whole * 10.0 + d
+            } else {
+                scale = scale * 10.0
+                frac = frac + d / scale
+            }
+        } else if b == 46u8 && !in_frac {
+            in_frac = true
+        } else {
+            return .None
+        }
+        i += 1u64
+    }
+    if digits == 0u64 { return .None }
+    let v = whole + frac
+    .Some(if neg { -v } else { v })
+}
+
+priv fn cp_parse_primary(mut p: CalcParser) -> f64 {
+    let c = cp_peek(mut p)
+    if c == 40u8 {
+        p.pos += 1u64
+        let inner = cp_parse_expr(mut p)
+        if cp_peek(mut p) != 41u8 {
+            p.err = true
+            return 0.0
+        }
+        p.pos += 1u64
+        return inner
+    }
+    if (c >= 48u8 && c <= 57u8) || c == 46u8 {
+        let start = p.pos
+        let saw_dot = false
+        let saw_digit = false
+        while p.pos < p.src.len() {
+            let b = p.src.byte(p.pos)
+            if b >= 48u8 && b <= 57u8 {
+                saw_digit = true
+                p.pos += 1u64
+            } else if b == 46u8 && !saw_dot {
+                saw_dot = true
+                p.pos += 1u64
+            } else {
+                break
+            }
+        }
+        if !saw_digit {
+            p.err = true
+            return 0.0
+        }
+        let tok = ""
+        let k = start
+        while k < p.pos {
+            tok.push_byte(p.src.byte(k))
+            k += 1u64
+        }
+        match parse_f64_simple(tok) {
+            .Some(f) => return f,
+            .None => { p.err = true; return 0.0 },
+        }
+    }
+    p.err = true
+    0.0
+}
+
+pub fn format_calc_result(v: f64) -> Option<str> {
+    if v != v || v > 1.0e15 || v < -1.0e15 {
+        return .None
+    }
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let rounded_int = (av + 0.5).to_i64()
+    let diff = if av >= rounded_int.to_f64() { av - rounded_int.to_f64() } else { rounded_int.to_f64() - av }
+    if diff < 1.0e-10 {
+        if rounded_int == 0 {
+            return .Some("0")
+        }
+        return .Some(if neg { "-${rounded_int}" } else { "${rounded_int}" })
+    }
+    let whole = av.to_i64()
+    let frac = av - whole.to_f64()
+    // Up to 10 decimal digits matching bc scale=10
+    let scale: i64 = 10000000000
+    let scaled = (frac * scale.to_f64() + 0.5).to_i64()
+    let adj_whole = whole
+    let adj_scaled = scaled
+    if adj_scaled >= scale {
+        adj_whole += 1
+        adj_scaled -= scale
+    }
+    if adj_scaled <= 0 {
+        if adj_whole == 0 { return .Some("0") }
+        return .Some(if neg { "-${adj_whole}" } else { "${adj_whole}" })
+    }
+    let digits: Vec<u8> = []
+    let rem = adj_scaled
+    let d: u64 = 0u64
+    while d < 10u64 {
+        digits.push((48 + (rem % 10)).to_u8())
+        rem /= 10
+        d += 1u64
+    }
+    // Strip trailing zeros (which are at the front of reversed `digits`)
+    let start: u64 = 0u64
+    while start < digits.len() && digits[start] == 48u8 {
+        start += 1u64
+    }
+    let frac_str = ""
+    let idx = digits.len()
+    while idx > start {
+        idx -= 1u64
+        frac_str.push_byte(digits[idx])
+    }
+    let prefix = if neg { "-" } else { "" }
+    .Some("${prefix}${adj_whole}.${frac_str}")
+}
+
+/// Evaluates an arithmetic expression cleanly in pure Blood with zero subprocess forks.
+pub fn eval_math_expr(raw: str) -> Option<str> {
+    let cleaned = clean_calc_input(raw).trim().clone()
+    if cleaned.len() == 0u64 || cleaned.len() > 256u64 {
+        return .None
+    }
+    let p = CalcParser { src: cleaned, pos: 0u64, depth: 0u64, err: false }
+    let val = cp_parse_expr(mut p)
+    let tail = cp_peek(mut p)
+    if p.err || tail != 0u8 {
+        return .None
+    }
+    format_calc_result(val)
+}
+
+pub fn parse_calc_history(raw: str) -> Vec<CalcEntry> {
+    let out: Vec<CalcEntry> = []
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return out }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    if !doc.is_array() { return out }
+    let i: u64 = 0u64
+    while i < doc.len() {
+        match doc.at_view(i) {
+            .Some(item) => {
+                let expr = j_str_field(item, "expr")
+                let result = j_str_field(item, "result")
+                if expr.len() > 0u64 && result.len() > 0u64 {
+                    out.push(CalcEntry { expr, result })
+                }
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn json_escape(s: str) -> str {
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(s.len() + 8u64)
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34u8 { bytes.push(92u8); bytes.push(34u8) }
+        else if b == 92u8 { bytes.push(92u8); bytes.push(92u8) }
+        else if b == 10u8 { bytes.push(92u8); bytes.push(110u8) }
+        else if b == 13u8 { bytes.push(92u8); bytes.push(114u8) }
+        else if b == 9u8 { bytes.push(92u8); bytes.push(116u8) }
+        else { bytes.push(b) }
+        i += 1u64
+    }
+    try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn serialize_calc_history(entries: Vec<CalcEntry>) -> str {
+    let keep: u64 = 5u64
+    let start = if entries.len() > keep { entries.len() - keep } else { 0u64 }
+    let out = "[\n"
+    let i = start
+    while i < entries.len() {
+        let e = entries[i]
+        let comma = if i + 1u64 < entries.len() { "," } else { "" }
+        out.push("  {\"expr\":\"${json_escape(e.expr)}\",\"result\":\"${json_escape(e.result)}\"}${comma}\n")
+        i += 1u64
+    }
+    out.push("]\n")
+    out
+}
+
+// ---- 4. Desktop Entries & Dock Pins ----
+
+pub struct DesktopApp {
+    pub id: str,
+    pub name: str,
+    pub exec_cmd: str,
+    pub icon: str,
+    pub icon_png_path: str,
+    pub terminal: bool,
+    pub keywords: str,
+}
+
+/// Strips freedesktop `%u`, `%U`, `%f`, `%F`, `%i`, `%c`, `%k`, etc. field codes from an Exec line.
+pub fn clean_desktop_exec(raw: str) -> str {
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(raw.len())
+    let i: u64 = 0u64
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        if b == 37u8 && i + 1u64 < n {
+            let nb = raw.byte(i + 1u64)
+            if nb == 37u8 {
+                bytes.push(37u8)
+            }
+            i += 2u64
+            continue
+        }
+        bytes.push(b)
+        i += 1u64
+    }
+    let s = try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "" }
+    s.trim().clone()
+}
+
+pub fn parse_desktop_file(id: str, text: str) -> Option<DesktopApp> {
+    let in_entry = false
+    let name = ""
+    let exec_cmd = ""
+    let icon = ""
+    let keywords = ""
+    let terminal = false
+    let hidden = false
+    let no_display = false
+    let typ = ""
+
+    let pos: u64 = 0u64
+    let n = text.len()
+    while pos < n {
+        let end = pos
+        while end < n && text.byte(end) != 10u8 {
+            end += 1u64
+        }
+        let line = text[pos..end].trim()
+        pos = if end < n { end + 1u64 } else { n }
+        if line.len() == 0u64 || line.byte(0u64) == 35u8 { continue }
+        if line.byte(0u64) == 91u8 {
+            if line == "[Desktop Entry]" {
+                in_entry = true
+            } else if in_entry {
+                break
+            }
+            continue
+        }
+        if !in_entry { continue }
+        let eq = try { line.find("=")? } catch { std.NotFound { .. } => continue }
+        let key = line[0u64..eq].trim()
+        let val = line[eq + 1u64..line.len()].trim()
+        if key == "Type" { typ = val.clone() }
+        else if key == "Name" && name.len() == 0u64 { name = config.plain_text(val, 96u64) }
+        else if key == "Exec" && exec_cmd.len() == 0u64 { exec_cmd = clean_desktop_exec(val) }
+        else if key == "Icon" && icon.len() == 0u64 { icon = config.plain_text(val, 128u64) }
+        else if key == "Keywords" && keywords.len() == 0u64 { keywords = config.plain_text(val, 160u64) }
+        else if key == "Terminal" { terminal = (val == "true" || val == "1") }
+        else if key == "Hidden" { hidden = (val == "true" || val == "1") }
+        else if key == "NoDisplay" { no_display = (val == "true" || val == "1") }
+    }
+
+    if (typ.len() > 0u64 && typ != "Application") || hidden || no_display || name.len() == 0u64 || exec_cmd.len() == 0u64 {
+        return .None
+    }
+    .Some(DesktopApp {
+        id: id.clone(),
+        name,
+        exec_cmd,
+        icon,
+        icon_png_path: "",
+        terminal,
+        keywords,
+    })
+}
+
+pub fn parse_pins_json(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return out }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    if !doc.is_array() { return out }
+    let i: u64 = 0u64
+    while i < doc.len() {
+        match doc.at_view(i) {
+            .Some(v) => match v.as_str() {
+                .Some(s) => {
+                    let clean = config.plain_text(s, 120u64)
+                    if clean.len() > 0u64 { out.push(clean) }
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn lookup_icon_in_index(idx_raw: str, cache_dir: str, icon_name: str) -> str {
+    if icon_name.len() == 0u64 { return "" }
+    let trimmed = idx_raw.trim()
+    if trimmed.len() == 0u64 { return "" }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return "" }
+    if !doc.is_object() { return "" }
+    let v = j_str_field(doc, icon_name)
+    if v.len() > 0u64 { "${cache_dir}/${v}" } else { "" }
+}
+
+pub fn strip_desktop_suffix(s: str) -> str {
+    let lo = ascii_lower(s.trim())
+    if lo.ends_with(".desktop") && s.trim().len() > 8u64 {
+        let t = s.trim()
+        return t[0u64..t.len() - 8u64].clone()
+    }
+    s.trim().clone()
+}
+
+pub fn resolve_dock_pins(pins: Vec<str>, apps: Vec<DesktopApp>, idx_raw: str, cache_dir: str) -> Vec<DesktopApp> {
+    let out: Vec<DesktopApp> = []
+    let pi: u64 = 0u64
+    while pi < pins.len() {
+        let want = ascii_lower(strip_desktop_suffix(pins[pi]))
+        let best: i64 = -1
+        let ai: u64 = 0u64
+        while ai < apps.len() {
+            let aid = ascii_lower(strip_desktop_suffix(apps[ai].id))
+            let aname = ascii_lower(apps[ai].name)
+            if aid == want || aname == want {
+                best = ai.to_i64()
+                break
+            }
+            if best < 0 && (aid.contains(want) || aname.contains(want)) {
+                best = ai.to_i64()
+            }
+            ai += 1u64
+        }
+        if best >= 0 {
+            let src = apps[best.to_u64()]
+            let png = lookup_icon_in_index(idx_raw, cache_dir, src.icon)
+            out.push(DesktopApp {
+                id: src.id.clone(),
+                name: src.name.clone(),
+                exec_cmd: src.exec_cmd.clone(),
+                icon: src.icon.clone(),
+                icon_png_path: png,
+                terminal: src.terminal,
+                keywords: src.keywords.clone(),
+            })
+        }
+        pi += 1u64
+    }
+    out
+}
+
+// ---- 5. NDJSON IPC Request Parser ----
+
+pub enum IpcRequest {
+    Ping
+    Status
+    Toggle { panel: str, payload: str }
+    Summon { panel: str, payload: str }
+    Hide { panel: str }
+    Osd { payload: str }
+    Audio { action: str }
+    Notify { raw_json: str }
+    NotifyClose { id: i64 }
+    WallpaperSet { path: str }
+    PolkitPrompt { cookie: str, message: str, user: str, error: str }
+    PolkitClose { cookie: str }
+    PolkitExpect { program: str, label: str }
+    LockEngage
+    LockRelease
+    Shutdown
+    Invalid { reason: str }
+}
+
+pub fn parse_ipc_cmd(line: str) -> IpcRequest {
+    let trimmed = line.trim()
+    if trimmed.len() == 0u64 || trimmed.len() > 16384u64 {
+        return IpcRequest.Invalid { reason: "empty_or_oversized" }
+    }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return IpcRequest.Invalid { reason: "bad_json" } }
+    if !doc.is_object() {
+        return IpcRequest.Invalid { reason: "expected_object" }
+    }
+    let cmd = j_str_field(doc, "cmd")
+    let panel = j_str_field(doc, "panel")
+    let payload = j_str_field(doc, "payload")
+    let action = j_str_field(doc, "action")
+    if cmd == "ping" { return IpcRequest.Ping }
+    if cmd == "status" { return IpcRequest.Status }
+    if cmd == "toggle" { return IpcRequest.Toggle { panel, payload } }
+    if cmd == "summon" { return IpcRequest.Summon { panel, payload } }
+    if cmd == "hide" || cmd == "dismiss" { return IpcRequest.Hide { panel } }
+    if cmd == "osd" { return IpcRequest.Osd { payload } }
+    if cmd == "audio" { return IpcRequest.Audio { action } }
+    if cmd == "notify" { return IpcRequest.Notify { raw_json: trimmed.clone() } }
+    if cmd == "notify_close" {
+        let id = j_i64_field(doc, "id") ?? 0
+        return IpcRequest.NotifyClose { id }
+    }
+    if cmd == "wallpaper" {
+        let path = j_str_field(doc, "path")
+        return IpcRequest.WallpaperSet { path }
+    }
+    if cmd == "polkit_prompt" {
+        return IpcRequest.PolkitPrompt {
+            cookie: j_str_field(doc, "cookie"),
+            message: j_str_field(doc, "message"),
+            user: j_str_field(doc, "user"),
+            error: j_str_field(doc, "error"),
+        }
+    }
+    if cmd == "polkit_close" {
+        return IpcRequest.PolkitClose { cookie: j_str_field(doc, "cookie") }
+    }
+    if cmd == "polkit_expect" {
+        return IpcRequest.PolkitExpect {
+            program: j_str_field(doc, "program"),
+            label: j_str_field(doc, "label"),
+        }
+    }
+    if cmd == "lock" { return IpcRequest.LockEngage }
+    if cmd == "unlock" { return IpcRequest.LockRelease }
+    if cmd == "shutdown" { return IpcRequest.Shutdown }
+    IpcRequest.Invalid { reason: "unknown_cmd" }
+}

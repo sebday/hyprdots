@@ -1,0 +1,133 @@
+namespace evoctl
+
+priv fn json_esc(s: str) -> str {
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(s.len() + 8u64)
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34u8 { bytes.push(92u8); bytes.push(34u8) }
+        else if b == 92u8 { bytes.push(92u8); bytes.push(92u8) }
+        else if b == 10u8 { bytes.push(92u8); bytes.push(110u8) }
+        else if b == 13u8 { bytes.push(92u8); bytes.push(114u8) }
+        else if b == 9u8 { bytes.push(92u8); bytes.push(116u8) }
+        else { bytes.push(b) }
+        i += 1u64
+    }
+    try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "" }
+}
+
+priv fn build_request(cmd: str, arg1: str, arg2: str) -> str {
+    if cmd == "ping" { return "{\"cmd\":\"ping\"}\n" }
+    if cmd == "status" { return "{\"cmd\":\"status\"}\n" }
+    if cmd == "list" { return "{\"cmd\":\"list\"}\n" }
+    if cmd == "summon" {
+        return "{\"cmd\":\"summon\",\"panel\":\"${json_esc(arg1)}\",\"payload\":\"${json_esc(arg2)}\"}\n"
+    }
+    if cmd == "dismiss" || cmd == "hide" {
+        return "{\"cmd\":\"hide\",\"panel\":\"${json_esc(arg1)}\"}\n"
+    }
+    if cmd == "toggle" {
+        return "{\"cmd\":\"toggle\",\"panel\":\"${json_esc(arg1)}\",\"payload\":\"${json_esc(arg2)}\"}\n"
+    }
+    if cmd == "osd" {
+        return "{\"cmd\":\"osd\",\"payload\":\"${json_esc(arg1)}\"}\n"
+    }
+    if cmd == "audio" {
+        return "{\"cmd\":\"audio\",\"action\":\"${json_esc(arg1)}\"}\n"
+    }
+    if cmd == "wallpaper" {
+        return "{\"cmd\":\"wallpaper\",\"path\":\"${json_esc(arg1)}\"}\n"
+    }
+    if cmd == "polkit_expect" {
+        return "{\"cmd\":\"polkit_expect\",\"program\":\"${json_esc(arg1)}\",\"label\":\"${json_esc(arg2)}\"}\n"
+    }
+    if cmd == "lock" { return "{\"cmd\":\"lock\"}\n" }
+    if cmd == "unlock" { return "{\"cmd\":\"unlock\"}\n" }
+    if cmd == "shutdown" { return "{\"cmd\":\"shutdown\"}\n" }
+    ""
+}
+
+priv fn write_err(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(msg)
+}
+
+priv fn write_out(msg: str) needs { std.sys.Stdio } {
+    let b: [u8] = msg
+    let _ = try { std.sys.Stdio.write_out(b)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let cmd = std.sys.Env.arg(0u64) ?? "ping"
+        let arg1 = std.sys.Env.arg(1u64) ?? ""
+        let arg2 = std.sys.Env.arg(2u64) ?? ""
+        let req = build_request(cmd, arg1, arg2)
+        if req.len() == 0u64 {
+            write_err("usage: evoctl [ping|status|list|summon <panel> [payload]|hide [panel]|toggle <panel> [payload]|osd <payload>|audio <stepUp|stepDown|toggleMute>|lock|unlock|shutdown]")
+            return 2u8
+        }
+
+        let sock_path = core.ipc_socket_path()
+        let fd = try {
+            std.sys.Unix.connect(sock_path)?
+        } catch {
+            std.sys.IoError { .. } => {
+                write_err("evoctl: daemon not reachable at ${sock_path}")
+                return 1u8
+            },
+        }
+        defer std.sys.Net.close_quiet(move fd)
+
+        let req_bytes: [u8] = req
+        let sent = try {
+            std.sys.Net.send(fd, req_bytes)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !sent {
+            write_err("evoctl: write failed")
+            return 1u8
+        }
+
+        let out: Vec<u8> = Vec.with_capacity<u8>(512u64)
+        loop {
+            let chunk = std.bytes.Bytes.with_capacity(512u64)
+            let n = try {
+                std.sys.Net.recv(fd, mut chunk)?
+            } catch {
+                std.sys.IoError { .. } => 0u64,
+            }
+            if n == 0u64 {
+                break
+            }
+            let i: u64 = 0u64
+            let saw_nl = false
+            while i < chunk.len() {
+                let b = chunk.view_of()[i]
+                out.push(b)
+                if b == 10u8 { saw_nl = true }
+                i += 1u64
+            }
+            if saw_nl || out.len() >= 16384u64 {
+                break
+            }
+        }
+
+        let reply: Option<str> = try {
+            .Some(std.bytes.to_str(out.view_of())?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+        match reply {
+            .Some(txt) => {
+                write_out(txt)
+                if txt.contains("\"ok\":true") { 0u8 } else { 1u8 }
+            },
+            .None => {
+                write_err("evoctl: invalid utf8 reply")
+                1u8
+            },
+        }
+    }
+}

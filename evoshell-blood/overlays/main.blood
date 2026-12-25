@@ -1,0 +1,1718 @@
+namespace overlays
+
+// ---- System Helpers (Hyprland focus, wpctl audio, desktop scan, icons, IPC) ----
+
+priv fn hypr_sock1_path() -> str needs { std.sys.Env } {
+    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/run/user/1000"
+    let sig = std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") ?? ""
+    if sig.len() == 0u64 { return "" }
+    "${rt}/hypr/${sig}/.socket.sock"
+}
+
+priv fn unix_roundtrip(sock_path: str, payload: str, max_bytes: u64) -> str needs { std.sys.Unix, std.sys.Net } {
+    if sock_path.len() == 0u64 { return "" }
+    let fd_opt: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(sock_path)?) } catch { std.sys.IoError { .. } => .None }
+    let fd = match move fd_opt { .Some(f) => move f, .None => return "" }
+    defer std.sys.Net.close_quiet(move fd)
+    let req: [u8] = payload
+    let ok = try { std.sys.Net.send(fd, req)?; true } catch { std.sys.IoError { .. } => false }
+    if !ok { return "" }
+    let out: Vec<u8> = Vec.with_capacity<u8>(512u64)
+    while out.len() < max_bytes {
+        let chunk = std.bytes.Bytes.with_capacity(1024u64)
+        let n = try { std.sys.Net.recv(fd, mut chunk)? } catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0u64 { break }
+        let i: u64 = 0u64
+        while i < chunk.len() && out.len() < max_bytes {
+            out.push(chunk.view_of()[i])
+            i += 1u64
+        }
+    }
+    let decoded: Option<str> = try { .Some(std.bytes.to_str(out.view_of())?) } catch { std.Malformed { .. } => .None }
+    decoded ?? ""
+}
+
+priv fn all_monitors_info() -> Vec<(str, i64, i64)> needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let out: Vec<(str, i64, i64)> = []
+    let raw = unix_roundtrip(hypr_sock1_path(), "j/monitors", 32768u64)
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return out }
+    let arr = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    if !arr.is_array() { return out }
+    let i: u64 = 0u64
+    while i < arr.len() && out.len() < 8u64 {
+        match arr.at_view(i) {
+            .Some(m) => {
+                let name = match m.get_view("name") { .Some(v) => v.as_str() ?? "", .None => "" }
+                let w = match m.get_view("width") { .Some(v) => v.as_i64() ?? 2560, .None => 2560 }
+                let h = match m.get_view("height") { .Some(v) => v.as_i64() ?? 1440, .None => 1440 }
+                let scale = match m.get_view("scale") { .Some(v) => v.as_f64() ?? 1.0, .None => 1.0 }
+                let lw = if scale > 0.1 { (w.to_f64() / scale + 0.5).to_i64() } else { w }
+                let lh = if scale > 0.1 { (h.to_f64() / scale + 0.5).to_i64() } else { h }
+                if name.len() > 0u64 && lw > 0 && lh > 0 {
+                    out.push((name.clone(), lw, lh))
+                }
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn resolve_wallpaper_path(home: str, state_dir: str) -> str needs { std.sys.Fs } {
+    let cur = (try { std.sys.Fs.read_text("${state_dir}/wallpaper")? } catch { _ => "" }).trim().clone()
+    if cur.len() > 0u64 && (std.sys.Fs.exists(cur) ?? false) {
+        return cur
+    }
+    let dir = "${home}/.themes/current/wallpapers"
+    let files: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { _ => [] }
+    let i: u64 = 0u64
+    while i < files.len() {
+        let nm = files[i].name.clone()
+        if is_wallpaper_ext(nm) {
+            return "${dir}/${nm}"
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn open_wallpaper_window(w: f32, h: f32, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    let opts = ui.WaylandOptions {
+        layer: .Some(.Background),
+        top: .Some(0),
+        bottom: .Some(0),
+        left: .Some(0),
+        right: .Some(0),
+        exclusive_zone: -1,
+        keyboard: .None,
+        output: out_idx,
+    }
+    ui.Window.open_layer(w, h, "evo-sys-wallpaper", .Dark, .OverlayHud { ignores_mouse: true }, opts)
+}
+
+priv fn decode_wallpaper_img(path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    if path.len() == 0u64 { return .None }
+    let raw: Vec<u8> = try { std.sys.Fs.read(path)? } catch { _ => return .None }
+    let img = try { image.decode(raw.view_of(), image.Caps.default())? } catch { _ => return .None }
+    if img.w > 2560u32 || img.h > 1440u32 {
+        let resized: Option<image.Image> = try { .Some(image.resize(img, 2560u32, 1440u32)?) } catch { _ => .None }
+        match move resized {
+            .Some(r) => return .Some(move r),
+            .None => return .Some(move img),
+        }
+    }
+    .Some(move img)
+}
+
+priv fn read_notif_output(config_dir: str, evoshell_root: str) -> str needs { std.sys.Fs } {
+    let u = try { std.sys.Fs.read_text("${config_dir}/shell.json")? } catch { _ => "" }
+    let b = try { std.sys.Fs.read_text("${evoshell_root}/shell.json")? } catch { _ => "" }
+    let src = if u.contains("\"notifications\"") { u } else { b }
+    let doc = try { std.json.Value.parse(src.trim())? } catch { _ => return "HDMI-A-1" }
+    match doc.get_view("notifications") {
+        .Some(n) => match n.get_view("output") {
+            .Some(v) => {
+                let s = v.as_str() ?? ""
+                if s.len() > 0u64 { return s.clone() }
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+    "HDMI-A-1"
+}
+
+priv fn focused_monitor_info() -> (str, i64, i64) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let raw = unix_roundtrip(hypr_sock1_path(), "j/monitors", 32768u64)
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return ("DP-1", 2560, 1440) }
+    let arr = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return ("DP-1", 2560, 1440) }
+    if !arr.is_array() { return ("DP-1", 2560, 1440) }
+    let fb_name = "DP-1"
+    let fb_w: i64 = 2560
+    let fb_h: i64 = 1440
+    let i: u64 = 0u64
+    while i < arr.len() {
+        match arr.at_view(i) {
+            .Some(m) => {
+                let name = match m.get_view("name") { .Some(v) => v.as_str() ?? "", .None => "" }
+                let w = match m.get_view("width") { .Some(v) => v.as_i64() ?? 2560, .None => 2560 }
+                let h = match m.get_view("height") { .Some(v) => v.as_i64() ?? 1440, .None => 1440 }
+                let scale = match m.get_view("scale") { .Some(v) => v.as_f64() ?? 1.0, .None => 1.0 }
+                let lw = if scale > 0.1 { (w.to_f64() / scale + 0.5).to_i64() } else { w }
+                let lh = if scale > 0.1 { (h.to_f64() / scale + 0.5).to_i64() } else { h }
+                let foc = match m.get_view("focused") { .Some(v) => v.as_bool() ?? false, .None => false }
+                if i == 0u64 && name.len() > 0u64 {
+                    fb_name = name.clone()
+                    fb_w = lw
+                    fb_h = lh
+                }
+                if foc && name.len() > 0u64 {
+                    return (name.clone(), lw, lh)
+                }
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    (fb_name, fb_w, fb_h)
+}
+
+priv fn capture_quick(program: str, args: Vec<str>, limit: u64, timeout_ms: u64) -> str needs { std.sys.Process } {
+    let (ok, out, _) = try {
+        proc.capture_output(program, args, limit, timeout_ms * 1000000u64)?
+    } catch {
+        std.sys.IoError { .. } => (false, "", ""),
+    }
+    if ok { out } else { "" }
+}
+
+priv fn parse_wpctl_volume(raw: str) -> (i64, bool) {
+    // e.g. "Volume: 0.65" or "Volume: 0.65 [MUTED]"
+    let muted = raw.contains("[MUTED]")
+    let trimmed = raw.trim()
+    let sp = try { trimmed.find(" ")? } catch { std.NotFound { .. } => return (0, muted) }
+    let rest = trimmed[sp + 1u64..trimmed.len()].trim()
+    let end = try { rest.find(" ")? } catch { std.NotFound { .. } => rest.len() }
+    let num_s = rest[0u64..end].trim()
+    let f: f64 = parse_f64_simple(num_s) ?? 0.0
+    let pct = (f * 100.0 + 0.5).to_i64()
+    (if pct < 0 { 0 } else if pct > 150 { 150 } else { pct }, muted)
+}
+
+priv fn handle_audio_action(action: str) -> (i64, bool) needs { std.sys.Process } {
+    if action == "stepUp" || action == "up" {
+        let _ = capture_quick("wpctl", ["set-mute", "@DEFAULT_AUDIO_SINK@", "0"], 128u64, 1000u64)
+        let _ = capture_quick("wpctl", ["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", "5%+"], 128u64, 1000u64)
+    } else if action == "stepDown" || action == "down" {
+        let _ = capture_quick("wpctl", ["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", "5%-"], 128u64, 1000u64)
+    } else if action == "toggleMute" || action == "mute" {
+        let _ = capture_quick("wpctl", ["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], 128u64, 1000u64)
+    }
+    parse_wpctl_volume(capture_quick("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"], 256u64, 1000u64))
+}
+
+priv fn scan_desktop_dir(dir: str, mut apps: Vec<DesktopApp>) needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let name = entries[i].name.clone()
+        if name.ends_with(".desktop") {
+            let full = "${dir}/${name}"
+            let txt: Option<str> = try { .Some(std.sys.Fs.read_text(full)?) } catch { _ => .None }
+            match txt {
+                .Some(content) => {
+                    let id = strip_desktop_suffix(name)
+                    // Avoid duplicates (user overrides system)
+                    let exists = false
+                    let j: u64 = 0u64
+                    while j < apps.len() {
+                        if apps[j].id == id { exists = true; break }
+                        j += 1u64
+                    }
+                    if !exists {
+                        match parse_desktop_file(id, content) {
+                            .Some(app) => apps.push(app),
+                            .None => {},
+                        }
+                    }
+                },
+                .None => {},
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn load_all_desktop_apps(home: str) -> Vec<DesktopApp> needs { std.sys.Fs } {
+    let apps: Vec<DesktopApp> = []
+    scan_desktop_dir("${home}/.local/share/applications", mut apps)
+    scan_desktop_dir("/usr/share/applications", mut apps)
+    scan_desktop_dir("${home}/.local/share/flatpak/exports/share/applications", mut apps)
+    scan_desktop_dir("/var/lib/flatpak/exports/share/applications", mut apps)
+    apps
+}
+
+priv fn load_dock_apps(home: str, evoshell_root: str) -> Vec<DesktopApp> needs { std.sys.Fs } {
+    let apps = load_all_desktop_apps(home)
+    let pins_raw = try { std.sys.Fs.read_text("${evoshell_root}/modules/dock/pins.json")? } catch { _ => "" }
+    let pins = parse_pins_json(pins_raw)
+    let cache_dir = "${home}/.cache/evo-icons/dock"
+    let idx_raw = try { std.sys.Fs.read_text("${cache_dir}/index.json")? } catch { _ => "" }
+    resolve_dock_pins(pins, apps, idx_raw, cache_dir)
+}
+
+priv fn load_themes_disk(home: str) -> Vec<ThemeItem> needs { std.sys.Fs } {
+    let out: Vec<ThemeItem> = []
+    let themes_dir = "${home}/.themes"
+    let cur_link = try { std.sys.Fs.read_link("${themes_dir}/current")? } catch { _ => "" }
+    // Basename of current theme symlink target
+    let cur_name = ""
+    let ls_idx: i64 = -1
+    let ci: u64 = 0u64
+    while ci < cur_link.len() {
+        if cur_link.byte(ci) == 47u8 { ls_idx = ci.to_i64() }
+        ci += 1u64
+    }
+    if ls_idx >= 0 && (ls_idx.to_u64() + 1u64) < cur_link.len() {
+        cur_name = cur_link[ls_idx.to_u64() + 1u64..cur_link.len()].trim().clone()
+    } else {
+        cur_name = cur_link.trim().clone()
+    }
+
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(themes_dir)? } catch { _ => return out }
+    let names: Vec<str> = []
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let nm = entries[i].name.clone()
+        if nm != "current" && nm != "shared" && !nm.starts_with(".") {
+            if std.sys.Fs.exists("${themes_dir}/${nm}/colors.toml") ?? false {
+                names.push(nm)
+            }
+        }
+        i += 1u64
+    }
+    // Simple insertion sort alphabetically
+    let a: u64 = 1u64
+    while a < names.len() {
+        let key = names[a].clone()
+        let b = a
+        while b > 0u64 && names[b - 1u64] > key {
+            names[b] = names[b - 1u64].clone()
+            b -= 1u64
+        }
+        names[b] = key
+        a += 1u64
+    }
+    let k: u64 = 0u64
+    while k < names.len() {
+        let nm = names[k].clone()
+        let pal = theme.load_live("${themes_dir}/${nm}", "/nonexistent")
+        out.push(ThemeItem {
+            name: nm.clone(),
+            bg: pal.bg,
+            fg: pal.fg,
+            accent: pal.accent,
+            green: pal.green,
+            blue: pal.blue,
+            yellow: pal.yellow,
+            active: (nm == cur_name),
+        })
+        k += 1u64
+    }
+    out
+}
+
+priv fn is_wallpaper_ext(name: str) -> bool {
+    let lo = ascii_lower(name)
+    lo.ends_with(".png") || lo.ends_with(".jpg") || lo.ends_with(".jpeg") || lo.ends_with(".webp")
+}
+
+priv fn load_wallpapers_disk(home: str, state_dir: str, themes: Vec<ThemeItem>) -> Vec<WallpaperItem> needs { std.sys.Fs } {
+    let out: Vec<WallpaperItem> = []
+    let cur_wp = (try { std.sys.Fs.read_text("${state_dir}/wallpaper")? } catch { _ => "" }).trim().clone()
+    let themes_dir = "${home}/.themes"
+    // Active theme wallpapers first, then all others
+    let pass: u64 = 0u64
+    while pass < 2u64 {
+        let ti: u64 = 0u64
+        while ti < themes.len() {
+            let th = themes[ti]
+            let want = (pass == 0u64 && th.active) || (pass == 1u64 && !th.active)
+            if want {
+                let wp_dir = "${themes_dir}/${th.name}/wallpapers"
+                let files: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(wp_dir)? } catch { _ => [] }
+                let fi: u64 = 0u64
+                while fi < files.len() {
+                    let fnm = files[fi].name.clone()
+                    if is_wallpaper_ext(fnm) {
+                        let full = "${wp_dir}/${fnm}"
+                        out.push(WallpaperItem {
+                            path: full.clone(),
+                            filename: fnm,
+                            theme_name: th.name.clone(),
+                            active: (full == cur_wp),
+                        })
+                    }
+                    fi += 1u64
+                }
+            }
+            ti += 1u64
+        }
+        pass += 1u64
+    }
+    out
+}
+
+priv fn load_clip_items_live(evoshell_root: str) -> Vec<ClipItem> needs { std.sys.Process } {
+    parse_clip_list(capture_quick("${evoshell_root}/bin/evo-clipboard", ["list", "60"], 131072u64, 2500u64))
+}
+
+priv fn load_looks_live(config_dir: str) -> LooksState needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text("${config_dir}/hypr-looks.json")? } catch { _ => "" }
+    parse_looks_json(raw)
+}
+
+priv fn sync_dock_textures(mut win: ui.Window, mut s: OverlayUiState) needs { std.sys.Fs, ui.WindowHost } {
+    if !win.is_open() { return }
+    let n = s.dock_apps.len()
+    while s.dock_imgs.len() < n { s.dock_imgs.push(.None) }
+    while s.dock_img_paths.len() < n { s.dock_img_paths.push("") }
+    let i: u64 = 0u64
+    while i < n {
+        let p = s.dock_apps[i].icon_png_path.clone()
+        if p.len() > 0u64 && s.dock_img_paths[i] != p {
+            s.dock_img_paths[i] = p.clone()
+            let bytes_opt: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(p)?) } catch { _ => .None }
+            match bytes_opt {
+                .Some(raw) => {
+                    let dec: Option<image.Image> = try { .Some(image.decode(raw.view_of(), image.Caps.default())?) } catch { _ => .None }
+                    match move dec {
+                        .Some(img) => {
+                            let id = win.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+                            s.dock_imgs[i] = .Some(id)
+                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        },
+                        .None => {},
+                    }
+                },
+                .None => {},
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn load_calc_history_disk(state_dir: str) -> Vec<CalcEntry> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text("${state_dir}/apps/calc-history.json")? } catch { _ => "" }
+    parse_calc_history(raw)
+}
+
+priv fn save_calc_history_disk(state_dir: str, entries: Vec<CalcEntry>) needs { std.sys.Fs } {
+    let dir = "${state_dir}/apps"
+    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
+    let _ = try { std.sys.write_text("${dir}/calc-history.json", serialize_calc_history(entries))?; true } catch { _ => false }
+}
+
+priv fn run_power_action(idx: u64, home: str) needs { std.sys.Process } {
+    let evo = "${home}/.local/bin/evo"
+    if idx == 0u64 {
+        proc.spawn_detached(evo, ["system", "lock"])
+    } else if idx == 1u64 {
+        proc.spawn_detached("systemctl", ["suspend"])
+    } else if idx == 2u64 {
+        proc.spawn_detached("hyprctl", ["dispatch", "hl.dsp.exit()"])
+    } else if idx == 3u64 {
+        proc.spawn_detached(evo, ["system", "reboot"])
+    } else if idx == 4u64 {
+        proc.spawn_detached(evo, ["system", "shutdown"])
+    }
+}
+
+priv fn launch_desktop_app(app: DesktopApp) needs { std.sys.Process } {
+    if app.exec_cmd.len() == 0u64 { return }
+    if app.terminal {
+        proc.spawn_detached("ghostty", ["-e", "sh", "-c", app.exec_cmd.clone()])
+    } else {
+        proc.spawn_detached("sh", ["-c", app.exec_cmd.clone()])
+    }
+}
+
+priv fn copy_to_clipboard(text: str) needs { std.sys.Process } {
+    if text.len() == 0u64 { return }
+    proc.spawn_detached("wl-copy", ["-n", "--", text.clone()])
+}
+
+priv fn send_polkit_reply(line: str) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
+    let sock = "${rt}/evoshell/polkit-reply.sock"
+    let fd_opt: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(sock)?) } catch { _ => .None }
+    match move fd_opt {
+        .Some(fd) => {
+            let b: [u8] = line
+            let _ = try { std.sys.Net.send(fd, b)?; true } catch { _ => false }
+            std.sys.Net.close_quiet(move fd)
+        },
+        .None => {},
+    }
+}
+
+priv fn apply_msg(mut s: OverlayUiState, msg: Msg, home: str, evoshell_root: str, state_dir: str, config_dir: str, now_ns: u64) needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process } {
+    match msg {
+        Msg.Dismiss => {
+            if s.ctrl.active == OV_POLKIT && s.polkit.cookie.len() > 0u64 {
+                let ck = s.polkit.cookie.clone()
+                s.polkit.password = ""
+                s.polkit.cookie = ""
+                send_polkit_reply("CANCEL\t${ck}\n")
+            }
+            if s.ctrl.dismiss(OV_NONE) {
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.PowerSelect { idx } => {
+            if idx < 5u64 && s.power_sel != idx {
+                s.power_sel = idx
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.PowerRun { idx } => {
+            let _ = s.ctrl.dismiss(OV_NONE)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            run_power_action(idx, home)
+        },
+        Msg.CalcSubmit => {
+            let expr = clean_calc_input(s.calc_input).trim().clone()
+            if expr.len() == 0u64 { return }
+            match eval_math_expr(expr) {
+                .Some(res) => {
+                    s.calc_err = false
+                    s.calc_history.push(CalcEntry { expr, result: res.clone() })
+                    while s.calc_history.len() > 5u64 {
+                        let next: Vec<CalcEntry> = []
+                        let k: u64 = 1u64
+                        while k < s.calc_history.len() {
+                            next.push(CalcEntry { expr: s.calc_history[k].expr.clone(), result: s.calc_history[k].result.clone() })
+                            k += 1u64
+                        }
+                        s.calc_history = next
+                    }
+                    save_calc_history_disk(state_dir, s.calc_history)
+                    copy_to_clipboard(res)
+                    s.calc_input = res.clone()
+                    s.calc_recall_idx = -1
+                    s.osd = osd_for_brief("calculator", "Copied ${res}", now_ns)
+                    let _ = s.ctrl.show_osd()
+                    s.osd_rev = s.osd_rev.wrapping_add(1u64)
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                },
+                .None => {
+                    s.calc_err = true
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                },
+            }
+        },
+        Msg.CalcCopyResult { result } => {
+            copy_to_clipboard(result)
+            s.osd = osd_for_brief("calculator", "Copied ${result}", now_ns)
+            let _ = s.ctrl.show_osd()
+            s.osd_rev = s.osd_rev.wrapping_add(1u64)
+        },
+        Msg.CalcClearHistory => {
+            s.calc_history = []
+            s.calc_recall_idx = -1
+            save_calc_history_disk(state_dir, s.calc_history)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.DockSelect { idx } => {
+            s.dock_sel = idx
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.DockLaunch { idx } => {
+            if idx < s.dock_apps.len() {
+                let app = s.dock_apps[idx]
+                let _ = s.ctrl.dismiss(OV_NONE)
+                s.dock_filter = ""
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                launch_desktop_app(app)
+            }
+        },
+        Msg.ClipSetTab { tab } => {
+            if s.clip_tab != tab {
+                s.clip_tab = tab
+                s.clip_query = ""
+                s.clip_sel = 0u64
+                if tab == 0u8 {
+                    s.clip_items = load_clip_items_live(evoshell_root)
+                } else if !s.emoji_loaded {
+                    let raw = try { std.sys.Fs.read_text("${evoshell_root}/modules/clipboard-menu/emoji.json")? } catch { _ => "" }
+                    s.emoji_items = parse_emoji_json(raw)
+                    s.emoji_loaded = true
+                }
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.ClipCopy { id } => {
+            let _ = s.ctrl.dismiss(OV_NONE)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            proc.spawn_detached("${evoshell_root}/bin/evo-clipboard", ["copy", id.clone()])
+            s.osd = osd_for_brief("copy", "Copied from clipboard", now_ns)
+            let _ = s.ctrl.show_osd()
+            s.osd_rev = s.osd_rev.wrapping_add(1u64)
+        },
+        Msg.ClipTogglePin { id } => {
+            let _ = capture_quick("${evoshell_root}/bin/evo-clipboard", ["toggle-pin", id.clone()], 512u64, 2000u64)
+            s.clip_items = load_clip_items_live(evoshell_root)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.ClipDelete { id } => {
+            let _ = capture_quick("${evoshell_root}/bin/evo-clipboard", ["delete", id.clone()], 512u64, 2000u64)
+            s.clip_items = load_clip_items_live(evoshell_root)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.ClipClear => {
+            let _ = capture_quick("${evoshell_root}/bin/evo-clipboard", ["clear"], 512u64, 2000u64)
+            s.clip_items = load_clip_items_live(evoshell_root)
+            s.clip_sel = 0u64
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.EmojiCopy { glyph } => {
+            copy_to_clipboard(glyph)
+            let _ = s.ctrl.dismiss(OV_NONE)
+            s.osd = osd_for_brief("copy", "Copied ${glyph}", now_ns)
+            let _ = s.ctrl.show_osd()
+            s.osd_rev = s.osd_rev.wrapping_add(1u64)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.RunnerRun { idx } => {
+            if idx < s.runner_results.len() {
+                let it = s.runner_results[idx]
+                let _ = s.ctrl.dismiss(OV_NONE)
+                s.runner_query = ""
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                if it.kind == "math" {
+                    copy_to_clipboard(it.exec_cmd)
+                    s.osd = osd_for_brief("calculator", "Copied ${it.exec_cmd}", now_ns)
+                    let _ = s.ctrl.show_osd()
+                    s.osd_rev = s.osd_rev.wrapping_add(1u64)
+                } else if it.terminal {
+                    proc.spawn_detached("ghostty", ["-e", "sh", "-c", it.exec_cmd.clone()])
+                } else {
+                    proc.spawn_detached("sh", ["-c", it.exec_cmd.clone()])
+                }
+            }
+        },
+        Msg.MenuSetTab { tab } => {
+            if s.menu_tab != tab {
+                s.menu_tab = tab
+                s.menu_sel = 0u64
+                if tab == 0u8 {
+                    s.menu_themes = load_themes_disk(home)
+                } else if tab == 1u8 {
+                    s.menu_themes = load_themes_disk(home)
+                    s.menu_wallpapers = load_wallpapers_disk(home, state_dir, s.menu_themes)
+                } else {
+                    s.looks = load_looks_live(config_dir)
+                }
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.MenuApplyTheme { name } => {
+            let _ = s.ctrl.dismiss(OV_NONE)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            proc.spawn_detached("${evoshell_root}/bin/evo-theme", [name.clone()])
+        },
+        Msg.MenuApplyWallpaper { path } => {
+            let _ = s.ctrl.dismiss(OV_NONE)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            proc.spawn_detached("${evoshell_root}/bin/evo-wallpaper", ["set", path.clone()])
+        },
+        Msg.LooksToggle { key } => {
+            let raw = capture_quick("${evoshell_root}/bin/evo-hyprland", ["toggle", key.clone()], 4096u64, 2500u64)
+            s.looks = if raw.trim().len() > 0u64 { parse_looks_json(raw) } else { load_looks_live(config_dir) }
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.LooksOpacity { which, pct } => {
+            let raw = capture_quick("${evoshell_root}/bin/evo-hyprland", ["set", which.clone(), "${pct}"], 4096u64, 2500u64)
+            s.looks = if raw.trim().len() > 0u64 { parse_looks_json(raw) } else { load_looks_live(config_dir) }
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.LooksReset => {
+            let raw = capture_quick("${evoshell_root}/bin/evo-hyprland", ["reset"], 4096u64, 2500u64)
+            s.looks = if raw.trim().len() > 0u64 { parse_looks_json(raw) } else { load_looks_live(config_dir) }
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.NotifClick { id, exec_json } => {
+            let _ = s.notifs.dismiss(id)
+            match parse_exec_argv_cmd(exec_json) {
+                .Some(cmd) => proc.spawn_detached("bash", ["-c", cmd]),
+                .None => {},
+            }
+        },
+        Msg.PolkitSubmit => {
+            if s.polkit.cookie.len() > 0u64 && s.polkit.password.len() > 0u64 {
+                let ck = s.polkit.cookie.clone()
+                let pw = s.polkit.password.clone()
+                s.polkit.password = ""
+                s.polkit.error = ""
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                send_polkit_reply("OK\t${ck}\t${pw}\n")
+            }
+        },
+        Msg.PolkitCancel => {
+            if s.polkit.cookie.len() > 0u64 {
+                let ck = s.polkit.cookie.clone()
+                s.polkit.password = ""
+                s.polkit.cookie = ""
+                send_polkit_reply("CANCEL\t${ck}\n")
+            }
+            let _ = s.ctrl.dismiss(OV_POLKIT)
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+    }
+}
+
+priv fn pop_last_utf8_char(mut s: str) -> str {
+    if s.len() == 0u64 { return "" }
+    let cut = s.len() - 1u64
+    while cut > 0u64 && (s.byte(cut) & 0xC0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    s[0u64..cut].clone()
+}
+
+priv fn append_codepoint(mut out: str, cp: i32) {
+    if cp < 32 || cp > 0x10FFFF { return }
+    let u = cp.to_u32()
+    let b: Vec<u8> = []
+    if u < 0x80u32 {
+        b.push(u.to_u8())
+    } else if u < 0x800u32 {
+        b.push((0xC0u32 | (u >> 6u32)).to_u8())
+        b.push((0x80u32 | (u & 0x3Fu32)).to_u8())
+    } else if u < 0x10000u32 {
+        b.push((0xE0u32 | (u >> 12u32)).to_u8())
+        b.push((0x80u32 | ((u >> 6u32) & 0x3Fu32)).to_u8())
+        b.push((0x80u32 | (u & 0x3Fu32)).to_u8())
+    } else {
+        b.push((0xF0u32 | (u >> 18u32)).to_u8())
+        b.push((0x80u32 | ((u >> 12u32) & 0x3Fu32)).to_u8())
+        b.push((0x80u32 | ((u >> 6u32) & 0x3Fu32)).to_u8())
+        b.push((0x80u32 | (u & 0x3Fu32)).to_u8())
+    }
+    let ch = try { std.bytes.to_str(b.view_of())? } catch { std.Malformed { .. } => "" }
+    out.push(ch)
+}
+
+priv fn pump_overlay(
+    mut win: ui.Window,
+    mut scene: ui.Scene<Msg>,
+    mut s: OverlayUiState,
+    wait_ms: u64,
+    home: str,
+    evoshell_root: str,
+    state_dir: str,
+    config_dir: str,
+    now_ns: u64,
+) needs { ui.WindowHost, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process } {
+    let evs: Vec<ui.engine.HostEvent> = []
+    let k: u64 = 0u64
+    while k < 32u64 {
+        evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+        k += 1u64
+    }
+    let n = win.poll(wait_ms, mut evs)
+    let i: u64 = 0u64
+    while i < n {
+        let ev = evs[i]
+        if ev.kind == ui.engine.EV_QUIT {
+            apply_msg(mut s, Msg.Dismiss, home, evoshell_root, state_dir, config_dir, now_ns)
+            return
+        }
+        if ev.kind == ui.engine.EV_KEY {
+            if ev.a == ui.engine.HOST_KEY_ESCAPE {
+                apply_msg(mut s, Msg.Dismiss, home, evoshell_root, state_dir, config_dir, now_ns)
+                return
+            }
+            if s.ctrl.active == OV_POWER {
+                if ev.a == ui.engine.HOST_KEY_LEFT {
+                    s.power_sel = if s.power_sel == 0u64 { 4u64 } else { s.power_sel - 1u64 }
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if ev.a == ui.engine.HOST_KEY_RIGHT || ev.a == ui.engine.HOST_KEY_TAB {
+                    s.power_sel = (s.power_sel + 1u64) % 5u64
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if ev.a == ui.engine.HOST_KEY_ENTER || ev.a == ui.engine.HOST_KEY_SPACE {
+                    apply_msg(mut s, Msg.PowerRun { idx: s.power_sel }, home, evoshell_root, state_dir, config_dir, now_ns)
+                    return
+                }
+            } else if s.ctrl.active == OV_CALC {
+                if ev.a == ui.engine.HOST_KEY_ENTER {
+                    apply_msg(mut s, Msg.CalcSubmit, home, evoshell_root, state_dir, config_dir, now_ns)
+                } else if ev.a == ui.engine.HOST_KEY_BACKSPACE {
+                    s.calc_input = pop_last_utf8_char(mut s.calc_input)
+                    s.calc_err = false
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if ev.a == ui.engine.HOST_KEY_UP {
+                    let hlen = s.calc_history.len().to_i64()
+                    if hlen > 0 {
+                        if s.calc_recall_idx < 0 { s.calc_recall_idx = hlen - 1 }
+                        else if s.calc_recall_idx > 0 { s.calc_recall_idx -= 1 }
+                        s.calc_input = s.calc_history[s.calc_recall_idx.to_u64()].expr.clone()
+                        s.calc_err = false
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    }
+                } else if ev.a == ui.engine.HOST_KEY_DOWN {
+                    let hlen = s.calc_history.len().to_i64()
+                    if hlen > 0 && s.calc_recall_idx >= 0 {
+                        s.calc_recall_idx += 1
+                        if s.calc_recall_idx >= hlen {
+                            s.calc_recall_idx = -1
+                            s.calc_input = ""
+                        } else {
+                            s.calc_input = s.calc_history[s.calc_recall_idx.to_u64()].expr.clone()
+                        }
+                        s.calc_err = false
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    }
+                } else if (ev.mods & 1u32) != 0u32 && (ev.a == 117 || ev.a == 85) {
+                    s.calc_input = ""
+                    s.calc_err = false
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                }
+            } else if s.ctrl.active == OV_DOCK {
+                let shown = filtered_dock_indices(s)
+                if ev.a == ui.engine.HOST_KEY_LEFT && shown.len() > 0u64 {
+                    s.dock_sel = if s.dock_sel == 0u64 { shown.len() - 1u64 } else { s.dock_sel - 1u64 }
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if (ev.a == ui.engine.HOST_KEY_RIGHT || ev.a == ui.engine.HOST_KEY_TAB) && shown.len() > 0u64 {
+                    s.dock_sel = (s.dock_sel + 1u64) % shown.len()
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if ev.a == ui.engine.HOST_KEY_BACKSPACE {
+                    s.dock_filter = pop_last_utf8_char(mut s.dock_filter)
+                    s.dock_sel = 0u64
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if ev.a == ui.engine.HOST_KEY_ENTER && shown.len() > 0u64 {
+                    let safe = if s.dock_sel < shown.len() { s.dock_sel } else { 0u64 }
+                    apply_msg(mut s, Msg.DockLaunch { idx: shown[safe] }, home, evoshell_root, state_dir, config_dir, now_ns)
+                    return
+                }
+            } else if s.ctrl.active == OV_CLIPBOARD {
+                if ev.a == ui.engine.HOST_KEY_TAB {
+                    let next_tab: u8 = if s.clip_tab == 0u8 { 1u8 } else { 0u8 }
+                    apply_msg(mut s, Msg.ClipSetTab { tab: next_tab }, home, evoshell_root, state_dir, config_dir, now_ns)
+                } else if ev.a == ui.engine.HOST_KEY_BACKSPACE {
+                    s.clip_query = pop_last_utf8_char(mut s.clip_query)
+                    s.clip_sel = 0u64
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if (ev.mods & 1u32) != 0u32 && (ev.a == 117 || ev.a == 85) {
+                    s.clip_query = ""
+                    s.clip_sel = 0u64
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if s.clip_tab == 0u8 {
+                    let idxs = filter_clip_indices(s.clip_items, s.clip_query)
+                    if ev.a == ui.engine.HOST_KEY_UP && idxs.len() > 0u64 {
+                        s.clip_sel = if s.clip_sel == 0u64 { idxs.len() - 1u64 } else { s.clip_sel - 1u64 }
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    } else if ev.a == ui.engine.HOST_KEY_DOWN && idxs.len() > 0u64 {
+                        s.clip_sel = (s.clip_sel + 1u64) % idxs.len()
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    } else if ev.a == ui.engine.HOST_KEY_ENTER && idxs.len() > 0u64 {
+                        let safe = if s.clip_sel < idxs.len() { s.clip_sel } else { 0u64 }
+                        let cid = s.clip_items[idxs[safe]].id.clone()
+                        apply_msg(mut s, Msg.ClipCopy { id: cid }, home, evoshell_root, state_dir, config_dir, now_ns)
+                        return
+                    }
+                } else {
+                    let idxs = filter_emoji_indices(s.emoji_items, s.clip_query, 160u64)
+                    if idxs.len() > 0u64 {
+                        if ev.a == ui.engine.HOST_KEY_LEFT {
+                            s.clip_sel = if s.clip_sel == 0u64 { idxs.len() - 1u64 } else { s.clip_sel - 1u64 }
+                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        } else if ev.a == ui.engine.HOST_KEY_RIGHT {
+                            s.clip_sel = (s.clip_sel + 1u64) % idxs.len()
+                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        } else if ev.a == ui.engine.HOST_KEY_UP {
+                            s.clip_sel = if s.clip_sel >= 8u64 { s.clip_sel - 8u64 } else { 0u64 }
+                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        } else if ev.a == ui.engine.HOST_KEY_DOWN {
+                            s.clip_sel = if s.clip_sel + 8u64 < idxs.len() { s.clip_sel + 8u64 } else { idxs.len() - 1u64 }
+                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        } else if ev.a == ui.engine.HOST_KEY_ENTER {
+                            let safe = if s.clip_sel < idxs.len() { s.clip_sel } else { 0u64 }
+                            let g = s.emoji_items[idxs[safe]].glyph.clone()
+                            apply_msg(mut s, Msg.EmojiCopy { glyph: g }, home, evoshell_root, state_dir, config_dir, now_ns)
+                            return
+                        }
+                    }
+                }
+            } else if s.ctrl.active == OV_RUNNER {
+                if ev.a == ui.engine.HOST_KEY_UP && s.runner_results.len() > 0u64 {
+                    s.runner_sel = if s.runner_sel == 0u64 { s.runner_results.len() - 1u64 } else { s.runner_sel - 1u64 }
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if (ev.a == ui.engine.HOST_KEY_DOWN || ev.a == ui.engine.HOST_KEY_TAB) && s.runner_results.len() > 0u64 {
+                    s.runner_sel = (s.runner_sel + 1u64) % s.runner_results.len()
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if ev.a == ui.engine.HOST_KEY_BACKSPACE {
+                    s.runner_query = pop_last_utf8_char(mut s.runner_query)
+                    s.runner_results = build_runner_results(s.runner_query, s.all_apps, s.menu_themes, home, s.runner_runs_json)
+                    s.runner_sel = 0u64
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if (ev.mods & 1u32) != 0u32 && (ev.a == 117 || ev.a == 85) {
+                    s.runner_query = ""
+                    s.runner_results = build_runner_results(s.runner_query, s.all_apps, s.menu_themes, home, s.runner_runs_json)
+                    s.runner_sel = 0u64
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if ev.a == ui.engine.HOST_KEY_ENTER && s.runner_results.len() > 0u64 {
+                    let safe = if s.runner_sel < s.runner_results.len() { s.runner_sel } else { 0u64 }
+                    apply_msg(mut s, Msg.RunnerRun { idx: safe }, home, evoshell_root, state_dir, config_dir, now_ns)
+                    return
+                }
+            } else if s.ctrl.active == OV_MENU {
+                if ev.a == ui.engine.HOST_KEY_TAB {
+                    let next_tab: u8 = (s.menu_tab + 1u8) % 3u8
+                    apply_msg(mut s, Msg.MenuSetTab { tab: next_tab }, home, evoshell_root, state_dir, config_dir, now_ns)
+                } else if s.menu_tab == 0u8 && s.menu_themes.len() > 0u64 {
+                    if ev.a == ui.engine.HOST_KEY_UP {
+                        s.menu_sel = if s.menu_sel == 0u64 { s.menu_themes.len() - 1u64 } else { s.menu_sel - 1u64 }
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    } else if ev.a == ui.engine.HOST_KEY_DOWN {
+                        s.menu_sel = (s.menu_sel + 1u64) % s.menu_themes.len()
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    } else if ev.a == ui.engine.HOST_KEY_ENTER {
+                        let safe = if s.menu_sel < s.menu_themes.len() { s.menu_sel } else { 0u64 }
+                        let nm = s.menu_themes[safe].name.clone()
+                        apply_msg(mut s, Msg.MenuApplyTheme { name: nm }, home, evoshell_root, state_dir, config_dir, now_ns)
+                        return
+                    }
+                } else if s.menu_tab == 1u8 && s.menu_wallpapers.len() > 0u64 {
+                    if ev.a == ui.engine.HOST_KEY_UP {
+                        s.menu_sel = if s.menu_sel == 0u64 { s.menu_wallpapers.len() - 1u64 } else { s.menu_sel - 1u64 }
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    } else if ev.a == ui.engine.HOST_KEY_DOWN {
+                        s.menu_sel = (s.menu_sel + 1u64) % s.menu_wallpapers.len()
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    } else if ev.a == ui.engine.HOST_KEY_ENTER {
+                        let safe = if s.menu_sel < s.menu_wallpapers.len() { s.menu_sel } else { 0u64 }
+                        let wp = s.menu_wallpapers[safe].path.clone()
+                        apply_msg(mut s, Msg.MenuApplyWallpaper { path: wp }, home, evoshell_root, state_dir, config_dir, now_ns)
+                        return
+                    }
+                }
+            } else if s.ctrl.active == OV_POLKIT {
+                if ev.a == ui.engine.HOST_KEY_ENTER {
+                    apply_msg(mut s, Msg.PolkitSubmit, home, evoshell_root, state_dir, config_dir, now_ns)
+                } else if ev.a == ui.engine.HOST_KEY_BACKSPACE {
+                    s.polkit.password = pop_last_utf8_char(mut s.polkit.password)
+                    s.polkit.error = ""
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if (ev.mods & 1u32) != 0u32 && (ev.a == 117 || ev.a == 85) {
+                    s.polkit.password = ""
+                    s.polkit.error = ""
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                }
+            }
+        } else if ev.kind == ui.engine.EV_TEXT {
+            if (ev.mods & 1u32) == 0u32 && ev.a >= 32 {
+                if s.ctrl.active == OV_CALC {
+                    let next = s.calc_input.clone()
+                    append_codepoint(mut next, ev.a)
+                    s.calc_input = clean_calc_input(next)
+                    s.calc_err = false
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if s.ctrl.active == OV_DOCK {
+                    let next = s.dock_filter.clone()
+                    append_codepoint(mut next, ev.a)
+                    s.dock_filter = next
+                    s.dock_sel = 0u64
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if s.ctrl.active == OV_CLIPBOARD {
+                    let next = s.clip_query.clone()
+                    append_codepoint(mut next, ev.a)
+                    s.clip_query = next
+                    s.clip_sel = 0u64
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if s.ctrl.active == OV_RUNNER {
+                    let next = s.runner_query.clone()
+                    append_codepoint(mut next, ev.a)
+                    s.runner_query = next
+                    s.runner_results = build_runner_results(s.runner_query, s.all_apps, s.menu_themes, home, s.runner_runs_json)
+                    s.runner_sel = 0u64
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                } else if s.ctrl.active == OV_POLKIT {
+                    let next = s.polkit.password.clone()
+                    append_codepoint(mut next, ev.a)
+                    s.polkit.password = next
+                    s.polkit.error = ""
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                }
+            }
+        } else {
+            let _ = ui.engine.dispatch_host_event_with(ev, mut scene, mut s, { st, mut v =>
+                if st.ctrl.active == OV_POWER { draw_power(st, mut v) }
+                else if st.ctrl.active == OV_CALC { draw_calculator(st, mut v) }
+                else if st.ctrl.active == OV_DOCK { draw_dock(st, mut v) }
+                else if st.ctrl.active == OV_CLIPBOARD { draw_clipboard(st, mut v) }
+                else if st.ctrl.active == OV_RUNNER { draw_runner(st, mut v) }
+                else if st.ctrl.active == OV_POLKIT { draw_polkit(st, mut v) }
+                else { draw_menu(st, mut v) }
+            }, { mut st, move msg, move cmds =>
+                st.pending_msgs.push(move msg)
+                move cmds
+            })
+            let queued = move s.pending_msgs
+            s.pending_msgs = []
+            for m in queued {
+                apply_msg(mut s, m, home, evoshell_root, state_dir, config_dir, now_ns)
+            }
+        }
+        i += 1u64
+    }
+}
+
+// ---- Window Openers ----
+
+priv fn open_anchor_window() -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    let opts = ui.WaylandOptions {
+        layer: .Some(.Background),
+        top: .Some(0),
+        left: .Some(0),
+        exclusive_zone: -1,
+        keyboard: .None,
+        output: .None,
+    }
+    ui.Window.open_layer(1.0, 1.0, "evo-overlays-anchor", .Dark, .OverlayHud { ignores_mouse: true }, opts)
+}
+
+priv fn open_dismiss_scrim(mw: f32, mh: f32, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    let opts = ui.WaylandOptions {
+        layer: .Some(.Overlay),
+        top: .Some(0),
+        bottom: .Some(0),
+        left: .Some(0),
+        right: .Some(0),
+        exclusive_zone: -1,
+        keyboard: .None,
+        output: out_idx,
+    }
+    ui.Window.open_layer(mw, mh, "evo-overlay-scrim", .Dark, .OverlayHud { ignores_mouse: false }, opts)
+}
+
+priv fn open_centered_overlay(w: f32, h: f32, title: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    let opts = ui.WaylandOptions {
+        layer: .Some(.Overlay),
+        exclusive_zone: -1,
+        keyboard: .Exclusive,
+        output: out_idx,
+    }
+    let win = ui.Window.open_layer(w, h, title, .Dark, .FloatingPanel {}, opts)
+    if win.is_open() { theme.register_window_fonts(mut win) }
+    win
+}
+
+priv fn open_bottom_overlay(w: f32, h: f32, margin_b: i32, title: str, exclusive_kbd: bool, ignores_mouse: bool, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    let opts = ui.WaylandOptions {
+        layer: .Some(.Overlay),
+        bottom: .Some(margin_b),
+        exclusive_zone: -1,
+        keyboard: if exclusive_kbd { .Exclusive } else { .None },
+        output: out_idx,
+    }
+    let win = if ignores_mouse {
+        ui.Window.open_layer(w, h, title, .Dark, .OverlayHud { ignores_mouse: true }, opts)
+    } else {
+        ui.Window.open_layer(w, h, title, .Dark, .FloatingPanel {}, opts)
+    }
+    if win.is_open() { theme.register_window_fonts(mut win) }
+    win
+}
+
+priv fn parent_dir(path: str) -> str {
+    let last: i64 = -1
+    let i: u64 = 0u64
+    while i < path.len() {
+        if path.byte(i) == 47u8 { last = i.to_i64() }
+        i += 1u64
+    }
+    if last <= 0 { "/" } else { path[0u64..last.to_u64()].clone() }
+}
+
+priv fn ipc_socket_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("EVOSHELL_IPC_SOCK") {
+        .Some(v) => if v.len() > 0u64 { return v },
+        .None => {},
+    }
+    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
+    "${rt}/evoshell/ipc.sock"
+}
+
+priv fn prepare_overlay_open(mut s: OverlayUiState, id: u8, payload: str, home: str, evoshell_root: str, state_dir: str, config_dir: str) needs { std.sys.Fs, std.sys.Process } {
+    if id == OV_POWER {
+        s.power_sel = 0u64
+    } else if id == OV_CALC {
+        s.calc_history = load_calc_history_disk(state_dir)
+        s.calc_recall_idx = -1
+        s.calc_err = false
+    } else if id == OV_DOCK {
+        s.dock_apps = load_dock_apps(home, evoshell_root)
+        s.dock_filter = ""
+        s.dock_sel = 0u64
+    } else if id == OV_CLIPBOARD {
+        let v = parse_payload_view(payload)
+        s.clip_tab = if v == "emoji" { 1u8 } else { 0u8 }
+        s.clip_query = ""
+        s.clip_sel = 0u64
+        if s.clip_tab == 0u8 {
+            s.clip_items = load_clip_items_live(evoshell_root)
+        } else if !s.emoji_loaded {
+            let raw = try { std.sys.Fs.read_text("${evoshell_root}/modules/clipboard-menu/emoji.json")? } catch { _ => "" }
+            s.emoji_items = parse_emoji_json(raw)
+            s.emoji_loaded = true
+        }
+    } else if id == OV_RUNNER {
+        s.all_apps = load_all_desktop_apps(home)
+        s.menu_themes = load_themes_disk(home)
+        s.runner_runs_json = try { std.sys.Fs.read_text("${state_dir}/menu-program-runs.json")? } catch { _ => "" }
+        s.runner_query = ""
+        s.runner_sel = 0u64
+        s.runner_results = build_runner_results("", s.all_apps, s.menu_themes, home, s.runner_runs_json)
+    } else if id == OV_MENU {
+        let v = parse_payload_view(payload)
+        s.menu_tab = if v == "wallpapers" || v == "wallpaper" { 1u8 } else if v == "looks" || v == "settings" { 2u8 } else { 0u8 }
+        s.menu_sel = 0u64
+        s.menu_themes = load_themes_disk(home)
+        if s.menu_tab == 1u8 {
+            s.menu_wallpapers = load_wallpapers_disk(home, state_dir, s.menu_themes)
+        } else if s.menu_tab == 2u8 {
+            s.looks = load_looks_live(config_dir)
+        }
+    }
+}
+
+priv fn is_supported_overlay(id: u8) -> bool {
+    id == OV_POWER || id == OV_CALC || id == OV_DOCK || id == OV_CLIPBOARD || id == OV_RUNNER || id == OV_MENU
+}
+
+priv fn handle_ipc_clients(
+    listen_fd: i32,
+    mut s: OverlayUiState,
+    home: str,
+    evoshell_root: str,
+    state_dir: str,
+    config_dir: str,
+    now_ns: u64,
+) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    loop {
+        let l = std.os.from_raw(listen_fd)
+        let conn_opt: Option<std.os.Fd> = try {
+            .Some(std.sys.Unix.accept(l)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        let _ = std.os.into_raw(move l)
+        let conn = match move conn_opt {
+            .Some(c) => move c,
+            .None => break,
+        }
+        defer std.sys.Net.close_quiet(move conn)
+
+        let req_buf: Vec<u8> = Vec.with_capacity<u8>(512u64)
+        let done = false
+        while !done && req_buf.len() < 16384u64 {
+            let chunk = std.bytes.Bytes.with_capacity(512u64)
+            let n = try { std.sys.Net.recv(conn, mut chunk)? } catch { std.sys.IoError { .. } => 0u64 }
+            if n == 0u64 { break }
+            let i: u64 = 0u64
+            while i < chunk.len() && req_buf.len() < 16384u64 {
+                let b = chunk.view_of()[i]
+                req_buf.push(b)
+                if b == 10u8 { done = true; break }
+                i += 1u64
+            }
+        }
+        let line: str = try { std.bytes.to_str(req_buf.view_of())? } catch { std.Malformed { .. } => "" }
+        let reply = match parse_ipc_cmd(line) {
+            IpcRequest.Ping => "{\"ok\":true,\"pong\":true}\n",
+            IpcRequest.Status => {
+                let ov = overlay_name(s.ctrl.active)
+                let osd_s = if s.ctrl.osd_visible { "true" } else { "false" }
+                "{\"ok\":true,\"overlay\":\"${ov}\",\"osd\":${osd_s}}\n"
+            },
+            IpcRequest.Toggle { panel, payload } => {
+                let id = overlay_id_from_name(panel)
+                if is_supported_overlay(id) {
+                    let (mn, mw, mh) = focused_monitor_info()
+                    s.mon_name = mn
+                    s.mon_w = mw
+                    s.mon_h = mh
+                    if s.ctrl.toggle(id) {
+                        if s.ctrl.active != OV_NONE {
+                            prepare_overlay_open(mut s, s.ctrl.active, payload, home, evoshell_root, state_dir, config_dir)
+                        }
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    }
+                    "{\"ok\":true,\"overlay\":\"${overlay_name(s.ctrl.active)}\"}\n"
+                } else {
+                    "{\"ok\":false,\"error\":\"unsupported_panel\"}\n"
+                }
+            },
+            IpcRequest.Summon { panel, payload } => {
+                if panel == "evo.osd" || panel == "osd" {
+                    let (mn, mw, mh) = focused_monitor_info()
+                    s.mon_name = mn; s.mon_w = mw; s.mon_h = mh
+                    s.osd = parse_osd_payload(payload, now_ns)
+                    let _ = s.ctrl.show_osd()
+                    s.osd_rev = s.osd_rev.wrapping_add(1u64)
+                    "{\"ok\":true,\"osd\":true}\n"
+                } else {
+                    let id = overlay_id_from_name(panel)
+                    if is_supported_overlay(id) {
+                        let (mn, mw, mh) = focused_monitor_info()
+                        s.mon_name = mn; s.mon_w = mw; s.mon_h = mh
+                        if s.ctrl.summon(id) {
+                            prepare_overlay_open(mut s, id, payload, home, evoshell_root, state_dir, config_dir)
+                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        }
+                        "{\"ok\":true,\"overlay\":\"${overlay_name(s.ctrl.active)}\"}\n"
+                    } else {
+                        "{\"ok\":false,\"error\":\"unsupported_panel\"}\n"
+                    }
+                }
+            },
+            IpcRequest.Hide { panel } => {
+                if panel == "evo.osd" || panel == "osd" {
+                    let _ = s.ctrl.hide_osd()
+                    s.osd_rev = s.osd_rev.wrapping_add(1u64)
+                } else {
+                    let id = if panel.len() == 0u64 { OV_NONE } else { overlay_id_from_name(panel) }
+                    if s.ctrl.dismiss(id) {
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    }
+                }
+                "{\"ok\":true,\"overlay\":\"${overlay_name(s.ctrl.active)}\"}\n"
+            },
+            IpcRequest.Osd { payload } => {
+                let (mn, mw, mh) = focused_monitor_info()
+                s.mon_name = mn; s.mon_w = mw; s.mon_h = mh
+                s.osd = parse_osd_payload(payload, now_ns)
+                let _ = s.ctrl.show_osd()
+                s.osd_rev = s.osd_rev.wrapping_add(1u64)
+                "{\"ok\":true,\"osd\":true}\n"
+            },
+            IpcRequest.Audio { action } => {
+                let (pct, muted) = handle_audio_action(action)
+                let (mn, mw, mh) = focused_monitor_info()
+                s.mon_name = mn; s.mon_w = mw; s.mon_h = mh
+                s.osd = osd_for_volume(pct, muted, now_ns)
+                let _ = s.ctrl.show_osd()
+                s.osd_rev = s.osd_rev.wrapping_add(1u64)
+                let m_s = if muted { "true" } else { "false" }
+                "{\"ok\":true,\"volume\":${pct},\"muted\":${m_s}}\n"
+            },
+            IpcRequest.Notify { raw_json } => {
+                match parse_notify_toast(raw_json, now_ns, 3500u64) {
+                    .Some(toast) => {
+                        let _ = s.notifs.push(toast)
+                    },
+                    .None => {},
+                }
+                "{\"ok\":true,\"notifs\":${s.notifs.items.len()}}\n"
+            },
+            IpcRequest.NotifyClose { id } => {
+                let _ = s.notifs.dismiss(id)
+                "{\"ok\":true,\"notifs\":${s.notifs.items.len()}}\n"
+            },
+            IpcRequest.WallpaperSet { path } => {
+                let clean = path.trim().clone()
+                if clean.len() > 0u64 && (std.sys.Fs.exists(clean) ?? false) {
+                    let _ = try { std.sys.Fs.make_dir_all(state_dir)?; true } catch { _ => false }
+                    let _ = try { std.sys.write_text("${state_dir}/wallpaper", clean)?; true } catch { _ => false }
+                    s.wallpaper_path = clean
+                    s.wallpaper_rev = s.wallpaper_rev.wrapping_add(1u64)
+                    "{\"ok\":true,\"wallpaper\":\"set\"}\n"
+                } else {
+                    "{\"ok\":false,\"error\":\"wallpaper_not_found\"}\n"
+                }
+            },
+            IpcRequest.PolkitPrompt { cookie, message, user, error } => {
+                let (mn, mw, mh) = focused_monitor_info()
+                s.mon_name = mn; s.mon_w = mw; s.mon_h = mh
+                s.polkit.cookie = cookie
+                s.polkit.message = message
+                s.polkit.user = if user.len() > 0u64 { user } else { "seb" }
+                s.polkit.error = error
+                s.polkit.password = ""
+                if s.polkit.expected_until_ns > 0u64 && now_ns > s.polkit.expected_until_ns {
+                    s.polkit.expected_label = ""
+                    s.polkit.expected_program = ""
+                    s.polkit.expected_until_ns = 0u64
+                }
+                let _ = s.ctrl.summon(OV_POLKIT)
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                "{\"ok\":true,\"polkit\":true}\n"
+            },
+            IpcRequest.PolkitClose { cookie } => {
+                if cookie.len() == 0u64 || s.polkit.cookie == cookie {
+                    s.polkit.password = ""
+                    s.polkit.cookie = ""
+                    s.polkit.error = ""
+                    s.polkit.expected_label = ""
+                    let _ = s.ctrl.dismiss(OV_POLKIT)
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                }
+                "{\"ok\":true,\"polkit\":false}\n"
+            },
+            IpcRequest.PolkitExpect { program, label } => {
+                s.polkit.expected_program = program
+                s.polkit.expected_label = label
+                s.polkit.expected_until_ns = now_ns + 60000000000u64
+                "{\"ok\":true}\n"
+            },
+            IpcRequest.LockEngage => {
+                let _ = s.ctrl.engage_lock()
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                s.osd_rev = s.osd_rev.wrapping_add(1u64)
+                s.notifs.rev = s.notifs.rev.wrapping_add(1u64)
+                "{\"ok\":true,\"locked\":true}\n"
+            },
+            IpcRequest.LockRelease => {
+                let _ = s.ctrl.release_lock()
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                s.notifs.rev = s.notifs.rev.wrapping_add(1u64)
+                "{\"ok\":true,\"locked\":false}\n"
+            },
+            IpcRequest.Shutdown => {
+                s.quit = true
+                "{\"ok\":true,\"shutdown\":true}\n"
+            },
+            IpcRequest.Invalid { reason } => "{\"ok\":false,\"error\":\"${reason}\"}\n",
+        }
+        let rb: [u8] = reply
+        let _ = try { std.sys.Net.send(conn, rb)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.WaylandHost, sys.SysHost } {
+        std.sys.Process.ignore_sigpipe()
+        let home = std.sys.Env.var("HOME") ?? "/home/seb"
+        let evoshell_root = std.sys.Env.var("EVOSHELL_ROOT") ?? "${home}/Projects/evoshell/evoshell"
+        let theme_dir = "${home}/.themes/current"
+        let state_dir = "${home}/.local/state/evoshell"
+        let config_dir = "${home}/.config/evoshell"
+
+        // Bind IPC Unix socket
+        let sock_path = ipc_socket_path()
+        let _ = try { std.sys.Fs.make_dir_all(parent_dir(sock_path))?; true } catch { _ => false }
+        let probe: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(sock_path)?) } catch { _ => .None }
+        let already = match move probe {
+            .Some(fd) => { std.sys.Net.close_quiet(move fd); true },
+            .None => false,
+        }
+        if already { return 0u8 }
+        let _ = try { std.sys.Fs.remove(sock_path)?; true } catch { _ => false }
+
+        let listener = try {
+            std.sys.Unix.listen_with_mode(sock_path, 64, 0o600u32)?
+        } catch {
+            std.sys.IoError { .. } => return 1u8,
+        }
+        let _ = try { std.sys.Net.set_nonblocking(listener, true)?; true } catch { _ => false }
+        let listen_fd = std.os.into_raw(move listener)
+
+        // Watch theme/config directories for live hot-reload
+        let theme_watcher = sys.DirWatcher.open()
+        let _ = theme_watcher.watch_dir(theme_dir)
+        let _ = theme_watcher.watch_dir(state_dir)
+        let _ = theme_watcher.watch_dir(config_dir)
+
+        let anchor_win = open_anchor_window()
+        let anchor_scene = ui.Scene.open<Msg>(16u64, 1.0, 1.0)
+        let ipc_wake = anchor_win.watch_fd(listen_fd, 900u32)
+        let theme_wake = if theme_watcher.is_open() { anchor_win.watch_fd(theme_watcher.raw_fd(), 901u32) } else { Option<ui.FdWake>.None }
+
+        // Spawn lightweight C desktop bridges (auto-exit with parent via PR_SET_PDEATHSIG)
+        let notify_bridge = "${home}/.local/bin/evo-notify-bridge"
+        if std.sys.Fs.exists(notify_bridge) ?? false {
+            proc.spawn_detached(notify_bridge, [])
+        }
+        let polkit_bridge = "${home}/.local/bin/evo-polkit-bridge"
+        if std.sys.Fs.exists(polkit_bridge) ?? false {
+            proc.spawn_detached(polkit_bridge, [])
+        }
+        let tray_bridge = "${home}/.local/bin/evo-tray-bridge"
+        if std.sys.Fs.exists(tray_bridge) ?? false {
+            proc.spawn_detached(tray_bridge, [])
+        }
+        let idle_bridge = "${home}/.local/bin/evo-idle-bridge"
+        if std.sys.Fs.exists(idle_bridge) ?? false {
+            proc.spawn_detached(idle_bridge, ["1200"])
+        }
+        // Keep clipboard history watcher running natively without Quickshell
+        let clip_script = "${evoshell_root}/bin/evo-clipboard"
+        if std.sys.Fs.exists(clip_script) ?? false {
+            proc.spawn_detached(clip_script, ["watch"])
+        }
+
+        let s = OverlayUiState {
+            pal: theme.load_live_with_looks(theme_dir, state_dir, config_dir),
+            ctrl: OverlayController.new(),
+            ui_rev: 1u64,
+            osd_rev: 0u64,
+            quit: false,
+            power_sel: 0u64,
+            calc_input: "",
+            calc_err: false,
+            calc_history: load_calc_history_disk(state_dir),
+            calc_recall_idx: -1,
+            dock_apps: load_dock_apps(home, evoshell_root),
+            dock_filter: "",
+            dock_sel: 0u64,
+            dock_imgs: [],
+            dock_img_paths: [],
+            clip_tab: 0u8,
+            clip_query: "",
+            clip_sel: 0u64,
+            clip_items: [],
+            emoji_items: [],
+            emoji_loaded: false,
+            all_apps: [],
+            runner_query: "",
+            runner_sel: 0u64,
+            runner_results: [],
+            runner_runs_json: "",
+            menu_tab: 0u8,
+            menu_sel: 0u64,
+            menu_themes: [],
+            menu_wallpapers: [],
+            looks: LooksState.default(),
+            osd: OsdData.empty(),
+            notifs: NotifQueue.new(),
+            notif_output: read_notif_output(config_dir, evoshell_root),
+            wallpaper_path: resolve_wallpaper_path(home, state_dir),
+            wallpaper_rev: 1u64,
+            polkit: PolkitPromptState.empty(),
+            mon_name: "DP-1",
+            mon_w: 2560,
+            mon_h: 1440,
+            pending_msgs: [],
+        }
+
+        // Open 4-output Blood Layer.Background wallpaper surfaces
+        let mons = all_monitors_info()
+        let wp_wins: Vec<ui.Window> = []
+        let wp_scenes: Vec<ui.Scene<Msg>> = []
+        let wp_slots: Vec<WallpaperSlot> = []
+        let mi: u64 = 0u64
+        while mi < mons.len() {
+            let (mn, mw, mh) = mons[mi]
+            let oidx = sys.wl_output_index(mn)
+            let ww = open_wallpaper_window(mw.to_f32(), mh.to_f32(), oidx)
+            if ww.is_open() {
+                wp_wins.push(move ww)
+                wp_scenes.push(ui.Scene.open<Msg>(32u64, mw.to_f32(), mh.to_f32()))
+                wp_slots.push(WallpaperSlot { mon_name: mn.clone(), w: mw.to_f32(), h: mh.to_f32(), img: .None })
+            }
+            mi += 1u64
+        }
+        let last_wp_rev: u64 = 0u64
+
+        let notif_win = ui.Window.headless(.Dark)
+        let notif_scene = ui.Scene.open<Msg>(512u64, 380.0, 120.0)
+        let notif_open = false
+        let notif_open_count: u64 = 0u64
+        let last_notif_rev: u64 = 0u64
+        let notif_evs: Vec<ui.engine.HostEvent> = []
+        let nk: u64 = 0u64
+        while nk < 16u64 { notif_evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }); nk += 1u64 }
+
+        let scrim_win = ui.Window.headless(.Dark)
+        let scrim_scene = ui.Scene.open<Msg>(32u64, 2560.0, 1440.0)
+        let scrim_open = false
+        let scrim_evs: Vec<ui.engine.HostEvent> = []
+        let sk: u64 = 0u64
+        while sk < 8u64 { scrim_evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }); sk += 1u64 }
+
+        let ov_win = ui.Window.headless(.Dark)
+        let ov_scene = ui.Scene.open<Msg>(1024u64, 520.0, 356.0)
+        let opened_ov: u8 = OV_NONE
+        let last_ov_rev: u64 = 0u64
+
+        let osd_win = ui.Window.headless(.Dark)
+        let osd_scene = ui.Scene.open<Msg>(256u64, 308.0, 68.0)
+        let osd_open = false
+        let osd_open_mon = ""
+        let osd_open_prog = true
+        let last_osd_rev: u64 = 0u64
+
+        let anchor_evs: Vec<ui.engine.HostEvent> = []
+        let ak: u64 = 0u64
+        while ak < 16u64 { anchor_evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }); ak += 1u64 }
+
+        defer {
+            if notif_open && notif_win.is_open() { notif_win.close() }
+            let wi_d: u64 = 0u64
+            while wi_d < wp_wins.len() {
+                if wp_wins[wi_d].is_open() { wp_wins[wi_d].close() }
+                wi_d += 1u64
+            }
+            if osd_open && osd_win.is_open() { osd_win.close() }
+            if opened_ov != OV_NONE && ov_win.is_open() { ov_win.close() }
+            if scrim_open && scrim_win.is_open() { scrim_win.close() }
+            match move ipc_wake { .Some(w) => { let ww = move w; ww.close() }, .None => {} }
+            match move theme_wake { .Some(w) => { let ww = move w; ww.close() }, .None => {} }
+            theme_watcher.close()
+            if anchor_win.is_open() { anchor_win.close() }
+            std.sys.Net.close_quiet(std.os.from_raw(listen_fd))
+            let _ = try { std.sys.Fs.remove(sock_path)?; true } catch { _ => false }
+        }
+
+        // Present 1x1 clear anchor once so Wayland maps it cleanly
+        let ak0 = anchor_scene.step_host_with(s, mut anchor_win, draw_anchor)
+        let _ = ui.Window.present(mut anchor_win, mut anchor_scene, ak0, false)
+
+        while anchor_win.is_open() && !s.quit {
+            let now_ns = std.sys.Clock.now()
+
+            // Drain any pending IPC clients
+            handle_ipc_clients(listen_fd, mut s, home, evoshell_root, state_dir, config_dir, now_ns)
+            match ipc_wake { .Some(w) => { let _ = w.rearm() }, .None => {} }
+
+            // Auto-hide OSD when deadline expires
+            if s.ctrl.osd_visible && s.osd.deadline_ns > 0u64 && now_ns >= s.osd.deadline_ns {
+                let _ = s.ctrl.hide_osd()
+                s.osd_rev = s.osd_rev.wrapping_add(1u64)
+            }
+
+            // Expire finished notification toasts
+            let _ = s.notifs.expire(now_ns)
+
+            // Reconcile 4-output wallpapers whenever path or theme changes
+            if last_wp_rev != s.wallpaper_rev {
+                last_wp_rev = s.wallpaper_rev
+                let dec_opt = decode_wallpaper_img(s.wallpaper_path)
+                let wi_u: u64 = 0u64
+                while wi_u < wp_wins.len() {
+                    match dec_opt {
+                        .Some(img) => {
+                            let id = wp_wins[wi_u].upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+                            wp_slots[wi_u].img = .Some(id)
+                        },
+                        .None => {
+                            wp_slots[wi_u].img = .None
+                        },
+                    }
+                    wp_scenes[wi_u].invalidate()
+                    let ctx = WallpaperDrawCtx { bg: s.pal.bg, w: wp_slots[wi_u].w, h: wp_slots[wi_u].h, img: wp_slots[wi_u].img }
+                    let wk = wp_scenes[wi_u].step_host_with(ctx, mut wp_wins[wi_u], draw_wallpaper)
+                    if !(wk is ui.engine.FrameKind.Idle) {
+                        let _ = ui.Window.present(mut wp_wins[wi_u], mut wp_scenes[wi_u], wk, false)
+                    }
+                    wi_u += 1u64
+                }
+            }
+
+            // Reconcile interactive overlay window + dismiss scrim
+            if opened_ov != s.ctrl.active {
+                if opened_ov != OV_NONE && ov_win.is_open() { ov_win.close() }
+                if scrim_open && scrim_win.is_open() { scrim_win.close(); scrim_open = false }
+                opened_ov = s.ctrl.active
+                s.dock_imgs = []
+                s.dock_img_paths = []
+                last_ov_rev = 0u64
+                if opened_ov != OV_NONE {
+                    let out_idx = sys.wl_output_index(s.mon_name)
+                    scrim_win = open_dismiss_scrim(s.mon_w.to_f32(), s.mon_h.to_f32(), out_idx)
+                    scrim_scene = ui.Scene.open<Msg>(32u64, s.mon_w.to_f32(), s.mon_h.to_f32())
+                    scrim_open = scrim_win.is_open()
+                    if opened_ov == OV_POWER {
+                        let (pw, ph) = power_window_size()
+                        ov_win = open_centered_overlay(pw, ph, "evo-panels-power", out_idx)
+                        ov_scene = ui.Scene.open<Msg>(512u64, pw, ph)
+                    } else if opened_ov == OV_CALC {
+                        let (cw, ch) = calc_window_size()
+                        ov_win = open_centered_overlay(cw, ch, "evo-calculator", out_idx)
+                        ov_scene = ui.Scene.open<Msg>(1024u64, cw, ch)
+                    } else if opened_ov == OV_DOCK {
+                        let (dw, dh) = dock_window_size(s)
+                        ov_win = open_bottom_overlay(dw, dh, 40, "evo-dock", true, false, out_idx)
+                        ov_scene = ui.Scene.open<Msg>(1024u64, dw, dh)
+                    } else if opened_ov == OV_CLIPBOARD {
+                        let (cw, ch) = clipboard_window_size()
+                        ov_win = open_centered_overlay(cw, ch, "evo-clipboard", out_idx)
+                        ov_scene = ui.Scene.open<Msg>(2048u64, cw, ch)
+                    } else if opened_ov == OV_RUNNER {
+                        let (rw, rh) = runner_window_size()
+                        ov_win = open_centered_overlay(rw, rh, "evo-runner", out_idx)
+                        ov_scene = ui.Scene.open<Msg>(2048u64, rw, rh)
+                    } else if opened_ov == OV_MENU {
+                        let (mw2, mh2) = menu_window_size()
+                        ov_win = open_centered_overlay(mw2, mh2, "evo-menu", out_idx)
+                        ov_scene = ui.Scene.open<Msg>(2048u64, mw2, mh2)
+                    } else if opened_ov == OV_POLKIT {
+                        let (pkw, pkh) = polkit_window_size()
+                        ov_win = open_centered_overlay(pkw, pkh, "evo-polkit", out_idx)
+                        ov_scene = ui.Scene.open<Msg>(512u64, pkw, pkh)
+                    }
+                }
+            }
+            if opened_ov == OV_DOCK && ov_win.is_open() {
+                sync_dock_textures(mut ov_win, mut s)
+            }
+
+            // Reconcile OSD window
+            let want_osd = s.ctrl.osd_visible
+            let need_reopen_osd = want_osd && (!osd_open || osd_open_mon != s.mon_name || osd_open_prog != s.osd.has_progress)
+            if !want_osd && osd_open {
+                if osd_win.is_open() { osd_win.close() }
+                osd_open = false
+            } else if need_reopen_osd {
+                if osd_open && osd_win.is_open() { osd_win.close() }
+                let out_idx = sys.wl_output_index(s.mon_name)
+                let (ow, oh) = osd_window_size(s)
+                osd_win = open_bottom_overlay(ow, oh, 68, "evo-osd", false, true, out_idx)
+                osd_scene = ui.Scene.open<Msg>(256u64, ow, oh)
+                osd_open = osd_win.is_open()
+                osd_open_mon = s.mon_name.clone()
+                osd_open_prog = s.osd.has_progress
+                last_osd_rev = 0u64
+            }
+
+            // Paint dismiss scrim & check outside clicks
+            if scrim_open && scrim_win.is_open() {
+                let sc_k = scrim_scene.step_host_with(s, mut scrim_win, draw_dismiss_scrim)
+                if !(sc_k is ui.engine.FrameKind.Idle) {
+                    let _ = ui.Window.present(mut scrim_win, mut scrim_scene, sc_k, false)
+                }
+                let dn = scrim_win.poll(0u64, mut scrim_evs)
+                let di: u64 = 0u64
+                while di < dn {
+                    if scrim_evs[di].kind == ui.engine.EV_DOWN {
+                        apply_msg(mut s, Msg.Dismiss, home, evoshell_root, state_dir, config_dir, now_ns)
+                        break
+                    }
+                    di += 1u64
+                }
+            }
+
+            // Paint active overlay
+            if opened_ov != OV_NONE && ov_win.is_open() {
+                if last_ov_rev != s.ui_rev {
+                    last_ov_rev = s.ui_rev
+                    ov_scene.invalidate()
+                }
+                let ov_k = if opened_ov == OV_POWER {
+                    ov_scene.step_host_with(s, mut ov_win, draw_power)
+                } else if opened_ov == OV_CALC {
+                    ov_scene.step_host_with(s, mut ov_win, draw_calculator)
+                } else if opened_ov == OV_DOCK {
+                    ov_scene.step_host_with(s, mut ov_win, draw_dock)
+                } else if opened_ov == OV_CLIPBOARD {
+                    ov_scene.step_host_with(s, mut ov_win, draw_clipboard)
+                } else if opened_ov == OV_RUNNER {
+                    ov_scene.step_host_with(s, mut ov_win, draw_runner)
+                } else if opened_ov == OV_POLKIT {
+                    ov_scene.step_host_with(s, mut ov_win, draw_polkit)
+                } else {
+                    ov_scene.step_host_with(s, mut ov_win, draw_menu)
+                }
+                if !(ov_k is ui.engine.FrameKind.Idle) {
+                    let _ = ui.Window.present(mut ov_win, mut ov_scene, ov_k, false)
+                }
+            }
+
+            // Paint OSD
+            if osd_open && osd_win.is_open() {
+                if last_osd_rev != s.osd_rev {
+                    last_osd_rev = s.osd_rev
+                    osd_scene.invalidate()
+                }
+                let osd_k = osd_scene.step_host_with(s, mut osd_win, draw_osd)
+                if !(osd_k is ui.engine.FrameKind.Idle) {
+                    let _ = ui.Window.present(mut osd_win, mut osd_scene, osd_k, false)
+                }
+            }
+
+            // Reconcile & paint Notification toast stack
+            let want_notif = s.notifs.items.len() > 0u64 && !s.ctrl.locked
+            if !want_notif && notif_open {
+                if notif_win.is_open() { notif_win.close() }
+                notif_open = false
+                notif_open_count = 0u64
+            } else if want_notif && (!notif_open || notif_open_count != s.notifs.items.len()) {
+                if notif_open && notif_win.is_open() { notif_win.close() }
+                let (nw, nh) = notif_window_size(s.notifs)
+                let n_out = sys.wl_output_index(s.notif_output)
+                notif_win = open_bottom_overlay(nw, nh, 42, "evo-notifications", false, false, n_out)
+                notif_scene = ui.Scene.open<Msg>(512u64, nw, nh)
+                notif_open = notif_win.is_open()
+                notif_open_count = s.notifs.items.len()
+                last_notif_rev = 0u64
+            }
+            if notif_open && notif_win.is_open() {
+                if last_notif_rev != s.notifs.rev {
+                    last_notif_rev = s.notifs.rev
+                    notif_scene.invalidate()
+                }
+                let nk_f = notif_scene.step_host_with(s, mut notif_win, draw_notifications)
+                if !(nk_f is ui.engine.FrameKind.Idle) {
+                    let _ = ui.Window.present(mut notif_win, mut notif_scene, nk_f, false)
+                }
+                let nn = notif_win.poll(0u64, mut notif_evs)
+                let ni: u64 = 0u64
+                while ni < nn {
+                    let _ = ui.engine.dispatch_host_event_with(notif_evs[ni], mut notif_scene, mut s, { st, mut v =>
+                        draw_notifications(st, mut v)
+                    }, { mut st, move msg, move cmds =>
+                        st.pending_msgs.push(move msg)
+                        move cmds
+                    })
+                    let qm = move s.pending_msgs
+                    s.pending_msgs = []
+                    for m in qm {
+                        apply_msg(mut s, m, home, evoshell_root, state_dir, config_dir, now_ns)
+                    }
+                    ni += 1u64
+                }
+            }
+
+            // Compute smart sleep interval: instant wakeup via watch_fd when idle!
+            let wait_ms: u64 = if opened_ov != OV_NONE {
+                16u64
+            } else if osd_open || notif_open {
+                80u64
+            } else {
+                2000u64
+            }
+
+            if opened_ov != OV_NONE && ov_win.is_open() {
+                pump_overlay(mut ov_win, mut ov_scene, mut s, wait_ms, home, evoshell_root, state_dir, config_dir, now_ns)
+                let an = anchor_win.poll(0u64, mut anchor_evs)
+                let ai: u64 = 0u64
+                while ai < an {
+                    if anchor_evs[ai].kind == 901u32 {
+                        let _ = theme_watcher.drain()
+                        s.pal = theme.load_live_with_looks(theme_dir, state_dir, config_dir)
+                        let next_wp = resolve_wallpaper_path(home, state_dir)
+                        if next_wp != s.wallpaper_path {
+                            s.wallpaper_path = next_wp
+                        }
+                        s.wallpaper_rev = s.wallpaper_rev.wrapping_add(1u64)
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        s.osd_rev = s.osd_rev.wrapping_add(1u64)
+                        s.notifs.rev = s.notifs.rev.wrapping_add(1u64)
+                        match theme_wake { .Some(w) => { let _ = w.rearm() }, .None => {} }
+                    }
+                    ai += 1u64
+                }
+            } else {
+                let an = anchor_win.poll(wait_ms, mut anchor_evs)
+                let ai: u64 = 0u64
+                while ai < an {
+                    if anchor_evs[ai].kind == 901u32 {
+                        let _ = theme_watcher.drain()
+                        s.pal = theme.load_live_with_looks(theme_dir, state_dir, config_dir)
+                        let next_wp = resolve_wallpaper_path(home, state_dir)
+                        if next_wp != s.wallpaper_path {
+                            s.wallpaper_path = next_wp
+                        }
+                        s.wallpaper_rev = s.wallpaper_rev.wrapping_add(1u64)
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        s.osd_rev = s.osd_rev.wrapping_add(1u64)
+                        s.notifs.rev = s.notifs.rev.wrapping_add(1u64)
+                        match theme_wake { .Some(w) => { let _ = w.rearm() }, .None => {} }
+                    } else if anchor_evs[ai].kind == ui.engine.EV_QUIT {
+                        s.quit = true
+                    }
+                    ai += 1u64
+                }
+            }
+        }
+        0u8
+    }
+}

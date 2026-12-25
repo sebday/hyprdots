@@ -136,7 +136,23 @@ scan_root() {
   shopt -u nullglob
 }
 
-# Without --roots the bar entry has no repoRoots yet, so the panel offers setup.
+# Without --roots: on --refresh, reuse cached repoRoots (or auto-detect) so standalone callers stay fresh.
+if [[ "$HAVE_ROOTS" != true ]]; then
+  if [[ "$FORCE_REFRESH" == true ]]; then
+    cached_roots="$(jq -c '.repoRoots // empty' "$CACHE_PATH" 2>/dev/null || true)"
+    if [[ -n "$cached_roots" && "$cached_roots" != "[]" && "$cached_roots" != "null" ]]; then
+      ROOTS_ARG="$cached_roots"
+      HAVE_ROOTS=true
+    else
+      detected="$(bash "$_settings_script" detect 2>/dev/null | jq -c '[.candidates[]? | select(.exists == true) | {path, label}]' 2>/dev/null || true)"
+      if [[ -n "$detected" && "$detected" != "[]" ]]; then
+        ROOTS_ARG="$detected"
+        HAVE_ROOTS=true
+      fi
+    fi
+  fi
+fi
+
 if [[ "$HAVE_ROOTS" != true ]]; then
   json_ok '[]' true '[]'
   exit 0

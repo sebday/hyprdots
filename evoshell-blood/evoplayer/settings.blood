@@ -1,0 +1,339 @@
+namespace evoplayer
+
+priv fn eq_db_label(v: i64) -> str {
+    let out = if v > 0 { "+" } else { "" }
+    std.text.push_i64(mut out, v)
+    out
+}
+
+priv fn vol_label(v: i64) -> str {
+    let clamped = if v < 0 { 0 } else if v > 100 { 100 } else { v }
+    let out = ""
+    std.text.push_i64(mut out, clamped)
+    out
+}
+
+priv fn db_from_ratio(r: f32) -> i64 {
+    let c = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+    let raw = 12.0 - c.to_f64() * 24.0
+    let rounded = std.f64.round(raw).to_i64()
+    if rounded < -12 { -12 } else if rounded > 12 { 12 } else { rounded }
+}
+
+priv fn vol_from_ratio(r: f32) -> i64 {
+    let c = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+    let rounded = std.f64.round((1.0 - c.to_f64()) * 100.0).to_i64()
+    if rounded < 0 { 0 } else if rounded > 100 { 100 } else { rounded }
+}
+
+priv fn ratio_for_db(db: i64) -> f32 {
+    let c = if db < -12 { -12 } else if db > 12 { 12 } else { db }
+    ((12 - c).to_f64() / 24.0).to_f32()
+}
+
+priv fn ratio_for_vol(v: i64) -> f32 {
+    let c = if v < 0 { 0 } else if v > 100 { 100 } else { v }
+    ((100 - c).to_f64() / 100.0).to_f32()
+}
+
+priv fn draw_tool_row(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    detail: str,
+    action: str,
+    chip_style: ui.StyleId,
+    title_style: ui.StyleId,
+    detail_style: ui.StyleId,
+    div_style: ui.StyleId,
+    move msg: Msg,
+) {
+    v.col("trow-$key", ui.Box { gap: 0.0, w: ui.Sizing.Fill }) { mut v =>
+        v.row("trowin-$key", ui.Box { gap: 10.0, w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 52.0 }, align: ui.Align.Center }) { mut v =>
+            v.col("trowtxt-$key", ui.Box { gap: 2.0, w: ui.Sizing.Fill }) { mut v =>
+                v.text("trowt-$key", title, title_style)
+                v.text("trowd-$key", detail, detail_style)
+            }
+            v.button_styled("trowb-$key", action, chip_style, move msg)
+        }
+        v.rect("trowdiv-$key", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 1.0 }, style: div_style })
+    }
+}
+
+priv fn draw_key_row(mut v: ui.View<Msg>, id: str, keys: str, desc: str, key_style: ui.StyleId, desc_style: ui.StyleId) {
+    v.row("krow-$id", ui.Box { gap: 8.0, w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 19.0 }, align: ui.Align.Center }) { mut v =>
+        v.text_box("kk-$id", keys, ui.Sizing.Fixed { pt: 88.0 }, ui.Sizing.Hug, key_style)
+        v.text_box("kd-$id", desc, ui.Sizing.Fill, ui.Sizing.Hug, desc_style)
+    }
+}
+
+fn draw_settings_page(s: Model, mut v: ui.View<Msg>, vw: f32) {
+    let t = s.theme
+    let fg = c_solid(t.fg)
+    let bg = c_solid(t.bg)
+    let muted = c_solid(t.muted)
+    let good = c_solid(t.good)
+    let accent = c_solid(t.accent)
+    let liked = c_solid(t.liked)
+    let faint = c_alpha(t.fg, 0.10)
+    let wash = c_alpha(t.fg, 0.12)
+
+    let divider = v.style(ui.Style.plain().with_bg(c_alpha(t.fg, 0.04)))
+    let row_title = v.style(ui.Style.plain().with_color(fg).with_font(ui_font_bold(13.0)))
+    let row_detail = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(11.0)))
+    let sec_label = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(12.0)))
+    let key_style = v.style(ui.Style.plain().with_color(accent).with_font(ui_font_bold(12.0)))
+    let desc_style = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(12.0)))
+    let log_style = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(12.0)))
+    let log_err = v.style(ui.Style.plain().with_color(liked).with_font(ui_font(12.0)))
+    let quiet = v.style(ui.Style {
+        animate: true,
+        border_w: 1.0,
+        border: Option.Some(ui.Color.clear()),
+        pressed_border: Option.Some(bg),
+        pressed_opacity: Option.Some(0.76),
+        ..ui.Style.plain().with_color(fg).with_bg(faint).with_hover_bg(wash).with_pressed_bg(c_alpha(t.fg, 0.24)).with_radius(12.0).with_font(ui_font(12.0)).with_pad_xy(12.0, 5.0)
+    })
+    let chip_pill = v.style(ui.Style {
+        animate: true,
+        border_w: 1.0,
+        border: Option.Some(ui.Color.clear()),
+        pressed_border: Option.Some(bg),
+        pressed_opacity: Option.Some(0.76),
+        ..ui.Style.plain().with_color(fg).with_bg(c_solid(t.surface)).with_hover_bg(c_mix(t.surface, t.fg, 0.10)).with_pressed_bg(c_mix(t.surface, t.bg, 0.25)).with_radius(13.0).with_font(ui_font(12.0)).with_pad_xy(12.0, 5.0)
+    })
+    let chip_pill_on = v.style(ui.Style {
+        animate: true,
+        border_w: 1.0,
+        border: Option.Some(accent),
+        pressed_border: Option.Some(bg),
+        pressed_opacity: Option.Some(0.76),
+        ..ui.Style.plain().with_color(fg).with_bg(c_solid(t.surface)).with_hover_bg(c_mix(t.surface, t.fg, 0.10)).with_pressed_bg(c_mix(t.surface, t.bg, 0.25)).with_radius(13.0).with_font(ui_font(12.0)).with_pad_xy(12.0, 5.0)
+    })
+
+    let eq_btn_off = v.style(ui.Style {
+        animate: true,
+        border_w: 1.0,
+        border: Option.Some(c_alpha(t.fg, 0.25)),
+        pressed_border: Option.Some(bg),
+        pressed_opacity: Option.Some(0.74),
+        ..ui.Style.plain().with_color(fg).with_bg(ui.Color.clear()).with_hover_bg(faint).with_pressed_bg(c_alpha(t.fg, 0.22)).with_radius(4.0).with_font(ui_font(11.5)).with_pad_xy(9.0, 3.0)
+    })
+    let eq_btn_lit = v.style(ui.Style {
+        animate: true,
+        border_w: 1.0,
+        border: Option.Some(accent),
+        pressed_border: Option.Some(bg),
+        pressed_opacity: Option.Some(0.74),
+        ..ui.Style.plain().with_color(accent).with_bg(c_alpha(t.accent, 0.14)).with_hover_bg(c_alpha(t.accent, 0.24)).with_pressed_bg(c_alpha(t.accent, 0.36)).with_radius(4.0).with_font(ui_font(11.5)).with_pad_xy(9.0, 3.0)
+    })
+    let eq_btn_armed = v.style(ui.Style {
+        animate: true,
+        border_w: 1.0,
+        border: Option.Some(liked),
+        pressed_border: Option.Some(bg),
+        pressed_opacity: Option.Some(0.74),
+        ..ui.Style.plain().with_color(liked).with_bg(c_alpha(t.liked, 0.14)).with_hover_bg(c_alpha(t.liked, 0.24)).with_pressed_bg(c_alpha(t.liked, 0.36)).with_radius(4.0).with_font(ui_font(11.5)).with_pad_xy(9.0, 3.0)
+    })
+
+    let val_style = v.style(ui.Style.plain().with_color(fg).with_font(ui_font(11.5)))
+    let val_pre = v.style(ui.Style.plain().with_color(accent).with_font(ui_font(11.5)))
+    let lab_style = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(11.0)))
+    let lab_pre = v.style(ui.Style.plain().with_color(accent).with_font(ui_font_bold(11.0)))
+    let side_pad = v.style(ui.Style.plain().with_pad(ui.Insets { left: 16.0, top: 4.0, right: 6.0, bottom: 4.0, specified: true }))
+    let eq_pad = v.style(ui.Style.plain().with_pad(ui.Insets { left: 4.0, top: 10.0, right: 12.0, bottom: 4.0, specified: true }))
+
+    let side_w = fmin(290.0, fmax(230.0, vw * 0.25))
+    let left_w = fmax(360.0, vw - 28.0 - side_w - 18.0)
+    let fader_w = fmax(26.0, (left_w - 20.0) / 12.0)
+    let fader_h: f32 = 148.0
+    let band_labels: [str; 10] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
+
+    v.row("settings-root", ui.Box { gap: 0.0, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+        // Left main column: top job/incoming area + bottom 12-fader EQ deck
+        v.col("settings-left", ui.Box { gap: 0.0, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            v.scroll("settings-top", ui.Box { gap: 6.0, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+                if s.job != "idle" {
+                    v.row("jobhead", ui.Box { gap: 10.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                        v.text("job", job_title(s.job_name.clone()), row_title)
+                        let detail = job_detail(s)
+                        if detail.len() > 0 {
+                            v.text_box("jobdetail", detail, ui.Sizing.Fill, ui.Sizing.Hug, if s.job == "error" { log_err } else { log_style })
+                        }
+                        if s.job == "running" {
+                            v.button_styled("jobstop", "Stop", eq_btn_armed, Msg.CancelJob)
+                        }
+                    }
+                    let job_lines = shown_job_lines(s.job_log.clone(), s.job.clone())
+                    loop (i: u64 = 0) {
+                        if i >= job_lines.len() { break }
+                        v.text("joblog-$i", job_lines[i].clone(), log_style)
+                        continue(i + 1)
+                    }
+                }
+                if s.incoming.len() > 0 {
+                    v.text("inhead", "Incoming", sec_label)
+                    loop (i: u64 = 0) {
+                        if i >= s.incoming.len() { break }
+                        let row = s.incoming[i].clone()
+                        let lab = if row.artist.len() > 0 {
+                            let text = row.artist.clone()
+                            text.push(" — ")
+                            text.push(if row.title.len() > 0 { row.title.clone() } else { row.path.clone() })
+                            text
+                        } else if row.title.len() > 0 {
+                            row.title.clone()
+                        } else {
+                            row.path.clone()
+                        }
+                        v.row("inrow-$i", ui.Box { gap: 6.0, align: ui.Align.Center }) { mut v =>
+                            v.button_styled("inplay-$i", lab, quiet, Msg.PlayIncoming { path: row.path.clone() })
+                            if row.needs_genre {
+                                v.text("inneed-$i", if row.genre.len() > 0 { row.genre.clone() } else { "no genre" }, log_err)
+                            } else if row.folder.len() > 0 {
+                                v.text("infolder-$i", row.folder.clone(), log_style)
+                            }
+                        }
+                        if s.incoming_folders.len() > 0 {
+                            v.row("infrow-$i", ui.Box { gap: 6.0 }) { mut v =>
+                                loop (f: u64 = 0) {
+                                    if f >= s.incoming_folders.len() { break }
+                                    let folder = s.incoming_folders[f].clone()
+                                    v.button_styled("inf-$i-$f", folder.clone(), eq_btn_off, Msg.SetIncoming { path: row.path.clone(), folder: folder })
+                                    continue(f + 1)
+                                }
+                            }
+                        }
+                        continue(i + 1)
+                    }
+                }
+            }
+
+            // Crisp horizontal divider above the EQ deck
+            v.rect("eq-hdiv", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 1.0 }, style: divider })
+
+            // Bottom EQ deck (matching EqOverlay.qml)
+            v.col("eq-deck", ui.Box { gap: 8.0, w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 232.0 }, style: eq_pad }) { mut v =>
+                v.row("eq-head", ui.Box { gap: 8.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                    v.button_styled("eq-on", if s.eq_enabled { "on" } else { "off" }, if s.eq_enabled { eq_btn_lit } else { eq_btn_off }, Msg.EqToggle)
+                    v.button_styled("eq-flat", "flat", eq_btn_off, Msg.EqReset)
+                    v.spacer("eq-hgap", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                    v.button_styled("eq-save", "save", if s.eq_save_armed { eq_btn_armed } else { eq_btn_off }, Msg.EqArmSave)
+                    v.button_styled("eq-p1", "1", eq_btn_off, Msg.EqPreset { slot: 1 })
+                    v.button_styled("eq-p2", "2", eq_btn_off, Msg.EqPreset { slot: 2 })
+                    v.button_styled("eq-p3", "3", eq_btn_off, Msg.EqPreset { slot: 3 })
+                }
+
+                // 12 vertical faders: vol, pre, 31..16k
+                v.row("eq-sliders", ui.Box { gap: 0.0, w: ui.Sizing.Fill, h: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                    // 1) Volume fader
+                    let vol_r = ratio_for_vol(s.volume)
+                    let fw = fader_w
+                    let fh = fader_h
+                    v.col("fcol-vol", ui.Box { gap: 2.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                        v.text("fval-vol", vol_label(s.volume), val_style)
+                        v.col("fhit-vol", ui.Box { w: ui.Sizing.Fixed { pt: fw }, h: ui.Sizing.Fixed { pt: fh } }) { mut v =>
+                            v.on_drag({ ev =>
+                                if ev.kind is ui.DragKind.Move || ev.kind is ui.DragKind.End {
+                                    .Some(Msg.SetVolume { volume: vol_from_ratio(ev.ratio_y()) })
+                                } else {
+                                    .None
+                                }
+                            })
+                            v.canvas("fcan-vol", ui.Size { w: fw, h: fh }, { mut ctx, _ =>
+                                paint_fader(mut ctx, vol_r, false, false, fw, fh, t)
+                            })
+                        }
+                        v.text("flab-vol", "vol", lab_style)
+                    }
+
+                    // 2) Preamp fader (green cap like QS!)
+                    let pre_r = ratio_for_db(s.eq_preamp)
+                    let eq_dim = !s.eq_enabled
+                    v.col("fcol-pre", ui.Box { gap: 2.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                        v.text("fval-pre", eq_db_label(s.eq_preamp), val_pre)
+                        v.col("fhit-pre", ui.Box { w: ui.Sizing.Fixed { pt: fw }, h: ui.Sizing.Fixed { pt: fh } }) { mut v =>
+                            v.on_drag({ ev =>
+                                if ev.kind is ui.DragKind.Move || ev.kind is ui.DragKind.End {
+                                    .Some(Msg.SetEqPre { value: db_from_ratio(ev.ratio_y()) })
+                                } else {
+                                    .None
+                                }
+                            })
+                            v.canvas("fcan-pre", ui.Size { w: fw, h: fh }, { mut ctx, _ =>
+                                paint_fader(mut ctx, pre_r, true, eq_dim, fw, fh, t)
+                            })
+                        }
+                        v.text("flab-pre", "pre", lab_pre)
+                    }
+
+                    // 3) 10 EQ band faders (31Hz..16kHz)
+                    loop (b: u64 = 0) {
+                        if b >= 10u64 { break }
+                        let gain = if b < s.eq_gains.len() { s.eq_gains[b] } else { 0 }
+                        let br = ratio_for_db(gain)
+                        let band_ix = b.to_i64()
+                        let lbl = band_labels[b]
+                        v.col("fcol-$b", ui.Box { gap: 2.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                            v.text("fval-$b", eq_db_label(gain), val_style)
+                            v.col("fhit-$b", ui.Box { w: ui.Sizing.Fixed { pt: fw }, h: ui.Sizing.Fixed { pt: fh } }) { mut v =>
+                                v.on_drag({ ev =>
+                                    if ev.kind is ui.DragKind.Move || ev.kind is ui.DragKind.End {
+                                        .Some(Msg.SetEqBand { band: band_ix, value: db_from_ratio(ev.ratio_y()) })
+                                    } else {
+                                        .None
+                                    }
+                                })
+                                v.canvas("fcan-$b", ui.Size { w: fw, h: fh }, { mut ctx, _ =>
+                                    paint_fader(mut ctx, br, false, eq_dim, fw, fh, t)
+                                })
+                            }
+                            v.text("flab-$b", lbl, lab_style)
+                        }
+                        continue(b + 1)
+                    }
+                }
+            }
+        }
+
+        // Vertical divider separating main area from right tools & keys sidebar
+        v.rect("settings-vdiv", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fill, style: divider })
+
+        // Right sidebar: 4 tool rows + keys cheat sheet (matching LibraryOverlay + HelpOverlay)
+        v.col("settings-side", ui.Box { gap: 0.0, w: ui.Sizing.Fixed { pt: side_w }, h: ui.Sizing.Fill, style: side_pad }) { mut v =>
+            draw_tool_row(mut v, "rebuild", "Rebuild", "Rescan the library", "Rebuild", chip_pill, row_title, row_detail, divider, Msg.RebuildLibrary)
+            draw_tool_row(mut v, "import", "Import", "Bring in files from incoming", "Import", chip_pill, row_title, row_detail, divider, Msg.ImportIncoming)
+            draw_tool_row(mut v, "sync", "Sync Likes", "Download liked SoundCloud", "Sync Likes", chip_pill, row_title, row_detail, divider, Msg.SyncLikes)
+            draw_tool_row(
+                mut v,
+                "filter",
+                "All Tracks",
+                "All tracks or only likes",
+                if s.liked_only { "Only Likes" } else { "All Tracks" },
+                if !s.liked_only { chip_pill_on } else { chip_pill },
+                row_title,
+                row_detail,
+                divider,
+                Msg.FilterLiked,
+            )
+
+            v.spacer("side-gap", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fixed { pt: 14.0 })
+            v.text("keys-hdr", "keys", sec_label)
+            v.spacer("keys-gap", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fixed { pt: 4.0 })
+            draw_key_row(mut v, "ud", "↑↓", "move selection", key_style, desc_style)
+            draw_key_row(mut v, "pg", "pgup dn", "page scroll", key_style, desc_style)
+            draw_key_row(mut v, "lr", "← →", "back / open", key_style, desc_style)
+            draw_key_row(mut v, "bs", "backspace", "back a page", key_style, desc_style)
+            draw_key_row(mut v, "sp", "space", "play / pause", key_style, desc_style)
+            draw_key_row(mut v, "pn", ", .", "previous / next", key_style, desc_style)
+            draw_key_row(mut v, "sk", "< >", "skip 10s", key_style, desc_style)
+            draw_key_row(mut v, "vl", "- =", "volume", key_style, desc_style)
+            draw_key_row(mut v, "fd", "/", "find", key_style, desc_style)
+            draw_key_row(mut v, "lk", "l", "like", key_style, desc_style)
+            draw_key_row(mut v, "ed", "e", "edit", key_style, desc_style)
+            draw_key_row(mut v, "es", "esc", "back (pages, search)", key_style, desc_style)
+            draw_key_row(mut v, "st", "h", "settings", key_style, desc_style)
+            draw_key_row(mut v, "qt", "q", "quit", key_style, desc_style)
+        }
+    }
+}

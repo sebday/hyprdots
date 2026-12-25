@@ -1,0 +1,377 @@
+namespace bar
+
+priv fn radar_pow2(z: i64) -> f64 {
+    let p: f64 = 1.0
+    let i: i64 = 0
+    while i < z {
+        p = p * 2.0
+        i += 1
+    }
+    p
+}
+
+priv fn radar_lon_tile(lon: f64, zoom: i64) -> f64 {
+    ((lon + 180.0) / 360.0) * radar_pow2(zoom)
+}
+
+priv fn radar_lat_tile(lat: f64, zoom: i64) -> f64 {
+    let rad = (lat * 3.141592653589793) / 180.0
+    let sec = 1.0 / std.f64.cos(rad)
+    let merc = std.f64.ln(std.f64.tan(rad) + sec)
+    ((1.0 - merc / 3.141592653589793) / 2.0) * radar_pow2(zoom)
+}
+
+priv fn radar_project(lat: f64, lon: f64, olat: f64, olon: f64, w: f32, h: f32, zoom: i64) -> (f32, f32) {
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let x = (radar_lon_tile(lon, zoom) - radar_lon_tile(olon, zoom)) * wf + wf * 0.5
+    let y = (radar_lat_tile(lat, zoom) - radar_lat_tile(olat, zoom)) * wf + hf * 0.5
+    (x.to_f32(), y.to_f32())
+}
+
+priv fn paint_radar_overlay(mut c: ui.canvas.Ctx, radar: RadarSnapshot, has_img: bool, pal: theme.Palette) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    if w <= 2.0 || h <= 2.0 { return }
+
+    c.set_clip(ui.Rect.new(0.0, 0.0, w, h))
+
+    if !has_img {
+        let bg = ui.Color.over_srgb(pal.mantle, ui.Color.from_rgb(0u32, 1.0), 0.28)
+        c.tri_solid(ui.canvas.Pt { x: 0.0, y: 0.0 }, ui.canvas.Pt { x: w, y: 0.0 }, ui.canvas.Pt { x: w, y: h }, bg, 0u32)
+        c.tri_solid(ui.canvas.Pt { x: 0.0, y: 0.0 }, ui.canvas.Pt { x: w, y: h }, ui.canvas.Pt { x: 0.0, y: h }, bg, 0u32)
+    }
+
+    let tile_m = (std.f64.cos((radar.lat * 3.141592653589793) / 180.0) * 40075016.686) / radar_pow2(radar.zoom)
+    let mpp = tile_m / w.to_f64()
+    let cx = w * 0.5
+    let cy = h * 0.5
+    if mpp > 0.0 {
+        let ring_st = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(pal.fg, 0.24) }
+        let kms: Vec<f64> = [25000.0, 50000.0, 100000.0]
+        let ki: u64 = 0u64
+        while ki < kms.len() {
+            let rad = (kms[ki] / mpp).to_f32()
+            c.arc(ui.canvas.Pt { x: cx, y: cy }, rad, 0.0, 6.2831853, ring_st)
+            ki += 1u64
+        }
+    }
+
+    let cross_st = ui.canvas.StrokeStyle { width: 1.5, ink: pal.accent }
+    c.line(ui.canvas.Pt { x: cx - 4.0, y: cy }, ui.canvas.Pt { x: cx + 4.0, y: cy }, cross_st)
+    c.line(ui.canvas.Pt { x: cx, y: cy - 4.0 }, ui.canvas.Pt { x: cx, y: cy + 4.0 }, cross_st)
+
+    let town_lats: Vec<f64> = [52.9548, 52.6369, 52.4862, 53.3811]
+    let town_lons: Vec<f64> = [-1.1505, -1.1398, -1.8904, -1.4701]
+    let ti: u64 = 0u64
+    while ti < town_lats.len() {
+        let (tx, ty) = radar_project(town_lats[ti], town_lons[ti], radar.lat, radar.lon, w, h, radar.zoom)
+        if tx >= 16.0 && tx <= w - 16.0 && ty >= 12.0 && ty <= h - 12.0 {
+            let dot = ui.Color.with_alpha(pal.fg, 0.90)
+            c.tri_solid(ui.canvas.Pt { x: tx - 2.0, y: ty - 2.0 }, ui.canvas.Pt { x: tx + 2.0, y: ty - 2.0 }, ui.canvas.Pt { x: tx + 2.0, y: ty + 2.0 }, dot, 0u32)
+            c.tri_solid(ui.canvas.Pt { x: tx - 2.0, y: ty - 2.0 }, ui.canvas.Pt { x: tx + 2.0, y: ty + 2.0 }, ui.canvas.Pt { x: tx - 2.0, y: ty + 2.0 }, dot, 0u32)
+        }
+        ti += 1u64
+    }
+    c.clear_clip()
+}
+
+priv fn draw_weather_popout(mut v: ui.View<Msg>, s: BarState) {
+    let pal = s.pal
+    let sub_hdr = v.style(theme.fieldset_label_style(pal))
+    let stat_val = v.style(theme.text_style(pal.fg, theme.TYPE_META, true))
+    let fc_icon_st = v.style(theme.icon_style(pal.fg, theme.ICON_LG))
+    let fc_hi_st = v.style(theme.text_style(pal.fg, theme.TYPE_TITLE, true))
+    let fc_lo_st = v.style(theme.text_style(pal.muted, theme.TYPE_TITLE, true))
+    let home_lbl_st = v.style(theme.text_style(pal.blue, theme.TYPE_LABEL, true))
+    let town_lbl_st = v.style(theme.text_style(pal.fg, theme.TYPE_MICRO, false))
+
+    let loc_label = if s.weather.location.len() > 0u64 { s.weather.location.clone() } else { "Local" }
+    let cur_icon = weather_icon(s.weather.weather_code, s.weather.is_day)
+    let temp_s = if s.weather.ok { "${s.weather.temp_c}" } else { "--" }
+    let feels_s = if s.weather.ok { "${s.weather.feels_c}" } else { "--" }
+    let wind_s = if s.weather.ok { "${s.weather.wind_kmh}" } else { "--" }
+    let humid_s = if s.weather.ok { "${s.weather.humidity}%" } else { "--" }
+    let rise_s = if s.weather.sunrise.len() > 0u64 { s.weather.sunrise.clone() } else { "--:--" }
+    let set_s = if s.weather.sunset.len() > 0u64 { s.weather.sunset.clone() } else { "--:--" }
+
+    v.col("w_pop", ui.Box { w: .Fill, h: .Fill, gap: theme.SECTION_GAP }) { mut v =>
+        let today_pad = ui.Insets { left: theme.SPACE_MD, top: theme.SPACE_MD, right: theme.SPACE_MD, bottom: theme.CARD_GAP, specified: true }
+        let today_frame_st = v.style(theme.fieldset_frame_style(pal, today_pad, false))
+        v.stack("today_fs", ui.Box { w: .Fill, h: .Fixed(116.0) }) { mut v =>
+            v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: theme.fieldset_wrap_pad() }) { mut v =>
+                v.col("frame", ui.Box { style: today_frame_st, w: .Fill, h: .Fill, gap: theme.ROW_GAP, justify: .Center }) { mut v =>
+                    v.row("r1", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                        v.col("c1", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: theme.SPACE_XXS }) { mut v =>
+                            v.text("l", loc_label, sub_hdr)
+                            theme.kpi_with_unit<Msg>(mut v, "v", cur_icon, temp_s, "°C", 1.0, pal.blue)
+                        }
+                        v.col("c2", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: theme.SPACE_XXS }) { mut v =>
+                            v.text("l", "Feels", sub_hdr)
+                            theme.kpi_with_unit<Msg>(mut v, "v", "", feels_s, "°C", 1.0, pal.orange)
+                        }
+                        v.col("c3", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: theme.SPACE_XXS }) { mut v =>
+                            v.text("l", "Wind", sub_hdr)
+                            theme.kpi_with_unit<Msg>(mut v, "v", "", wind_s, "km/h", theme.RADIUS_XS, pal.green)
+                        }
+                    }
+                    v.row("r2", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                        v.col("c1", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: theme.SPACE_XXS }) { mut v =>
+                            v.text("l", "Humidity", sub_hdr)
+                            v.text("v", humid_s, stat_val)
+                        }
+                        v.col("c2", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: theme.SPACE_XXS }) { mut v =>
+                            v.text("l", "Sunrise", sub_hdr)
+                            v.text("v", rise_s, stat_val)
+                        }
+                        v.col("c3", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: theme.SPACE_XXS }) { mut v =>
+                            v.text("l", "Sunset", sub_hdr)
+                            v.text("v", set_s, stat_val)
+                        }
+                    }
+                }
+            }
+            theme.fieldset_legend<Msg>(mut v, "Today", pal)
+        }
+
+        let fc_pad = ui.Insets { left: theme.SPACE_MD, top: theme.CARD_GAP, right: theme.SPACE_MD, bottom: theme.SPACE_SM, specified: true }
+        let fc_frame_st = v.style(theme.fieldset_frame_style(pal, fc_pad, false))
+        v.row("fc_row", ui.Box { w: .Fill, h: .Fixed(theme.STAT_BOX_H), gap: theme.CARD_GAP }) { mut v =>
+            let di: u64 = 0u64
+            while di < 3u64 {
+                let d_title = if di < s.weather.days.len() { s.weather.days[di].day_name.clone() } else { "---" }
+                let d_ic = if di < s.weather.days.len() { weather_icon(s.weather.days[di].weather_code, true) } else { "" }
+                let d_hi = if di < s.weather.days.len() { "${s.weather.days[di].max_c}°" } else { "--°" }
+                let d_lo = if di < s.weather.days.len() { "${s.weather.days[di].min_c}°" } else { "--°" }
+                v.stack("fc_${di}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: theme.fieldset_wrap_pad() }) { mut v =>
+                        v.col("frame", ui.Box { style: fc_frame_st, w: .Fill, h: .Fill, gap: theme.SPACE_XS, align: .Center, justify: .Center }) { mut v =>
+                            v.text("ic", d_ic, fc_icon_st)
+                            v.row("hl", ui.Box { w: .Hug, h: .Hug, gap: theme.ROW_GAP, align: .Center }) { mut v =>
+                                v.text("hi", d_hi, fc_hi_st)
+                                v.text("lo", d_lo, fc_lo_st)
+                            }
+                        }
+                    }
+                    theme.fieldset_legend<Msg>(mut v, d_title, pal)
+                }
+                di += 1u64
+            }
+        }
+
+        let radar = s.radar
+        let vw = v.width()
+        let vh = v.height()
+        let avail_w_raw = vw - (theme.PANEL_PAD * 2.0) - (theme.SPACE_MD * 2.0) - 4.0
+        let avail_h_raw = vh - (theme.PANEL_PAD * 2.0) - 116.0 - theme.STAT_BOX_H - (theme.SECTION_GAP * 2.0) - 32.0
+        let avail_w = if avail_w_raw > 180.0 { avail_w_raw } else { 180.0 }
+        let avail_h = if avail_h_raw > 135.0 { avail_h_raw } else { 135.0 }
+        let map_w: f32 = avail_w
+        let map_h: f32 = if avail_h > avail_w { avail_w } else { avail_h }
+        let home_name = if s.weather.location.len() > 0u64 { s.weather.location.clone() } else { "Derby" }
+        let map_bg = ui.Color.over_srgb(pal.mantle, ui.Color.from_rgb(0u32, 1.0), 0.28)
+        let map_clip_st = v.style(ui.Style { clip_children: true, radius: theme.RADIUS_XS, bg: .Some(map_bg) })
+        let rimg_opt = s.radar_img
+        let has_img = !rimg_opt.is_none()
+
+        let g_rd = theme.open_fieldset<Msg>(mut v, "rad_fs", 0.0, true, pal)
+        v.col("mwrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.stack("rmap", ui.Box { style: map_clip_st, w: .Fixed(map_w), h: .Fixed(map_h) }) { mut v =>
+                match rimg_opt {
+                    .Some(img_id) => { v.image("rimg", ui.Size { w: map_w, h: map_h }, img_id) },
+                    .None => {},
+                }
+                v.canvas_static("rcv", ui.Size { w: map_w, h: map_h }) { mut c =>
+                    paint_radar_overlay(mut c, radar, has_img, pal)
+                }
+                let hx = map_w * 0.5 + theme.SPACE_SM
+                let hy = map_h * 0.5 - theme.SPACE_SM
+                v.row("thome", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: hx, top: hy, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                    v.text("n", home_name, home_lbl_st)
+                }
+                let t_names: Vec<str> = ["Nottingham", "Leicester", "Birmingham", "Sheffield"]
+                let t_lats: Vec<f64> = [52.9548, 52.6369, 52.4862, 53.3811]
+                let t_lons: Vec<f64> = [-1.1505, -1.1398, -1.8904, -1.4701]
+                let ti: u64 = 0u64
+                while ti < t_names.len() {
+                    let (tx, ty) = radar_project(t_lats[ti], t_lons[ti], radar.lat, radar.lon, map_w, map_h, radar.zoom)
+                    if tx >= 16.0 && tx <= map_w - 70.0 && ty >= 12.0 && ty <= map_h - 16.0 {
+                        let lx = tx + 5.0
+                        let ly = ty - theme.SPACE_SM
+                        v.row("tw_${ti}", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: lx, top: ly, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                            v.text("n", t_names[ti].clone(), town_lbl_st)
+                        }
+                    }
+                    ti += 1u64
+                }
+            }
+        }
+        theme.close_fieldset<Msg>(mut v, move g_rd, "Radar", pal)
+    }
+}
+
+priv fn market_y_bounds(bars: Vec<OhlcBar>, is_btc: bool) -> (f64, f64, f64) {
+    let lo: f64 = 1000000000.0
+    let hi: f64 = 0.0
+    let i: u64 = 0u64
+    while i < bars.len() {
+        if bars[i].low < lo { lo = bars[i].low }
+        if bars[i].high > hi { hi = bars[i].high }
+        i += 1u64
+    }
+    if hi <= lo || hi <= 0.0 {
+        return if is_btc { (30000.0, 70000.0, 10000.0) } else { (100.0, 180.0, 20.0) }
+    }
+    let step: f64 = if is_btc { 10000.0 } else if hi - lo > 80.0 { 25.0 } else { 20.0 }
+    let min_v = ((lo / step).to_i64() - 1).to_f64() * step
+    let max_v = ((hi / step).to_i64() + 1).to_f64() * step
+    let safe_min = if min_v < 0.0 { 0.0 } else { min_v }
+    let safe_max = if max_v <= safe_min + step { safe_min + step * 4.0 } else { max_v }
+    (safe_min, safe_max, step)
+}
+
+priv fn format_y_tick(val: f64, is_btc: bool) -> str {
+    let v = (val + 0.5).to_i64()
+    let dl = "$"
+    if is_btc && v >= 1000 { return "${dl}${v / 1000}k" }
+    "${dl}${v}"
+}
+
+priv fn paint_candlesticks(mut c: ui.canvas.Ctx, bars: Vec<OhlcBar>, lo: f64, hi: f64, pal: theme.Palette) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    if w <= 4.0 || h <= 4.0 || hi <= lo { return }
+    c.set_clip(ui.Rect.new(0.0, 0.0, w, h))
+
+    let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(pal.fg, 0.12) }
+    let g: i64 = 0
+    while g < 5 {
+        let gy = 4.0 + (h - 8.0) * (g.to_f32() / 4.0)
+        c.line(ui.canvas.Pt { x: 0.0, y: gy }, ui.canvas.Pt { x: w, y: gy }, grid_st)
+        g += 1
+    }
+
+    let n = bars.len()
+    if n == 0u64 { return }
+    let span = hi - lo
+    let slot = w / n.to_f32()
+    let bw_raw = slot * 0.56
+    let bw = if bw_raw < 2.5 { 2.5 } else if bw_raw > 9.0 { 9.0 } else { bw_raw }
+    let up_col = pal.magenta
+    let dn_col = pal.accent
+
+    let i: u64 = 0u64
+    while i < n {
+        let b = bars[i]
+        let up = b.close >= b.open
+        let col = if up { up_col } else { dn_col }
+        let cx = (i.to_f32() + 0.5) * slot
+        let y_hi = 4.0 + (h - 8.0) * (1.0 - ((b.high - lo) / span).to_f32())
+        let y_lo = 4.0 + (h - 8.0) * (1.0 - ((b.low - lo) / span).to_f32())
+        let y_op = 4.0 + (h - 8.0) * (1.0 - ((b.open - lo) / span).to_f32())
+        let y_cl = 4.0 + (h - 8.0) * (1.0 - ((b.close - lo) / span).to_f32())
+        let top = if y_op < y_cl { y_op } else { y_cl }
+        let bot_raw = if y_op > y_cl { y_op } else { y_cl }
+        let bot = if bot_raw - top < 1.5 { top + 1.5 } else { bot_raw }
+
+        c.line(ui.canvas.Pt { x: cx, y: y_hi }, ui.canvas.Pt { x: cx, y: y_lo }, ui.canvas.StrokeStyle { width: 1.2, ink: col })
+        let x0 = cx - bw * 0.5
+        let x1 = cx + bw * 0.5
+        c.tri_solid(ui.canvas.Pt { x: x0, y: top }, ui.canvas.Pt { x: x1, y: top }, ui.canvas.Pt { x: x1, y: bot }, col, 0u32)
+        c.tri_solid(ui.canvas.Pt { x: x0, y: top }, ui.canvas.Pt { x: x1, y: bot }, ui.canvas.Pt { x: x0, y: bot }, col, 0u32)
+        i += 1u64
+    }
+}
+
+priv fn draw_market_popout(mut v: ui.View<Msg>, s: BarState, is_btc: bool) {
+    let pal = s.pal
+    let m = if is_btc { s.btc_market } else { s.spcx_market }
+    let glyph = if is_btc { "󰠓" } else { "󰘚" }
+    let qty_lbl = if is_btc { "BTC" } else { "Shares" }
+    let dl = "$"
+    let price_s = if m.price > 0.0 {
+        if is_btc { "${dl}${format_commas_i64((m.price + 0.5).to_i64())}" } else { "${dl}${(m.price + 0.5).to_i64()}" }
+    } else { "—" }
+    let val_s = if m.value_gbp > 0.0 { "£${format_commas_i64((m.value_gbp + 0.5).to_i64())}" } else { "—" }
+    let qty_s = if m.qty > 0.0 { format_qty_fixed(m.qty, if is_btc { 3 } else { 2 }) } else { "—" }
+    let pl_s = if m.ok { format_signed_pct2(m.upnl_pct) } else { "—" }
+    let pl_col = if m.upnl_pct > 0.05 { pal.green } else if m.upnl_pct < -0.05 { pal.urgent } else { pal.fg }
+
+    let (y_lo, y_hi, _) = market_y_bounds(m.bars, is_btc)
+    let chart_frame = v.style(theme.fieldset_frame_style(pal, ui.Insets.all(theme.SPACE_MD), false))
+    let axis_st = v.style(theme.muted_style(pal, theme.TYPE_MICRO))
+    let sec_lbl_st = v.style(theme.fieldset_label_style(pal))
+    let news_row_st = v.style(theme.list_row_style(pal, true))
+    let news_t_st = v.style(theme.body_style(pal, true))
+    let news_s_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+
+    let avail_cw = v.width() - (theme.PANEL_PAD * 2.0) - 66.0
+    let chart_w = if avail_cw > 200.0 { avail_cw } else { 200.0 }
+    let chart_h: f32 = 132.0
+    let bars_c = m.bars
+
+    v.col("mkt_pop", ui.Box { w: .Fill, h: .Hug, gap: theme.SECTION_GAP }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            theme.panel_header_left<Msg>(mut v, "hl", glyph, m.symbol.clone(), m.source.clone(), pal)
+        }
+
+        v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+            let p_pt: f32 = if price_s.len() > 5u64 { theme.TYPE_TRACK } else { theme.TYPE_KPI_SM }
+            let v_pt: f32 = if val_s.len() > 5u64 { theme.TYPE_TRACK } else { theme.TYPE_KPI_SM }
+            theme.fieldset_stat<Msg>(mut v, "mk_p", "Price", price_s, pal.accent, theme.COMPACT_STAT_H, p_pt, pal)
+            theme.fieldset_stat<Msg>(mut v, "mk_v", "Value", val_s, pal.fg, theme.COMPACT_STAT_H, v_pt, pal)
+            theme.fieldset_stat<Msg>(mut v, "mk_q", qty_lbl, qty_s, pal.fg, theme.COMPACT_STAT_H, theme.TYPE_KPI_SM, pal)
+            theme.fieldset_stat<Msg>(mut v, "mk_pl", "P/L", pl_s, pl_col, theme.COMPACT_STAT_H, theme.TYPE_TITLE, pal)
+        }
+
+        v.col("ch_card", ui.Box { style: chart_frame, w: .Fill, h: .Hug, gap: theme.ROW_GAP }) { mut v =>
+            v.row("ch_mid", ui.Box { w: .Fill, h: .Fixed(chart_h), gap: theme.ROW_GAP, align: .Center }) { mut v =>
+                v.col("y_ax", ui.Box { w: .Fixed(38.0), h: .Fill, justify: .SpaceBetween, align: .End }) { mut v =>
+                    let yi: i64 = 0
+                    while yi < 5 {
+                        let yv = y_hi - (y_hi - y_lo) * (yi.to_f64() / 4.0)
+                        v.text("y_${yi}", format_y_tick(yv, is_btc), axis_st)
+                        yi += 1
+                    }
+                }
+                v.canvas_static("candles", ui.Size { w: chart_w, h: chart_h }) { mut c =>
+                    paint_candlesticks(mut c, bars_c, y_lo, y_hi, pal)
+                }
+            }
+            if m.bars.len() >= 5u64 {
+                let n = m.bars.len()
+                let d0 = format_market_date(m.bars[n / 6u64].date)
+                let d1 = format_market_date(m.bars[n / 3u64].date)
+                let d2 = format_market_date(m.bars[n / 2u64].date)
+                let d3 = format_market_date(m.bars[(n * 2u64) / 3u64].date)
+                let d4 = format_market_date(m.bars[n - 1u64].date)
+                v.row("x_ax", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 44.0, top: 0.0, right: theme.SPACE_XXS, bottom: 0.0, specified: true }, justify: .SpaceBetween }) { mut v =>
+                    v.text("x0", d0, axis_st)
+                    v.text("x1", d1, axis_st)
+                    v.text("x2", d2, axis_st)
+                    v.text("x3", d3, axis_st)
+                    v.text("x4", d4, axis_st)
+                }
+            }
+        }
+
+        if m.news.len() > 0u64 {
+            v.col("news", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_XXS }) { mut v =>
+                v.text("nh", "News", sec_lbl_st)
+                let ni: u64 = 0u64
+                while ni < m.news.len() {
+                    let it = m.news[ni]
+                    let u = it.url.clone()
+                    v.row("nw_${ni}", ui.Box { style: news_row_st, w: .Fill, h: .Hug, gap: theme.CARD_GAP, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        if u.len() > 0u64 {
+                            v.on_click(Msg.OpenUrl { url: u })
+                        }
+                        v.text("nt", theme.truncate_utf8(it.title, 32u64), news_t_st)
+                        v.text("ns", theme.truncate_utf8(it.source, 14u64), news_s_st)
+                    }
+                    ni += 1u64
+                }
+            }
+        }
+    }
+}

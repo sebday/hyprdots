@@ -1,0 +1,9 @@
+Package {
+    name: "evoctl"
+    version: "0.1.0"
+    entry: "evoctl.main"
+    deps: [
+        Dep { name: "core", source: .Path { path: "../core" } }
+    ]
+    test_deps: []
+}

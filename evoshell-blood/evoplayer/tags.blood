@@ -1,0 +1,421 @@
+namespace evoplayer
+
+priv fn parse_tag_items(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let unified = raw.replace(";", ",")
+    for part in unified.split(",") {
+        let trimmed = part.trim()
+        if trimmed.len() > 0 {
+            out.push(trimmed)
+        }
+    }
+    out
+}
+
+priv fn remove_tag_from(raw: str, target: str) -> str {
+    let want = std.text.lower(target.trim())
+    let kept: Vec<str> = []
+    for item in parse_tag_items(raw) {
+        if std.text.lower(item) != want {
+            kept.push(item.clone())
+        }
+    }
+    std.text.join(kept, ", ")
+}
+
+priv fn elide_middle(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) -> str {
+    if text.len() == 0 || max_w <= 24.0 {
+        return text.clone()
+    }
+    if v.measure_text(text, font) <= max_w {
+        return text.clone()
+    }
+    let dots = "…"
+    let dots_w = v.measure_text(dots, font)
+    let budget = max_w - dots_w
+    if budget <= 8.0 {
+        return dots
+    }
+    let tail_budget = budget * 0.45
+    let head_budget = budget - tail_budget
+    // Find head prefix that fits in head_budget
+    let head_end: u64 = 0
+    loop (i: u64 = 1) {
+        if i > text.len() {
+            break
+        }
+        let b = utf8_floor(text, i)
+        if b > head_end {
+            if v.measure_text(text[0..b].clone(), font) <= head_budget {
+                head_end = b
+            } else {
+                break
+            }
+        }
+        continue(i + 1)
+    }
+    // Find tail suffix that fits in tail_budget
+    let tail_start = text.len()
+    loop (step: u64 = 1) {
+        if step >= text.len() {
+            break
+        }
+        let cand = utf8_floor(text, text.len() - step)
+        if cand <= head_end {
+            break
+        }
+        if cand < tail_start {
+            if v.measure_text(text[cand..text.len()].clone(), font) <= tail_budget {
+                tail_start = cand
+            } else {
+                break
+            }
+        }
+        continue(step + 1)
+    }
+    let out = text[0..head_end].clone()
+    out.push(dots)
+    if tail_start < text.len() {
+        out.push(text[tail_start..text.len()])
+    }
+    out
+}
+
+priv fn draw_tag_field(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: str,
+    label_style: ui.StyleId,
+    input_style: ui.StyleId,
+    on_edit: |move str| -> Msg,
+) {
+    v.col("tf-$key", ui.Box { gap: 5.0, w: ui.Sizing.Fill }) { mut v =>
+        v.text("tfl-$key", label, label_style)
+        v.field(key, "", value, ui.FieldSpec { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 38.0 }, style: input_style }, on_edit)
+    }
+}
+
+priv fn draw_chip_rows(
+    mut v: ui.View<Msg>,
+    prefix: str,
+    items: Vec<str>,
+    selected_lower: str,
+    max_w: f32,
+    chip_off: ui.StyleId,
+    chip_on: ui.StyleId,
+    make_msg: |move str| -> Msg,
+) {
+    let font = ui_font(12.0)
+    let idx: u64 = 0
+    let row_i: u64 = 0
+    loop {
+        if idx >= items.len() {
+            break
+        }
+        let row_items: Vec<str> = []
+        let used: f32 = 0.0
+        loop {
+            if idx >= items.len() {
+                break
+            }
+            let w = v.measure_text(items[idx], font) + 22.0
+            if row_items.len() > 0 && used + w > max_w {
+                break
+            }
+            row_items.push(items[idx].clone())
+            used += w + 6.0
+            idx += 1
+        }
+        v.row("$prefix-r-$row_i", ui.Box { gap: 6.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+            loop (k: u64 = 0) {
+                if k >= row_items.len() {
+                    break
+                }
+                let name = row_items[k].clone()
+                let is_on = selected_lower.len() > 0 && std.text.lower(name) == selected_lower
+                v.button_styled("$prefix-$row_i-$k", name.clone(), if is_on { chip_on } else { chip_off }, make_msg(move name))
+                continue(k + 1)
+            }
+        }
+        row_i += 1
+    }
+}
+
+/// Renders the floating Quickshell-style tag editor modal over a dimmed backdrop.
+fn draw_tag_modal(s: Model, mut v: ui.View<Msg>, vw: f32, vh: f32) {
+    let t = s.theme
+    let fg = c_solid(t.fg)
+    let bg = c_solid(t.bg)
+    let mantle = c_solid(t.mantle)
+    let muted = c_solid(t.muted)
+    let good = c_solid(t.good)
+    let accent = c_solid(t.accent)
+    let liked = c_solid(t.liked)
+
+    let card_w = fmin(444.0, fmax(300.0, vw - 32.0))
+    let card_max_h = fmax(260.0, vh - 36.0)
+    let inner_w = fmax(220.0, card_w - 40.0)
+    let single = s.tag_mode == "single"
+
+    let backdrop_style = v.style(ui.Style {
+        overlay: true,
+        blocks_input: true,
+        ..ui.Style.plain().with_bg(ui.Color.srgb(4, 3, 5, 0.62))
+    })
+    let card_surface = v.style(ui.Style {
+        clip_children: true,
+        border_w: 1.0,
+        border: Option.Some(c_alpha(t.fg, 0.11)),
+        shadow_blur: 28.0,
+        shadow_dy: 10.0,
+        shadow_alpha: 0.50,
+        ..ui.Style.plain().with_bg(c_alpha(t.bg, 0.99)).with_radius(14.0)
+    })
+    let card_pad = v.style(ui.Style.plain().with_pad(ui.Insets { left: 20.0, top: 18.0, right: 20.0, bottom: 18.0, specified: true }))
+    let art_clip = v.style(ui.Style {
+        clip_children: true,
+        animate: true,
+        pressed_opacity: Option.Some(0.84),
+        ..ui.Style.plain().with_bg(mantle).with_radius(10.0)
+    })
+    let art_ph = v.style(ui.Style.plain().with_bg(mantle).with_radius(10.0))
+    let label_st = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(12.0)))
+    let file_st = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(11.5)))
+    let heading_st = v.style(ui.Style.plain().with_color(fg).with_font(ui_font_bold(16.0)))
+    let field_bg = c_solid(t.surface)
+    let field_hover = c_mix(t.surface, t.fg, 0.06)
+    let pill_hover = c_mix(t.surface, t.fg, 0.11)
+    let pill_press = c_mix(t.surface, t.fg, 0.18)
+    let field_base = ui.Style.plain().with_color(fg).with_bg(field_bg).with_hover_bg(field_hover).with_pressed_bg(field_bg).with_radius(8.0).with_font(ui_font(14.0)).with_pad_xy(12.0, 8.0)
+    let input_st = v.style(ui.Style {
+        caret_ink: Option.Some(fg),
+        border_w: 1.0,
+        border: Option.Some(c_alpha(t.fg, 0.08)),
+        hover_border: Option.Some(c_alpha(t.fg, 0.16)),
+        pressed_border: Option.Some(accent),
+        ..field_base
+    })
+    let year_field_base = ui.Style.plain().with_color(fg).with_bg(field_bg).with_hover_bg(field_hover).with_pressed_bg(field_bg).with_radius(11.0).with_font(ui_font(12.0)).with_pad_xy(10.0, 4.0)
+    let year_input_st = v.style(ui.Style {
+        caret_ink: Option.Some(fg),
+        border_w: 1.0,
+        border: Option.Some(ui.Color.clear()),
+        pressed_border: Option.Some(accent),
+        ..year_field_base
+    })
+    let pill_btn = v.style(ui.Style {
+        animate: true,
+        pressed_opacity: Option.Some(0.76),
+        ..ui.Style.plain().with_color(fg).with_bg(field_bg).with_hover_bg(pill_hover).with_pressed_bg(pill_press).with_radius(11.0).with_font(ui_font(12.0)).with_pad_xy(10.0, 4.0)
+    })
+    let pill_btn_on = v.style(ui.Style {
+        animate: true,
+        border_w: 1.0,
+        border: Option.Some(accent),
+        pressed_opacity: Option.Some(0.78),
+        ..ui.Style.plain().with_color(accent).with_bg(c_alpha(t.accent, 0.16)).with_hover_bg(c_alpha(t.accent, 0.24)).with_radius(11.0).with_font(ui_font(12.0)).with_pad_xy(10.0, 4.0)
+    })
+    let plus_btn = v.style(ui.Style {
+        animate: true,
+        pressed_opacity: Option.Some(0.74),
+        ..ui.Style.plain().with_bg(field_bg).with_hover_bg(pill_hover).with_pressed_bg(pill_press).with_radius(12.0)
+    })
+    let plus_glyph = v.style(ui.Style { inherit_hover: true, ..ui.Style.plain().with_color(fg).with_font(ui_font(13.0)) })
+    let close_hit = v.style(ui.Style {
+        animate: true,
+        pressed_opacity: Option.Some(0.72),
+        ..ui.Style.plain().with_bg(ui.Color.clear()).with_hover_bg(c_alpha(t.fg, 0.12)).with_pressed_bg(c_alpha(t.fg, 0.22)).with_radius(12.0)
+    })
+    let close_glyph = v.style(ui.Style { inherit_hover: true, ..ui.Style.plain().with_color(muted).with_hover_color(fg).with_font(ui_font(14.0)) })
+    let open_btn = v.style(ui.Style {
+        animate: true,
+        border_w: 1.0,
+        border: Option.Some(ui.Color.clear()),
+        pressed_border: Option.Some(bg),
+        pressed_opacity: Option.Some(0.78),
+        ..ui.Style.plain().with_color(fg).with_bg(field_bg).with_hover_bg(pill_hover).with_pressed_bg(c_mix(t.surface, t.bg, 0.25)).with_radius(8.0).with_font(ui_font(12.5)).with_pad_xy(14.0, 7.0)
+    })
+    let del_btn = v.style(ui.Style {
+        animate: true,
+        border_w: 1.0,
+        border: Option.Some(ui.Color.clear()),
+        pressed_border: Option.Some(bg),
+        pressed_opacity: Option.Some(0.78),
+        ..ui.Style.plain().with_color(liked).with_bg(c_alpha(t.liked, 0.13)).with_hover_bg(c_alpha(t.liked, 0.22)).with_pressed_bg(c_alpha(t.liked, 0.30)).with_radius(8.0).with_font(ui_font(12.5)).with_pad_xy(14.0, 7.0)
+    })
+    let del_armed_btn = v.style(ui.Style {
+        animate: true,
+        border_w: 1.0,
+        border: Option.Some(ui.Color.clear()),
+        pressed_border: Option.Some(bg),
+        pressed_opacity: Option.Some(0.80),
+        ..ui.Style.plain().with_color(on_fill(t.liked, t)).with_bg(liked).with_hover_bg(c_mix(t.liked, t.fg, 0.16)).with_radius(8.0).with_font(ui_font_bold(12.5)).with_pad_xy(14.0, 7.0)
+    })
+    let save_btn = v.style(ui.Style {
+        animate: true,
+        border_w: 1.5,
+        border: Option.Some(ui.Color.clear()),
+        pressed_border: Option.Some(bg),
+        pressed_opacity: Option.Some(0.84),
+        ..ui.Style.plain().with_color(on_fill(t.good, t)).with_bg(good).with_hover_bg(c_mix(t.good, t.fg, 0.16)).with_pressed_bg(c_mix(t.good, t.bg, 0.18)).with_radius(8.0).with_font(ui_font_bold(13.0)).with_pad_xy(16.0, 7.0)
+    })
+
+    v.stack("tag-overlay", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, style: backdrop_style }) { mut v =>
+        v.rect("tag-dismiss", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill })
+        v.on_click(Msg.CloseTags)
+        v.col("tag-center", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, align: ui.Align.Center, justify: ui.Justify.Center }) { mut v =>
+            v.stack("tag-card", ui.Box { w: ui.Sizing.Fixed { pt: card_w }, h: ui.Sizing.Hug, max_h: card_max_h, style: card_surface }) { mut v =>
+                v.rect("tag-shield", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill })
+                v.on_click(Msg.TagNoop)
+                v.col("tag-body", ui.Box { gap: 13.0, w: ui.Sizing.Fill, h: ui.Sizing.Hug, style: card_pad }) { mut v =>
+                    if single {
+                        let meta_w = fmax(120.0, inner_w - 132.0 - 14.0 - 28.0)
+                        v.row("tag-head", ui.Box { gap: 14.0, w: ui.Sizing.Fill, align: ui.Align.Start }) { mut v =>
+                            let art_img = if !s.tag_art_img.is_none() {
+                                s.tag_art_img
+                            } else if s.tag_path == s.path && !s.cover.is_none() {
+                                s.cover
+                            } else {
+                                ui.ImageId.none()
+                            }
+                            v.col("tag-art-hit", ui.Box { w: ui.Sizing.Fixed { pt: 132.0 }, h: ui.Sizing.Fixed { pt: 132.0 }, style: art_clip }) { mut v =>
+                                v.on_click(Msg.ToggleTagArt)
+                                if !art_img.is_none() {
+                                    v.image("tag-art-img", ui.Size { w: 132.0, h: 132.0 }, art_img)
+                                } else {
+                                    v.rect("tag-art-ph", ui.Box { w: ui.Sizing.Fixed { pt: 132.0 }, h: ui.Sizing.Fixed { pt: 132.0 }, style: art_ph })
+                                }
+                            }
+                            v.col("tag-meta", ui.Box { gap: 9.0, w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 132.0 }, justify: ui.Justify.Center }) { mut v =>
+                                v.row("tm-year", ui.Box { gap: 8.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                                    v.text_box("tml-yr", "year", ui.Sizing.Fixed { pt: 44.0 }, ui.Sizing.Hug, label_st)
+                                    v.field("tag-year", "—", s.tag_year, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 68.0 }, h: ui.Sizing.Fixed { pt: 26.0 }, style: year_input_st }, { move q => Msg.TagYear { q: q } })
+                                }
+                                v.row("tm-genre", ui.Box { gap: 8.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                                    v.text_box("tml-gen", "genre", ui.Sizing.Fixed { pt: 44.0 }, ui.Sizing.Hug, label_st)
+                                    let gen_lab = if s.tag_genre.trim().len() > 0 { s.tag_genre.trim() } else { "+" }
+                                    v.button_styled("tm-gen-btn", gen_lab, if s.tag_genre_open { pill_btn_on } else { pill_btn }, Msg.ToggleTagGenre)
+                                }
+                                v.row("tm-tags", ui.Box { gap: 6.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                                    v.text_box("tml-tag", "tag", ui.Sizing.Fixed { pt: 44.0 }, ui.Sizing.Hug, label_st)
+                                    let tag_items = parse_tag_items(s.tag_list)
+                                    let used_t: f32 = 0.0
+                                    let avail_t = fmax(48.0, meta_w - 50.0 - 30.0)
+                                    loop (ti: u64 = 0) {
+                                        if ti >= tag_items.len() {
+                                            break
+                                        }
+                                        let tw = v.measure_text(tag_items[ti], ui_font(12.0)) + 22.0
+                                        if used_t + tw > avail_t && ti > 0 {
+                                            break
+                                        }
+                                        let item_name = tag_items[ti].clone()
+                                        v.button_styled("tm-t-$ti", item_name.clone(), pill_btn, Msg.RemoveTag { name: item_name })
+                                        used_t += tw + 6.0
+                                        continue(ti + 1)
+                                    }
+                                    v.row("tm-tag-add", ui.Box { w: ui.Sizing.Fixed { pt: 24.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: plus_btn }) { mut v =>
+                                        v.on_click(Msg.ToggleTagTags)
+                                        v.text("tm-tag-plus", "+", plus_glyph)
+                                    }
+                                }
+                                let fname = file_name(s.tag_path.clone())
+                                if fname.len() > 0 {
+                                    v.text("tm-file", elide_middle(mut v, fname, ui_font(11.5), fmax(60.0, meta_w - 4.0)), file_st)
+                                }
+                            }
+                            v.row("tag-close", ui.Box { w: ui.Sizing.Fixed { pt: 24.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: close_hit }) { mut v =>
+                                v.on_click(Msg.CloseTags)
+                                v.text("tag-close-x", "×", close_glyph)
+                            }
+                        }
+                    } else {
+                        v.row("tag-scope-row", ui.Box { gap: 8.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                            let head_txt = if s.tag_scope.len() > 0 { s.tag_scope.clone() } else { "Edit tags" }
+                            v.text_box("tag-scope-hd", head_txt, ui.Sizing.Fill, ui.Sizing.Hug, heading_st)
+                            v.row("tag-close", ui.Box { w: ui.Sizing.Fixed { pt: 24.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: close_hit }) { mut v =>
+                                v.on_click(Msg.CloseTags)
+                                v.text("tag-close-x", "×", close_glyph)
+                            }
+                        }
+                    }
+
+                    if single && s.tag_art_open {
+                        v.col("tag-art-drawer", ui.Box { gap: 6.0, w: ui.Sizing.Fill }) { mut v =>
+                            v.field("tag-art", "Art path or URL", s.art_src, ui.FieldSpec { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 34.0 }, style: input_st }, { move q => Msg.TagArt { q: q } })
+                            v.row("tag-art-btns", ui.Box { gap: 6.0 }) { mut v =>
+                                v.button_styled("artpaste", "Paste", open_btn, Msg.PasteArt)
+                                v.button_styled("artset", "Set art", open_btn, Msg.SetArt)
+                                v.button_styled("artclear", "Clear", del_btn, Msg.ClearArt)
+                            }
+                        }
+                    }
+
+                    if s.tag_genre_open && (single || s.tag_mode == "album") {
+                        v.col("tag-gen-drawer", ui.Box { gap: 6.0, w: ui.Sizing.Fill }) { mut v =>
+                            v.field("tag-genre-in", "genre", s.tag_genre, ui.FieldSpec { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 34.0 }, style: input_st }, { move q => Msg.TagGenre { q: q } })
+                            if s.genre_choices.len() > 0 {
+                                draw_chip_rows(mut v, "gchip", s.genre_choices, std.text.lower(s.tag_genre.trim()), inner_w, pill_btn, pill_btn_on, { move name => Msg.PickGenre { name: name } })
+                            }
+                        }
+                    }
+
+                    if s.tag_tags_open && s.tag_mode != "many" {
+                        v.col("tag-list-drawer", ui.Box { gap: 6.0, w: ui.Sizing.Fill }) { mut v =>
+                            v.field("tag-list", "tags (comma separated)", s.tag_list, ui.FieldSpec { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 34.0 }, style: input_st }, { move q => Msg.TagList { q: q } })
+                            if s.tag_choices.len() > 0 {
+                                draw_chip_rows(mut v, "tchip", s.tag_choices, "", inner_w, pill_btn, pill_btn_on, { move name => Msg.AddTag { name: name } })
+                            }
+                        }
+                    }
+
+                    if single {
+                        draw_tag_field(mut v, "tag-title", "title", s.tag_title, label_st, input_st, { move q => Msg.TagTitle { q: q } })
+                        draw_tag_field(mut v, "tag-artist", "artist", s.tag_artist, label_st, input_st, { move q => Msg.TagArtist { q: q } })
+                    }
+                    if s.tag_mode == "field" {
+                        let tag_field = s.tag_field.clone()
+                        let field_value = if tag_field == "artist" { s.tag_artist.clone() } else if tag_field == "album" { s.tag_album.clone() } else if tag_field == "year" { s.tag_year.clone() } else if tag_field == "genre" { s.tag_genre.clone() } else { s.tag_label.clone() }
+                        draw_tag_field(mut v, "tag-field", tag_field.clone(), field_value, label_st, input_st, { move q =>
+                            if tag_field == "artist" { Msg.TagArtist { q: q } } else if tag_field == "album" { Msg.TagAlbum { q: q } } else if tag_field == "year" { Msg.TagYear { q: q } } else if tag_field == "genre" { Msg.TagGenre { q: q } } else { Msg.TagLabel { q: q } }
+                        })
+                        if tag_field == "artist" || tag_field == "album" {
+                            draw_tag_field(mut v, "tag-list-f", "tags", s.tag_list, label_st, input_st, { move q => Msg.TagList { q: q } })
+                        }
+                    } else {
+                        draw_tag_field(mut v, "tag-album", "album", s.tag_album, label_st, input_st, { move q => Msg.TagAlbum { q: q } })
+                        if single || s.tag_mode == "album" {
+                            draw_tag_field(mut v, "tag-label", "label", s.tag_label, label_st, input_st, { move q => Msg.TagLabel { q: q } })
+                        }
+                        if !single {
+                            v.row("tag-non-single-meta", ui.Box { gap: 10.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                                v.text("tm-ns-yr-l", "year", label_st)
+                                v.field("tag-year-ns", "—", s.tag_year, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 68.0 }, h: ui.Sizing.Fixed { pt: 28.0 }, style: year_input_st }, { move q => Msg.TagYear { q: q } })
+                                if s.tag_mode == "album" {
+                                    v.text("tm-ns-gen-l", "genre", label_st)
+                                    let gen_lab = if s.tag_genre.trim().len() > 0 { s.tag_genre.trim() } else { "+" }
+                                    v.button_styled("tm-ns-gen-b", gen_lab, if s.tag_genre_open { pill_btn_on } else { pill_btn }, Msg.ToggleTagGenre)
+                                    v.text("tm-ns-tag-l", "tag", label_st)
+                                    v.row("tm-ns-tag-add", ui.Box { w: ui.Sizing.Fixed { pt: 24.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: plus_btn }) { mut v =>
+                                        v.on_click(Msg.ToggleTagTags)
+                                        v.text("tm-ns-tag-p", "+", plus_glyph)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    v.row("tag-actions", ui.Box { gap: 8.0, w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 34.0 }, align: ui.Align.Center }) { mut v =>
+                        if single {
+                            v.button_styled("tagopen", "Open", open_btn, Msg.OpenTrackFolder)
+                            v.button_styled("tagdelete", if s.delete_armed { "Delete?" } else { "Delete" }, if s.delete_armed { del_armed_btn } else { del_btn }, Msg.DeleteTrack)
+                        }
+                        v.spacer("tag-act-gap", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                        v.button_styled("tagsave", "Save", save_btn, Msg.SaveTags)
+                    }
+                }
+            }
+        }
+    }
+}

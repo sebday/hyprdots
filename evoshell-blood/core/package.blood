@@ -1,0 +1,10 @@
+Package {
+    name: "core"
+    version: "0.1.0"
+    entry: "core.main"
+    deps: [
+        Dep { name: "config", source: .Path { path: "../config" } }
+        Dep { name: "proc", source: .Path { path: "../proc" } }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

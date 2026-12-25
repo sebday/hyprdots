@@ -1,0 +1,35 @@
+namespace sys
+
+test "DirWatcher watches a directory and drains events on file write" {
+    provide { std.sys.Host, SysHost } {
+        let dir = "/tmp/evo-sys-watch-test"
+        let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
+        let w = DirWatcher.open()
+        defer w.close()
+        assert w.is_open()
+        assert w.watch_dir(dir)
+        let _ = w.drain()
+
+        let path = "${dir}/ping.json"
+        let wrote = try { std.sys.write_text(path, "{\"ok\":true}")?; true } catch { _ => false }
+        assert wrote
+        let count = w.drain()
+        assert count >= 1
+        assert w.drain() == 0
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+    }
+}
+
+test "https_get rejects non-HTTPS URLs without touching network" {
+    provide { SysHost } {
+        verify.property(.{ name: "https_get_rejects_non_https", seed: 501u64, trials: 100u64 }) { mut t =>
+            let raw = t.ascii(48u64)
+            if raw.starts_with("https://") {
+                true
+            } else {
+                let r = https_get(raw, "", 100u64, 1024u64)
+                !r.ok && r.status == 0 && r.body.len() == 0u64
+            }
+        }
+    }
+}

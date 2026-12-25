@@ -1,6 +1,0 @@
-# Tools ######################
-brave-bin
-omasnap-bin
-
-# Media #####################
-photocraft-bin

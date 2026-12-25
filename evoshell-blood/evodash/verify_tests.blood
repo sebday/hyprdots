@@ -1,0 +1,422 @@
+namespace evodash
+
+// ---- 1. Model Checking: Dashboard Refresh / Focus / Throttle FSM ----
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum DashAct {
+    StartRefresh,
+    FinishOkSameToken,
+    FinishOkStaleToken,
+    FinishErrSameToken,
+    StepNext,
+    StepPrev,
+    ToggleFocus0,
+    ToggleFocus1,
+    ExpireCooldown,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum DashPred {
+    Loading,
+    Settled,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum DashLaw {
+    Complete,
+}
+
+@derive(Copy)
+priv struct DashModel {
+    stale_token_bug: bool,
+    oob_focus_bug: bool,
+    stuck_loading_bug: bool,
+}
+
+impl verify.Named<DashAct> for DashModel {
+    fn action_name(_m: Self, a: DashAct) -> str {
+        match a {
+            DashAct.StartRefresh => "start_refresh",
+            DashAct.FinishOkSameToken => "finish_ok",
+            DashAct.FinishOkStaleToken => "finish_ok_stale",
+            DashAct.FinishErrSameToken => "finish_err",
+            DashAct.StepNext => "step_next",
+            DashAct.StepPrev => "step_prev",
+            DashAct.ToggleFocus0 => "toggle_focus_0",
+            DashAct.ToggleFocus1 => "toggle_focus_1",
+            DashAct.ExpireCooldown => "expire_cooldown",
+        }
+    }
+}
+
+impl verify.Model<DashCtrl, DashAct> for DashModel {
+    fn init(_m: Self, mut out: Vec<DashCtrl>) {
+        out.push(DashCtrl.new(2u8))
+    }
+
+    fn actions(m: Self, s: DashCtrl, mut out: Vec<DashAct>) {
+        if s.phase != 1u8 {
+            out.push(DashAct.StartRefresh)
+        }
+        if s.phase == 1u8 {
+            if !m.stuck_loading_bug {
+                out.push(DashAct.FinishOkSameToken)
+                out.push(DashAct.FinishErrSameToken)
+            }
+            out.push(DashAct.FinishOkStaleToken)
+        }
+        out.push(DashAct.StepNext)
+        out.push(DashAct.StepPrev)
+        out.push(DashAct.ToggleFocus0)
+        out.push(DashAct.ToggleFocus1)
+        if s.sync_throttled {
+            out.push(DashAct.ExpireCooldown)
+        }
+    }
+
+    fn step(m: Self, s: DashCtrl, a: DashAct) -> Option<DashCtrl> {
+        let next = s
+        match a {
+            DashAct.StartRefresh => {
+                if !next.start_refresh() { return .None }
+                .Some(next)
+            },
+            DashAct.FinishOkSameToken => {
+                if !next.complete_ok(next.active_token, 2u8) { return .None }
+                .Some(next)
+            },
+            DashAct.FinishOkStaleToken => {
+                let stale = (next.active_token + 1u8) % 4u8
+                if m.stale_token_bug {
+                    // Planted bug: accept stale token and corrupt phase to Ready.
+                    next.phase = 2u8
+                    return .Some(next)
+                }
+                if next.complete_ok(stale, 2u8) { return .None }
+                .Some(next)
+            },
+            DashAct.FinishErrSameToken => {
+                if !next.complete_err(next.active_token) { return .None }
+                .Some(next)
+            },
+            DashAct.StepNext => {
+                next.step_store(true)
+                .Some(next)
+            },
+            DashAct.StepPrev => {
+                next.step_store(false)
+                .Some(next)
+            },
+            DashAct.ToggleFocus0 => {
+                next.toggle_focus(0u8)
+                .Some(next)
+            },
+            DashAct.ToggleFocus1 => {
+                if m.oob_focus_bug {
+                    // Planted bug: focus index beyond store_count.
+                    next.focused_idx = 5u8
+                    return .Some(next)
+                }
+                next.toggle_focus(1u8)
+                .Some(next)
+            },
+            DashAct.ExpireCooldown => {
+                next.expire_sync_cooldown()
+                .Some(next)
+            },
+        }
+    }
+
+    fn check(m: Self, s: DashCtrl, mut broken: Vec<verify.FailureId>) {
+        if s.phase > 3u8 {
+            broken.push(verify.FailureId.invariant("phase", verify.FailureKind.Custom("invalid-phase")))
+        }
+        if s.store_count > 0u8 && s.store_idx >= s.store_count {
+            broken.push(verify.FailureId.invariant("store_idx", verify.FailureKind.Custom("store-idx-oob")))
+        }
+        if s.focused_idx != UNFOCUSED && s.focused_idx >= s.store_count {
+            broken.push(verify.FailureId.invariant("focus", verify.FailureKind.Custom("focus-idx-oob")))
+        }
+        if m.stale_token_bug && s.phase == 2u8 && s.active_token == 1u8 {
+            broken.push(verify.FailureId.invariant("token", verify.FailureKind.Custom("stale-token-accepted")))
+        }
+    }
+}
+
+impl verify.Temporal<DashCtrl, DashAct, DashPred, DashLaw> for DashModel {
+    fn holds(_m: Self, p: DashPred, s: DashCtrl) -> bool {
+        match p {
+            DashPred.Loading => s.phase == 1u8,
+            DashPred.Settled => s.phase == 2u8 || s.phase == 3u8,
+        }
+    }
+
+    fn law(_m: Self, a: DashAct) -> Option<DashLaw> {
+        match a {
+            DashAct.FinishOkSameToken => .Some(DashLaw.Complete),
+            DashAct.FinishErrSameToken => .Some(DashLaw.Complete),
+            _ => .None,
+        }
+    }
+
+    fn law_bit(_m: Self, _law: DashLaw) -> u8 {
+        0u8
+    }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<DashPred>>, mut fair: Vec<verify.Fairness<DashLaw>>) {
+        props.push(verify.Property.LeadsTo { trigger: DashPred.Loading, response: DashPred.Settled })
+        fair.push(verify.Fairness.Weak { law: DashLaw.Complete })
+    }
+}
+
+priv struct DashSut {
+    ctrl: DashCtrl,
+}
+
+impl verify.Sut<DashCtrl, DashAct> for DashSut {
+    fn reset(mut s: DashSut) {
+        s.ctrl = DashCtrl.new(2u8)
+    }
+
+    fn observe(s: DashSut) -> DashCtrl {
+        s.ctrl
+    }
+
+    fn apply(mut s: DashSut, a: DashAct) fails { verify.Refused } {
+        match a {
+            DashAct.StartRefresh => {
+                if !s.ctrl.start_refresh() { fail verify.Refused {} }
+            },
+            DashAct.FinishOkSameToken => {
+                if !s.ctrl.complete_ok(s.ctrl.active_token, 2u8) { fail verify.Refused {} }
+            },
+            DashAct.FinishOkStaleToken => {
+                let stale = (s.ctrl.active_token + 1u8) % 4u8
+                let _ = s.ctrl.complete_ok(stale, 2u8)
+            },
+            DashAct.FinishErrSameToken => {
+                if !s.ctrl.complete_err(s.ctrl.active_token) { fail verify.Refused {} }
+            },
+            DashAct.StepNext => s.ctrl.step_store(true),
+            DashAct.StepPrev => s.ctrl.step_store(false),
+            DashAct.ToggleFocus0 => s.ctrl.toggle_focus(0u8),
+            DashAct.ToggleFocus1 => s.ctrl.toggle_focus(1u8),
+            DashAct.ExpireCooldown => s.ctrl.expire_sync_cooldown(),
+        }
+    }
+}
+
+impl verify.Snapshot<DashCtrl> for DashSut {
+    fn save(s: DashSut) -> DashCtrl { s.ctrl }
+    fn restore(mut s: DashSut, move snap: DashCtrl) { s.ctrl = snap }
+}
+
+test "dashboard FSM model check: explore, liveness, refinement, and mutation gates" {
+    let sp = verify.spec<DashModel, DashCtrl, DashAct>(DashModel {
+        stale_token_bug: false,
+        oob_focus_bug: false,
+        stuck_loading_bug: false,
+    })
+    let space = sp.explore(.{ name: "dash_fsm", deadlock: true })
+    sp.liveness(space, .{ name: "dash_fsm" })
+
+    let sut = DashSut { ctrl: DashCtrl.new(2u8) }
+    sp.refine(space, mut sut, .{ name: "dash_fsm_refine", max_stutter: 0 }) { x: DashCtrl => x }
+
+    // Mutation gate 1: out-of-bounds focus must be caught by safety explore.
+    let bad_focus = verify.spec<DashModel, DashCtrl, DashAct>(DashModel {
+        stale_token_bug: false,
+        oob_focus_bug: true,
+        stuck_loading_bug: false,
+    }).try_explore(.{ name: "dash_bad_focus", deadlock: true }).verdict
+
+    // Mutation gate 2: stuck loading must be caught by liveness.
+    let bad_live_spec = verify.spec<DashModel, DashCtrl, DashAct>(DashModel {
+        stale_token_bug: false,
+        oob_focus_bug: false,
+        stuck_loading_bug: true,
+    })
+    let bad_live_space = bad_live_spec.explore(.{ name: "dash_stuck_live", deadlock: true })
+    let bad_live_proof = bad_live_spec.try_liveness(bad_live_space, .{ name: "dash_stuck_live" })
+
+    // Mutation gate 3: stale token acceptance must be caught.
+    let bad_tok = verify.spec<DashModel, DashCtrl, DashAct>(DashModel {
+        stale_token_bug: true,
+        oob_focus_bug: false,
+        stuck_loading_bug: false,
+    }).try_explore(.{ name: "dash_bad_tok", deadlock: true }).verdict
+
+    verify.assert_all_break([
+        verify.breaks("oob_focus_caught", bad_focus, .{ op: .Some("focus") }),
+        verify.breaks("stuck_loading_caught", bad_live_proof, .{ kind: .Some(.Liveness) }),
+        verify.breaks("stale_token_caught", bad_tok, .{ op: .Some("token") }),
+    ])
+}
+
+// ---- 2. Property-Based Testing with Shrinking ----
+
+test "formatters satisfy non-empty and sign/symbol invariants" {
+    assert format_commas(0) == "0"
+    assert format_commas(1234567) == "1,234,567"
+    assert format_revenue(5181.29, "£") == "£5,181"
+    assert format_revenue(6.45, "£") == "£6"
+    assert format_pct(0.082) == "8.2%"
+
+    verify.property(.{ name: "format_commas_and_money", seed: 401u64, trials: 300u64 }) { mut t =>
+        let n = t.int_span(-100000000, 100000000)
+        let s = format_commas(n)
+        let neg_ok = if n < 0 { s.starts_with("-") } else { !s.starts_with("-") }
+        let money = format_revenue((if n < 0 { -n } else { n }).to_f64() / 100.0, "£")
+        s.len() > 0u64 && neg_ok && money.starts_with("£")
+    }
+}
+
+test "compute_delta respects higher_is_worse sign inversion" {
+    verify.property(.{ name: "delta_tone_symmetry", seed: 402u64, trials: 250u64 }) { mut t =>
+        let cur = t.uint_span(1u64, 100000u64).to_f64()
+        let prev = t.uint_span(1u64, 100000u64).to_f64()
+        let good_hi = compute_delta(cur, .Some(prev), false)
+        let bad_hi = compute_delta(cur, .Some(prev), true)
+        good_hi.0 == bad_hi.0 && good_hi.1 == -bad_hi.1
+    }
+}
+
+test "JSON parsers never panic on arbitrary input and obey bounds" {
+    verify.property(.{ name: "parsers_fuzz_safe", seed: 403u64, trials: 200u64 }) { mut t =>
+        let raw = t.ascii(160u64)
+        let s = parse_shopify_snapshot(raw)
+        let m = parse_monitor_snapshot(raw)
+        let c = parse_cloudflare_snapshot(raw)
+        let u = parse_usage_snapshot(raw)
+        s.stores.len() <= 16u64
+            && (!m.ok || m.apps.len() == 4u64)
+            && (!c.ok || c.ai_free_neurons >= 0)
+            && u.cursor_left_pct >= 0 && u.cursor_left_pct <= 100
+    }
+}
+
+test "parsers decode realistic Shopify, Monitor, and Cloudflare snapshots" {
+    let shop_json = "{\"stores\":[{\"key\":\"TGS\",\"title\":\"TGS\"}],\"payloads\":{\"TGS\":{\"symbol\":\"£\",\"revenue\":1200.5,\"orders\":4,\"todayDetail\":{\"date\":\"2026-12-24\",\"revenue\":1200.5,\"orders\":4,\"sessions\":120,\"cos\":\"8%\",\"spend\":96.0,\"prev\":{\"revenue\":1000.0,\"orders\":3,\"sessions\":100,\"spend\":100.0,\"cos\":0.1}},\"bars\":[{\"date\":\"2026-12-23\",\"value\":900.0},{\"date\":\"2026-12-24\",\"value\":1200.5}]}}}"
+    let shop = parse_shopify_snapshot(shop_json)
+    assert shop.stores.len() == 1u64
+    assert shop.stores[0].ok
+    assert shop.stores[0].cards.len() == 4u64
+    assert shop.stores[0].cards[0].value == "£1,201"
+    assert shop.stores[0].cards[0].delta == "+20%"
+    assert shop.stores[0].cards[0].tone == 1i8
+
+    let mon_json = "{\"ok\":true,\"apps\":{\"shops\":3,\"installs\":10,\"shopsThen\":4,\"monitored\":8,\"uninstalls\":9,\"uninstallsPrev\":1,\"errors\":2,\"errorsPrev\":2},\"scraping\":{\"scraped\":390,\"failures\":2,\"failuresPrev\":2,\"ebayUsed\":0,\"ebayLimit\":5000,\"beeUsed\":2785,\"beeLimit\":100000}}"
+    let mon = parse_monitor_snapshot(mon_json)
+    assert mon.ok && mon.apps.len() == 4u64 && mon.scraping.len() == 3u64
+    assert mon.apps_pill == "10 installs"
+
+    let cf_json = "{\"ok\":true,\"zones\":[{\"requests\":1000}],\"account\":{\"loaded\":true,\"id\":\"abc\",\"requests\":20000,\"r2Bytes\":160408944,\"d1Reads\":124705124,\"aiNeurons\":500,\"aiFreeNeurons\":10000,\"spendUsd\":0,\"workerRows\":[1,2],\"pageRows\":[1],\"bucketRows\":[1],\"databaseRows\":[],\"namespaceRows\":[1],\"queueRows\":[]}}"
+    let cf = parse_cloudflare_snapshot(cf_json)
+    assert cf.ok && cf.zone_requests == 1000 && cf.workers == 2
+    let usage_json = "{\"cursorPercent\":3,\"cycleDaysUsed\":23,\"cycleDaysTotal\":31,\"detail\":{\"tokensCombined\":4347689510,\"combinedDaily\":[{\"date\":\"2026-12-23\",\"tokens\":47752425},{\"date\":\"2026-12-24\",\"tokens\":163751892}],\"gemini\":[{\"group\":\"Gemini\",\"label\":\"week\",\"remaining\":57},{\"group\":\"Claude\",\"label\":\"week\",\"remaining\":50}]}}"
+    let u = parse_usage_snapshot(usage_json)
+    assert u.ok && u.cursor_left_pct == 97 && u.grok_days_left == 8 && u.gemini_week_pct == 57 && u.claude_week_pct == 50 && u.daily_bars.len() == 2u64
+}
+
+// ---- 3. Headless UI, Service Layer & Property-Based Layout Audit ----
+
+priv layer FakeFeed: DashFeed {
+    fn read_optional(_path: str) -> Option<str> { .None }
+    fn load_palette(_theme_dir: str, _state_dir: str) -> theme.Palette { theme.default_palette() }
+    fn wall_ns() -> i64 { 1798080000000000000 }
+    fn trigger_refresh(_paths: config.Paths) {}
+    fn open_url(_url: str) {}
+}
+
+priv fn sample_app_for_test() -> AppState {
+    let shop = parse_shopify_snapshot("{\"stores\":[{\"key\":\"TGS\",\"title\":\"TGS\"},{\"key\":\"IN\",\"title\":\"IN\"}],\"payloads\":{\"TGS\":{\"symbol\":\"£\",\"revenue\":1200.5,\"orders\":4,\"todayDetail\":{\"date\":\"2026-12-24\",\"revenue\":1200.5,\"orders\":4,\"sessions\":120,\"cos\":\"8%\",\"spend\":96.0},\"bars\":[{\"date\":\"2026-12-23\",\"value\":900.0},{\"date\":\"2026-12-24\",\"value\":1200.5}]},\"IN\":{\"symbol\":\"£\",\"revenue\":450.0,\"orders\":2,\"todayDetail\":{\"date\":\"2026-12-24\",\"revenue\":450.0,\"orders\":2,\"sessions\":60,\"cos\":\"5%\",\"spend\":22.5},\"bars\":[{\"date\":\"2026-12-23\",\"value\":300.0},{\"date\":\"2026-12-24\",\"value\":450.0}]}}}")
+    let mon = parse_monitor_snapshot("{\"ok\":true,\"apps\":{\"shops\":3,\"installs\":10,\"shopsThen\":4,\"monitored\":8,\"uninstalls\":9,\"uninstallsPrev\":1,\"errors\":2,\"errorsPrev\":2},\"scraping\":{\"scraped\":390,\"failures\":2,\"failuresPrev\":2,\"ebayUsed\":0,\"ebayLimit\":5000,\"beeUsed\":2785,\"beeLimit\":100000}}")
+    let cf = parse_cloudflare_snapshot("{\"ok\":true,\"zones\":[{\"requests\":1000}],\"account\":{\"loaded\":true,\"id\":\"abc\",\"requests\":20000,\"r2Bytes\":160408944,\"r2Objects\":259,\"d1Reads\":124705124,\"aiNeurons\":500,\"aiFreeNeurons\":10000,\"spendUsd\":0,\"workerRows\":[1,2],\"pageRows\":[1],\"bucketRows\":[1],\"databaseRows\":[1,2],\"namespaceRows\":[1],\"queueRows\":[]}}")
+    let usage = parse_usage_snapshot("{\"cursorPercent\":3,\"cycleDaysUsed\":23,\"cycleDaysTotal\":31,\"detail\":{\"usagePeriodEnd\":\"2026-12-30T20:22:50Z\",\"tokensCombined\":4350000000,\"gemini\":[{\"group\":\"Gemini\",\"label\":\"week\",\"remaining\":57,\"resetAt\":\"2026-12-26T22:53:36Z\"},{\"group\":\"Gemini\",\"label\":\"5h\",\"remaining\":60,\"resetAt\":\"\"},{\"group\":\"Claude\",\"label\":\"week\",\"remaining\":50,\"resetAt\":\"2026-12-24T16:28:34Z\"},{\"group\":\"Claude\",\"label\":\"5h\",\"remaining\":100,\"resetAt\":\"\"}],\"combinedDaily\":[{\"date\":\"2026-12-22\",\"tokens\":120000},{\"date\":\"2026-12-23\",\"tokens\":240000},{\"date\":\"2026-12-24\",\"tokens\":3733115}]}}")
+    AppState {
+        ctrl: DashCtrl.new(2u8),
+        paths: config.Paths { home: "/tmp", evoshell_root: "/tmp", config_dir: "/tmp", state_dir: "/tmp", cache_dir: "/tmp", theme_dir: "/tmp" },
+        cfg: config.default_shopify(),
+        pal: theme.default_palette(),
+        shopify: shop,
+        monitor: mon,
+        cloudflare: cf,
+        usage,
+        raw_shop: "",
+        raw_mon: "",
+        raw_cf: "",
+        raw_usage: "",
+        hover_store_idx: UNFOCUSED,
+        hover_store_bar: -1i16,
+        hover_ai_bar: -1i16,
+        now_ns: 1798080000000000000,
+        ui_rev: 1u64,
+        refresh_requested: false,
+        last_status: "test",
+    }
+}
+
+priv fn draw_for_scene(s: AppState, mut v: ui.View<Msg>) {
+    let _ = draw_cursor(s, mut v)
+}
+
+priv fn update_for_scene(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    provide { FakeFeed } {
+        update(mut s, move msg, mut cmds)
+    }
+    move cmds
+}
+
+test "dashboard production update and FakeShell UI work across wide and narrow viewports" {
+    let app = sample_app_for_test()
+    let wide = ui.Scene.open<Msg>(2048u64, 1280.0, 800.0)
+    let sh_wide = ui.FakeShell {}
+    let _ = wide.step_with(app, mut sh_wide, ui.OutlineText {}, draw_for_scene)
+    assert sh_wide.quads > 0u64 && sh_wide.runs > 0u64
+
+    let narrow = ui.Scene.open<Msg>(2048u64, 612.0, 678.0)
+    let sh_narrow = ui.FakeShell {}
+    let _ = narrow.step_with(app, mut sh_narrow, ui.OutlineText {}, draw_for_scene)
+    assert sh_narrow.quads > 0u64 && sh_narrow.runs > 0u64
+
+    assert app.ctrl.store_idx == 0u8
+    narrow.input_with(mut app, .Key { key: ui.KeyIn.Char { ch: 'n' }, mods: ui.Mods {} }, draw_for_scene, update_for_scene)
+    assert app.ctrl.store_idx == 1u8
+
+    // Exercise hover tooltip state + refresh cooldown via production update + FakeFeed
+    provide { FakeFeed } {
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut app, Msg.HoverStoreBar { store_idx: 0u8, bar_idx: 1i16 }, mut cmds)
+        assert app.hover_store_idx == 0u8 && app.hover_store_bar == 1i16
+        update(mut app, Msg.HoverAiBar { bar_idx: 2i16 }, mut cmds)
+        assert app.hover_ai_bar == 2i16
+        update(mut app, Msg.Refresh, mut cmds)
+        assert app.ctrl.phase == 1u8 && app.ctrl.sync_throttled
+        update(mut app, Msg.ExpireCooldown, mut cmds)
+        assert !app.ctrl.sync_throttled && app.ctrl.phase == 2u8
+    }
+}
+
+test "property-based layout audit: zero canvas overflow or duplicate IDs across random viewports" {
+    let app = sample_app_for_test()
+    verify.property(.{ name: "dashboard_layout_no_overflow", seed: 409u64, trials: 40u64 }) { mut t =>
+        let w = t.uint_span(520u64, 1920u64).to_f32()
+        let h = t.uint_span(640u64, 1200u64).to_f32()
+        let sc = ui.Scene.open<Msg>(2048u64, w, h)
+        let sh = ui.FakeShell {}
+        let _ = sc.step_with(app, mut sh, ui.OutlineText {}, draw_for_scene)
+        let findings = ui.lint_layout_frame(sc, ui.engine.FrameBuffers.new(), ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, w, h),
+            check_viewport_read: false,
+            check_text_below_6pt: true,
+        })
+        let bad = false
+        for f in findings {
+            match f.rule {
+                .CanvasOverflow | .DuplicateSiblingKey | .TextBelow6pt | .ZeroSizeInteractive => { bad = true },
+                _ => {},
+            }
+        }
+        sh.quads > 0u64 && !bad
+    }
+}

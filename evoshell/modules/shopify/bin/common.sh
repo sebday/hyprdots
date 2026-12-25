@@ -11,7 +11,7 @@ EVOSHELL_CACHE="${EVOSHELL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/evoshell}"
 
 for _secrets in \
     "${EVOSHELL_BIN:-}/evo-secrets-lib" \
-    "${EVOSHELL_ROOT:-$HOME/Projects/hyprdots/evoshell}/bin/evo-secrets-lib" \
+    "${EVOSHELL_ROOT:-$HOME/Projects/evoshell/evoshell}/bin/evo-secrets-lib" \
     "${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}/evo-secrets-lib"; do
   if [[ -r "$_secrets" ]]; then
     # shellcheck source=/dev/null
@@ -31,7 +31,7 @@ evo_shopify_config() {
     printf '%s' "$EVO_SHOPIFY_CONFIG"
     return 0
   fi
-  local base="${EVOSHELL_ROOT:-$HOME/Projects/hyprdots/evoshell}/shell.json"
+  local base="${EVOSHELL_ROOT:-$HOME/Projects/evoshell/evoshell}/shell.json"
   if [[ -f "$base" ]]; then
     /usr/bin/jq -c '{shopify: (.shopify // {})}' "$base" 2>/dev/null || echo '{}'
   else

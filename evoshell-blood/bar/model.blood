@@ -1,0 +1,2533 @@
+namespace bar
+
+// ---- 1. Verified BarCtrl FSM ----
+
+pub const POPOUT_NONE: u8 = 0u8
+pub const POPOUT_STEAM: u8 = 1u8
+pub const POPOUT_EVOSYNC: u8 = 2u8
+pub const POPOUT_WATCH: u8 = 3u8
+pub const POPOUT_GITHUB: u8 = 4u8
+pub const POPOUT_SECMON: u8 = 5u8
+pub const POPOUT_NETWORK: u8 = 6u8
+pub const POPOUT_BLUETOOTH: u8 = 7u8
+pub const POPOUT_DISPLAY: u8 = 8u8
+pub const POPOUT_AUDIO: u8 = 9u8
+pub const POPOUT_WEATHER: u8 = 10u8
+pub const POPOUT_NOWPLAYING: u8 = 11u8
+pub const POPOUT_BTC: u8 = 12u8
+pub const POPOUT_SPCX: u8 = 13u8
+pub const POPOUT_CALENDAR: u8 = 14u8
+pub const POPOUT_MAX: u8 = 14u8
+
+pub fn popout_slug(id: u8) -> str {
+    if id == POPOUT_STEAM { return "steam" }
+    if id == POPOUT_EVOSYNC { return "evosync" }
+    if id == POPOUT_WATCH { return "watch" }
+    if id == POPOUT_GITHUB { return "github" }
+    if id == POPOUT_SECMON { return "secmon" }
+    if id == POPOUT_NETWORK { return "network" }
+    if id == POPOUT_BLUETOOTH { return "bluetooth" }
+    if id == POPOUT_DISPLAY { return "display" }
+    if id == POPOUT_AUDIO { return "audio" }
+    if id == POPOUT_WEATHER { return "weather" }
+    if id == POPOUT_NOWPLAYING { return "nowplaying" }
+    if id == POPOUT_BTC { return "btc" }
+    if id == POPOUT_SPCX { return "spcx" }
+    if id == POPOUT_CALENDAR { return "calendar" }
+    ""
+}
+
+pub fn parse_popout_slug(slug: str) -> u8 {
+    if slug == "steam" { return POPOUT_STEAM }
+    if slug == "evosync" || slug == "cloudsync" { return POPOUT_EVOSYNC }
+    if slug == "watch" { return POPOUT_WATCH }
+    if slug == "github" { return POPOUT_GITHUB }
+    if slug == "secmon" { return POPOUT_SECMON }
+    if slug == "network" { return POPOUT_NETWORK }
+    if slug == "bluetooth" { return POPOUT_BLUETOOTH }
+    if slug == "display" { return POPOUT_DISPLAY }
+    if slug == "audio" { return POPOUT_AUDIO }
+    if slug == "weather" { return POPOUT_WEATHER }
+    if slug == "nowplaying" { return POPOUT_NOWPLAYING }
+    if slug == "btc" { return POPOUT_BTC }
+    if slug == "spcx" { return POPOUT_SPCX }
+    if slug == "calendar" || slug == "clock" { return POPOUT_CALENDAR }
+    POPOUT_NONE
+}
+
+pub fn popout_title(id: u8) -> str {
+    if id == POPOUT_STEAM { return "Steam" }
+    if id == POPOUT_EVOSYNC { return "EvoSync" }
+    if id == POPOUT_WATCH { return "Watch" }
+    if id == POPOUT_GITHUB { return "GitHub" }
+    if id == POPOUT_SECMON { return "Security" }
+    if id == POPOUT_NETWORK { return "Network" }
+    if id == POPOUT_BLUETOOTH { return "Bluetooth" }
+    if id == POPOUT_DISPLAY { return "Displays" }
+    if id == POPOUT_AUDIO { return "Volume" }
+    if id == POPOUT_WEATHER { return "Weather" }
+    if id == POPOUT_NOWPLAYING { return "Now Playing" }
+    if id == POPOUT_BTC { return "BTC" }
+    if id == POPOUT_SPCX { return "SPCX" }
+    if id == POPOUT_CALENDAR { return "Calendar" }
+    "Panel"
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct BarCtrl {
+    pub active_ws: u8,      // 1..=10
+    pub occupied_mask: u16, // bit (ws - 1) set when workspace has windows
+    pub active_popout: u8,  // 0 = none, 1..=POPOUT_MAX
+}
+
+@budget(max_heap_allocs: 0)
+pub fn BarCtrl.new() -> BarCtrl {
+    BarCtrl {
+        active_ws: 1u8,
+        occupied_mask: 1u16,
+        active_popout: POPOUT_NONE,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn BarCtrl.set_workspace(mut c: BarCtrl, ws: u8, occupied_mask: u16) -> bool {
+    if ws < 1u8 || ws > 10u8 {
+        return false
+    }
+    let bit: u16 = 1u16 << (ws - 1u8).to_u16()
+    c.active_ws = ws
+    c.occupied_mask = (occupied_mask & 0x03FFu16) | bit
+    c.active_popout = POPOUT_NONE
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn BarCtrl.toggle_popout(mut c: BarCtrl, id: u8) -> bool {
+    if id == POPOUT_NONE || id > POPOUT_MAX {
+        return false
+    }
+    if c.active_popout == id {
+        c.active_popout = POPOUT_NONE
+    } else {
+        c.active_popout = id
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn BarCtrl.dismiss_popout(mut c: BarCtrl) -> bool {
+    if c.active_popout == POPOUT_NONE {
+        return false
+    }
+    c.active_popout = POPOUT_NONE
+    true
+}
+
+// ---- 2. Bar & Popout Data Models ----
+
+pub struct StockQuote {
+    pub ok: bool,
+    pub symbol: str,
+    pub price_text: str,
+    pub delta_text: str,
+    pub tone: i8,
+}
+
+pub struct OhlcBar {
+    pub date: str,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+}
+
+pub struct NewsItem {
+    pub title: str,
+    pub source: str,
+    pub url: str,
+}
+
+pub struct MarketSnapshot {
+    pub ok: bool,
+    pub symbol: str,
+    pub source: str,
+    pub price: f64,
+    pub value_gbp: f64,
+    pub qty: f64,
+    pub upnl_pct: f64,
+    pub bars: Vec<OhlcBar>,
+    pub news: Vec<NewsItem>,
+}
+
+pub struct SteamGame {
+    pub appid: str,
+    pub name: str,
+    pub playtime_hrs: i64,
+    pub last_played: i64,
+    pub icon_path: str,
+}
+
+pub struct SteamSnapshot {
+    pub ok: bool,
+    pub running: bool,
+    pub installed_count: i64,
+    pub owned_count: i64,
+    pub total_playtime_hrs: i64,
+    pub download_bps: u64,
+    pub games: Vec<SteamGame>,
+}
+
+pub struct EvoSyncAccount {
+    pub id: str,
+    pub name: str,
+    pub email: str,
+    pub state: str,
+    pub local_path: str,
+    pub used_bytes: i64,
+    pub free_bytes: i64,
+    pub total_bytes: i64,
+    pub paused: bool,
+}
+
+pub struct EvoSyncFolder {
+    pub name: str,
+    pub path: str,
+    pub included: bool,
+}
+
+pub struct EvoSyncSnapshot {
+    pub ok: bool,
+    pub status: str,
+    pub paused: bool,
+    pub synced_files: i64,
+    pub syncing_count: i64,
+    pub synced_bytes: i64,
+    pub accounts: Vec<EvoSyncAccount>,
+}
+
+pub struct WatchEpisode {
+    pub name: str,
+    pub path: str,
+    pub thumb: str,
+}
+
+pub struct WatchSeason {
+    pub name: str,
+    pub path: str,
+    pub thumb: str,
+    pub episodes: Vec<WatchEpisode>,
+}
+
+pub struct WatchShow {
+    pub name: str,
+    pub path: str,
+    pub thumb: str,
+    pub seasons: Vec<WatchSeason>,
+    pub ep_count: i64,
+}
+
+pub struct WatchFilm {
+    pub name: str,
+    pub path: str,
+    pub thumb: str,
+}
+
+pub struct WatchSnapshot {
+    pub ok: bool,
+    pub tv_count: i64,
+    pub movie_count: i64,
+    pub shows: Vec<WatchShow>,
+    pub films: Vec<WatchFilm>,
+}
+
+pub struct DirtyRepo {
+    pub name: str,
+    pub path: str,
+    pub branch: str,
+    pub dirty_count: i64,
+    pub unpushed: i64,
+}
+
+pub struct GithubSnapshot {
+    pub ok: bool,
+    pub username: str,
+    pub profile_url: str,
+    pub today: i64,
+    pub streak: i64,
+    pub best: i64,
+    pub total_30: i64,
+    pub cell_colors: Vec<u32>,
+    pub dirty_repos: Vec<DirtyRepo>,
+}
+
+pub struct SecmonHost {
+    pub name: str,
+    pub open: i64,
+    pub worst: str,
+}
+
+pub struct SecmonSnapshot {
+    pub ok: bool,
+    pub report_url: str,
+    pub attacks_24h: i64,
+    pub info_count: i64,
+    pub low_count: i64,
+    pub medium_count: i64,
+    pub severe_count: i64,
+    pub targets: Vec<SecmonHost>,
+    pub has_cf: bool,
+    pub cf_open: i64,
+    pub cf_worst: str,
+    pub has_network: bool,
+    pub net_online: i64,
+    pub net_total: i64,
+    pub net_radios: i64,
+    pub has_audit: bool,
+    pub audit_ok: bool,
+    pub audit_open: i64,
+    pub audit_worst: str,
+    pub audit_at: str,
+    pub hosts: Vec<SecmonHost>,
+}
+
+pub struct NetStats {
+    pub initialized: bool,
+    pub prev_rx: u64,
+    pub prev_tx: u64,
+    pub rx_bps: u64,
+    pub tx_bps: u64,
+    pub rx_history: Vec<f64>,
+}
+
+pub struct BtDevice {
+    pub mac: str,
+    pub name: str,
+    pub connected: bool,
+}
+
+pub struct BluetoothSnapshot {
+    pub powered: bool,
+    pub devices: Vec<BtDevice>,
+}
+
+pub struct MonitorItem {
+    pub name: str,
+    pub x: i64,
+    pub y: i64,
+    pub width: i64,
+    pub height: i64,
+    pub logical_w: i64,
+    pub logical_h: i64,
+    pub refresh_hz: i64,
+    pub scale_pct: i64,
+    pub active_ws: i64,
+    pub ws_ids: Vec<i64>,
+    pub focused: bool,
+    pub disabled: bool,
+}
+
+pub struct VolumeState {
+    pub percent: i64,
+    pub muted: bool,
+}
+
+pub struct NowPlaying {
+    pub connected: bool,
+    pub playing: bool,
+    pub title: str,
+    pub artist: str,
+    pub album: str,
+    pub path: str,
+    pub art_path: str,
+    pub position_sec: f64,
+    pub duration_sec: f64,
+    pub position_label: str,
+    pub duration_label: str,
+}
+
+pub struct HistoryRow {
+    pub artist: str,
+    pub title: str,
+    pub album: str,
+    pub when: str,
+    pub path: str,
+    pub art_path: str,
+}
+
+pub struct ScrobbleHistory {
+    pub ok: bool,
+    pub scrobbles: i64,
+    pub artists: i64,
+    pub albums: i64,
+    pub tracks: i64,
+    pub rows: Vec<HistoryRow>,
+}
+
+// ---- 3. JSON Helpers ----
+
+priv fn j_str(v: view std.json.Value, k: str) -> str {
+    match v.get_view(k) {
+        .Some(x) => x.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn j_i64(v: view std.json.Value, k: str) -> i64 {
+    match v.get_view(k) {
+        .Some(x) => match x.as_i64() {
+            .Some(n) => n,
+            .None => match x.as_f64() {
+                .Some(f) => (f + (if f >= 0.0 { 0.5 } else { -0.5 })).to_i64(),
+                .None => 0,
+            },
+        },
+        .None => 0,
+    }
+}
+
+priv fn j_bool(v: view std.json.Value, k: str) -> bool {
+    match v.get_view(k) {
+        .Some(x) => x.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+// ---- 4. Pure In-Process Parsers & Formatters ----
+
+@budget(max_heap_allocs: 0)
+priv fn is_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8
+}
+
+@budget(max_heap_allocs: 0)
+priv fn parse_u64_at(s: str, start: u64) -> (u64, u64) {
+    let i = start
+    let n = s.len()
+    while i < n && is_space(s.byte(i)) {
+        i += 1u64
+    }
+    let acc: u64 = 0u64
+    let digits: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 {
+            break
+        }
+        acc = acc.wrapping_mul(10u64).wrapping_add((b - 48u8).to_u64())
+        digits += 1u64
+        i += 1u64
+    }
+    if digits == 0u64 { (0u64, n) } else { (acc, i) }
+}
+
+/// Parses `/proc/net/dev` in-process, summing RX and TX bytes across all non-loopback interfaces.
+pub fn parse_proc_net_dev(raw: str) -> (u64, u64) {
+    let total_rx: u64 = 0u64
+    let total_tx: u64 = 0u64
+    for line_v in raw.lines() {
+        let line = line_v.trim()
+        let colon = try {
+            line.find(":")?
+        } catch {
+            std.NotFound { .. } => continue,
+        }
+        if colon == 0u64 {
+            continue
+        }
+        if colon == 2u64 && line.byte(0u64) == 108u8 && line.byte(1u64) == 111u8 {
+            continue
+        }
+        let pos = colon + 1u64
+        let (rx_bytes, p1) = parse_u64_at(line, pos)
+        let p = p1
+        let skip: u64 = 0u64
+        while skip < 7u64 && p < line.len() {
+            let (_, next_p) = parse_u64_at(line, p)
+            p = next_p
+            skip += 1u64
+        }
+        let (tx_bytes, _) = parse_u64_at(line, p)
+        total_rx = total_rx.wrapping_add(rx_bytes)
+        total_tx = total_tx.wrapping_add(tx_bytes)
+    }
+    (total_rx, total_tx)
+}
+
+pub fn format_rate_bps(bps: u64) -> str {
+    if bps >= 1048576u64 {
+        let tenths = (bps * 10u64) / 1048576u64
+        return "${tenths / 10u64}.${tenths % 10u64}M"
+    }
+    if bps >= 1024u64 {
+        let kb = (bps + 512u64) / 1024u64
+        return "${kb}K"
+    }
+    "${bps}B"
+}
+
+pub fn format_storage_parts(b: i64) -> (str, str) {
+    if b <= 0 { return ("0", "B") }
+    let tb: f64 = 1099511627776.0
+    let gb: f64 = 1073741824.0
+    let mb: f64 = 1048576.0
+    let bf = b.to_f64()
+    if bf >= tb {
+        let h = ((bf / tb) * 100.0 + 0.5).to_i64()
+        let f = h % 100
+        let fs = if f < 10 { "0${f}" } else { "${f}" }
+        return ("${h / 100}.${fs}", "TB")
+    }
+    if bf >= gb {
+        let h = ((bf / gb) * 100.0 + 0.5).to_i64()
+        let f = h % 100
+        let fs = if f < 10 { "0${f}" } else { "${f}" }
+        return ("${h / 100}.${fs}", "GB")
+    }
+    if bf >= mb {
+        return ("${(b + 524288) / 1048576}", "MB")
+    }
+    ("${b / 1024}", "KB")
+}
+
+pub fn format_storage_bytes(b: i64) -> str {
+    let (num, unit) = format_storage_parts(b)
+    "${num} ${unit}"
+}
+
+pub fn format_compact_i64(n: i64) -> str {
+    let a = if n < 0 { -n } else { n }
+    if a >= 1000000 {
+        let t = a / 100000
+        return "${t / 10}.${t % 10}M"
+    }
+    if a >= 1000 {
+        let t = a / 100
+        return "${t / 10}.${t % 10}k"
+    }
+    "${a}"
+}
+
+priv fn format_stock_price(v: f64) -> str {
+    let a = if v < 0.0 { -v } else { v }
+    let sym = "$"
+    if a >= 10000.0 {
+        let tenths = ((a / 100.0) + 0.5).to_i64()
+        return "${sym}${tenths / 10}.${tenths % 10}k"
+    }
+    if a >= 1000.0 {
+        let whole = (a + 0.5).to_i64()
+        return "${sym}${whole}"
+    }
+    let tenths = (a * 10.0 + 0.5).to_i64()
+    "${sym}${tenths / 10}.${tenths % 10}"
+}
+
+pub fn parse_stock_quote(raw: str, sym: str) -> StockQuote {
+    let empty = StockQuote { ok: false, symbol: sym.clone(), price_text: "—", delta_text: "", tone: 0i8 }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return empty }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
+    if !doc.is_array() || doc.len() == 0u64 { return empty }
+    let n = doc.len()
+    let cur = match doc.at_view(n - 1u64) {
+        .Some(v) => match v.get_view("close") {
+            .Some(c) => c.as_f64() ?? 0.0,
+            .None => match v.get_view("value") { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 },
+        },
+        .None => return empty,
+    }
+    if cur <= 0.0 { return empty }
+    let prev: f64 = if n >= 2u64 {
+        match doc.at_view(n - 2u64) {
+            .Some(v) => match v.get_view("close") {
+                .Some(c) => c.as_f64() ?? 0.0,
+                .None => match v.get_view("value") { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 },
+            },
+            .None => 0.0,
+        }
+    } else { 0.0 }
+    let delta_s = ""
+    let tone: i8 = 0i8
+    if prev > 0.0 {
+        let pct = ((cur - prev) / prev) * 100.0
+        let tenths = (if pct >= 0.0 { pct * 10.0 + 0.5 } else { -pct * 10.0 + 0.5 }).to_i64()
+        let sign = if pct >= 0.0 { "+" } else { "-" }
+        delta_s = "${sign}${tenths / 10}.${tenths % 10}%"
+        tone = if tenths == 0 { 0i8 } else if pct > 0.0 { 1i8 } else { -1i8 }
+    }
+    StockQuote { ok: true, symbol: sym.clone(), price_text: format_stock_price(cur), delta_text: delta_s, tone }
+}
+
+priv fn j_f64(v: view std.json.Value, key: str) -> f64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_f64() ?? 0.0,
+        .None => 0.0,
+    }
+}
+
+pub fn parse_market_snapshot(quote_raw: str, news_raw: str, sym: str, fallback_src: str) -> MarketSnapshot {
+    let empty = MarketSnapshot {
+        ok: false, symbol: sym.clone(), source: fallback_src.clone(),
+        price: 0.0, value_gbp: 0.0, qty: 0.0, upnl_pct: 0.0, bars: [], news: [],
+    }
+    let qt = quote_raw.trim()
+    let ok = false
+    let src = fallback_src.clone()
+    let price: f64 = 0.0
+    let val_gbp: f64 = 0.0
+    let qty: f64 = 0.0
+    let upnl: f64 = 0.0
+    let bars: Vec<OhlcBar> = []
+    if qt.len() > 0u64 {
+        let doc_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(qt)?) } catch { std.json.Bad { .. } => .None }
+        match move doc_opt {
+            .Some(doc) => {
+                let s_read = config.plain_text(j_str(doc, "source"), 24u64)
+                if s_read.len() > 0u64 { src = s_read }
+                match doc.get_view("quote") {
+                    .Some(q) => { price = j_f64(q, "price") },
+                    .None => {},
+                }
+                match doc.get_view("position") {
+                    .Some(pos) => {
+                        val_gbp = j_f64(pos, "value")
+                        let q1 = j_f64(pos, "quantity")
+                        let q2 = j_f64(pos, "balance")
+                        qty = if q1 > 0.0 { q1 } else { q2 }
+                        upnl = j_f64(pos, "upnlPct")
+                    },
+                    .None => {},
+                }
+                match doc.get_view("bars") {
+                    .Some(arr) => {
+                        if arr.is_array() {
+                            let start = if arr.len() > 30u64 { arr.len() - 30u64 } else { 0u64 }
+                            let i = start
+                            while i < arr.len() {
+                                match arr.at_view(i) {
+                                    .Some(b) => {
+                                        let cl = j_f64(b, "close")
+                                        let op_raw = j_f64(b, "open")
+                                        let hi_raw = j_f64(b, "high")
+                                        let lo_raw = j_f64(b, "low")
+                                        let op = if op_raw > 0.0 { op_raw } else { cl }
+                                        let hi = if hi_raw > 0.0 { hi_raw } else { if op > cl { op } else { cl } }
+                                        let lo = if lo_raw > 0.0 { lo_raw } else { if op < cl { op } else { cl } }
+                                        if cl > 0.0 {
+                                            bars.push(OhlcBar {
+                                                date: config.plain_text(j_str(b, "date"), 16u64),
+                                                open: op, high: hi, low: lo, close: cl,
+                                            })
+                                        }
+                                    },
+                                    .None => {},
+                                }
+                                i += 1u64
+                            }
+                        }
+                    },
+                    .None => {},
+                }
+                if price <= 0.0 && bars.len() > 0u64 {
+                    price = bars[bars.len() - 1u64].close
+                }
+                ok = price > 0.0 || bars.len() > 0u64
+            },
+            .None => {},
+        }
+    }
+    let news: Vec<NewsItem> = []
+    let nt = news_raw.trim()
+    if nt.len() > 0u64 {
+        let nd_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(nt)?) } catch { std.json.Bad { .. } => .None }
+        match move nd_opt {
+            .Some(nd) => match nd.get_view("items") {
+                .Some(arr) => {
+                    if arr.is_array() {
+                        let lim = if arr.len() > 3u64 { 3u64 } else { arr.len() }
+                        let i: u64 = 0u64
+                        while i < lim {
+                            match arr.at_view(i) {
+                                .Some(it) => {
+                                    let title = config.plain_text(j_str(it, "title"), 88u64)
+                                    let source = config.plain_text(j_str(it, "source"), 28u64)
+                                    let url = config.sanitize_https_url(j_str(it, "url"))
+                                    if title.len() > 0u64 {
+                                        news.push(NewsItem { title, source, url })
+                                    }
+                                },
+                                .None => {},
+                            }
+                            i += 1u64
+                        }
+                    }
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+    }
+    if !ok && news.len() == 0u64 { return empty }
+    MarketSnapshot { ok, symbol: sym.clone(), source: src, price, value_gbp: val_gbp, qty, upnl_pct: upnl, bars, news }
+}
+
+/// Formats `"YYYY-MM-DD"` as `"Nov 29"` / `"Dec 4"`.
+pub fn format_market_date(iso: str) -> str {
+    if iso.len() < 10u64 { return iso.clone() }
+    let m_s = ""
+    m_s.push_byte(iso.byte(5u64))
+    m_s.push_byte(iso.byte(6u64))
+    let d_s = ""
+    if iso.byte(8u64) != 48u8 { d_s.push_byte(iso.byte(8u64)) }
+    d_s.push_byte(iso.byte(9u64))
+    let mon = if m_s == "01" { "Jan" }
+        else if m_s == "02" { "Feb" }
+        else if m_s == "03" { "Mar" }
+        else if m_s == "04" { "Apr" }
+        else if m_s == "05" { "May" }
+        else if m_s == "06" { "Jun" }
+        else if m_s == "07" { "Jul" }
+        else if m_s == "08" { "Aug" }
+        else if m_s == "09" { "Sep" }
+        else if m_s == "10" { "Oct" }
+        else if m_s == "11" { "Nov" }
+        else if m_s == "12" { "Dec" }
+        else { m_s }
+    "${mon} ${d_s}"
+}
+
+pub fn format_signed_pct2(v: f64) -> str {
+    let neg = v < 0.0
+    let mag = if neg { -v } else { v }
+    let h = (mag * 100.0 + 0.5).to_i64()
+    let f = h % 100
+    let fs = if f < 10 { "0${f}" } else { "${f}" }
+    let sign = if neg { "-" } else { "+" }
+    "${sign}${h / 100}.${fs}%"
+}
+
+pub fn format_qty_fixed(v: f64, decimals: i64) -> str {
+    let mag = if v < 0.0 { -v } else { v }
+    if decimals == 3 {
+        let th = (mag * 1000.0 + 0.5).to_i64()
+        let f = th % 1000
+        let fs = if f < 10 { "00${f}" } else if f < 100 { "0${f}" } else { "${f}" }
+        return "${th / 1000}.${fs}"
+    }
+    let h = (mag * 100.0 + 0.5).to_i64()
+    let f = h % 100
+    let fs = if f < 10 { "0${f}" } else { "${f}" }
+    "${h / 100}.${fs}"
+}
+
+pub fn parse_steam_snapshot(raw: str) -> SteamSnapshot {
+    let empty = SteamSnapshot { ok: false, running: false, installed_count: 0, owned_count: 0, total_playtime_hrs: 0, download_bps: 0u64, games: [] }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return empty }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
+    if !j_bool(doc, "ok") { return empty }
+    let games: Vec<SteamGame> = []
+    match doc.get_view("played_games") {
+        .Some(arr) => {
+            if arr.is_array() {
+                let lim = if arr.len() > 6u64 { 6u64 } else { arr.len() }
+                let i: u64 = 0u64
+                while i < lim {
+                    match arr.at_view(i) {
+                        .Some(g) => {
+                            let mins = j_i64(g, "playtime_min")
+                            games.push(SteamGame {
+                                appid: config.plain_text(j_str(g, "appid"), 24u64),
+                                name: config.plain_text(j_str(g, "name"), 64u64),
+                                playtime_hrs: (mins + 30) / 60,
+                                last_played: j_i64(g, "last_played"),
+                                icon_path: j_str(g, "icon_path"),
+                            })
+                        },
+                        .None => {},
+                    }
+                    i += 1u64
+                }
+            }
+        },
+        .None => {},
+    }
+    let dl = j_i64(doc, "download_bps")
+    let tot_min = j_i64(doc, "total_playtime_min")
+    SteamSnapshot {
+        ok: true,
+        running: j_bool(doc, "running"),
+        installed_count: j_i64(doc, "installed_count"),
+        owned_count: j_i64(doc, "owned_count"),
+        total_playtime_hrs: (tot_min + 30) / 60,
+        download_bps: if dl > 0 { dl.to_u64() } else { 0u64 },
+        games,
+    }
+}
+
+/// Formats a Steam `last_played` Unix timestamp as `"2d ago"` (< 7 days) or `"6/12"` (day/month).
+pub fn format_last_played(ts_sec: i64, now_sec: i64) -> str {
+    if ts_sec <= 0 { return "" }
+    let diff = now_sec - ts_sec
+    if diff >= 0 && diff < 3600 { return "Just now" }
+    if diff >= 0 && diff < 86400 { return "${diff / 3600}h ago" }
+    if diff >= 0 && diff < 7 * 86400 { return "${diff / 86400}d ago" }
+    let z = (ts_sec / 86400) + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    "${d}/${m}"
+}
+
+pub fn parse_evosync_snapshot(raw: str) -> EvoSyncSnapshot {
+    let empty = EvoSyncSnapshot { ok: false, status: "Offline", paused: false, synced_files: 0, syncing_count: 0, synced_bytes: 0, accounts: [] }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return empty }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
+    if !j_bool(doc, "ok") { return empty }
+    let accs: Vec<EvoSyncAccount> = []
+    match doc.get_view("accounts") {
+        .Some(arr) => {
+            if arr.is_array() {
+                let lim = if arr.len() > 6u64 { 6u64 } else { arr.len() }
+                let i: u64 = 0u64
+                while i < lim {
+                    match arr.at_view(i) {
+                        .Some(a) => {
+                            let used_b = j_i64(a, "usedBytes")
+                            let tot_b = j_i64(a, "totalBytes")
+                            let free_raw = j_i64(a, "freeBytes")
+                            let free_b = if free_raw > 0 { free_raw } else if tot_b > used_b { tot_b - used_b } else { 0 }
+                            accs.push(EvoSyncAccount {
+                                id: config.plain_text(j_str(a, "id"), 32u64),
+                                name: config.plain_text(j_str(a, "name"), 32u64),
+                                email: config.plain_text(j_str(a, "email"), 48u64),
+                                state: config.plain_text(j_str(a, "state"), 24u64),
+                                local_path: j_str(a, "local"),
+                                used_bytes: used_b,
+                                free_bytes: free_b,
+                                total_bytes: tot_b,
+                                paused: j_bool(a, "paused"),
+                            })
+                        },
+                        .None => {},
+                    }
+                    i += 1u64
+                }
+            }
+        },
+        .None => {},
+    }
+    let paused = j_bool(doc, "paused")
+    let syncing_n: i64 = if paused {
+        0
+    } else {
+        match doc.get_view("files") {
+            .Some(farr) => if farr.is_array() { farr.len().to_i64() } else { 0 },
+            .None => 0,
+        }
+    }
+    EvoSyncSnapshot {
+        ok: true,
+        status: config.plain_text(j_str(doc, "status"), 24u64),
+        paused,
+        synced_files: j_i64(doc, "syncedFiles"),
+        syncing_count: syncing_n,
+        synced_bytes: j_i64(doc, "syncedBytes"),
+        accounts: accs,
+    }
+}
+
+pub fn parse_evosync_folders(raw: str) -> Vec<EvoSyncFolder> {
+    let out: Vec<EvoSyncFolder> = []
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return out }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    match doc.get_view("folders") {
+        .Some(arr) => {
+            if arr.is_array() {
+                let lim = if arr.len() > 40u64 { 40u64 } else { arr.len() }
+                let i: u64 = 0u64
+                while i < lim {
+                    match arr.at_view(i) {
+                        .Some(f) => {
+                            let name = config.plain_text(j_str(f, "name"), 44u64)
+                            if name.len() > 0u64 {
+                                out.push(EvoSyncFolder {
+                                    name,
+                                    path: j_str(f, "path"),
+                                    included: j_bool(f, "included"),
+                                })
+                            }
+                        },
+                        .None => {},
+                    }
+                    i += 1u64
+                }
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+pub fn parse_watch_snapshot(raw: str) -> WatchSnapshot {
+    let empty = WatchSnapshot { ok: false, tv_count: 0, movie_count: 0, shows: [], films: [] }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return empty }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
+    if !j_bool(doc, "ok") { return empty }
+    let shows: Vec<WatchShow> = []
+    match doc.get_view("tv") {
+        .Some(arr) => {
+            if arr.is_array() {
+                let i: u64 = 0u64
+                while i < arr.len() && shows.len() < 64u64 {
+                    match arr.at_view(i) {
+                        .Some(row) => {
+                            let sname = config.plain_text(j_str(row, "name"), 48u64)
+                            let spath = j_str(row, "path")
+                            let sthumb = j_str(row, "thumb")
+                            let seasons: Vec<WatchSeason> = []
+                            let direct_eps: Vec<WatchEpisode> = []
+                            let ep_total: i64 = 0
+                            match row.get_view("entries") {
+                                .Some(earr) => {
+                                    if earr.is_array() {
+                                        let j: u64 = 0u64
+                                        while j < earr.len() && seasons.len() < 40u64 {
+                                            match earr.at_view(j) {
+                                                .Some(ent) => {
+                                                    let kind = j_str(ent, "kind")
+                                                    if kind == "file" {
+                                                        let eth = j_str(ent, "thumb")
+                                                        if sthumb.len() == 0u64 && eth.len() > 0u64 { sthumb = eth.clone() }
+                                                        direct_eps.push(WatchEpisode {
+                                                            name: config.plain_text(j_str(ent, "name"), 56u64),
+                                                            path: j_str(ent, "path"),
+                                                            thumb: eth,
+                                                        })
+                                                        ep_total += 1
+                                                    } else {
+                                                        let eps: Vec<WatchEpisode> = []
+                                                        let seth = j_str(ent, "thumb")
+                                                        match ent.get_view("entries") {
+                                                            .Some(eparr) => {
+                                                                if eparr.is_array() {
+                                                                    let k: u64 = 0u64
+                                                                    while k < eparr.len() && eps.len() < 80u64 {
+                                                                        match eparr.at_view(k) {
+                                                                            .Some(ep) => {
+                                                                                let epth = j_str(ep, "thumb")
+                                                                                if seth.len() == 0u64 && epth.len() > 0u64 { seth = epth.clone() }
+                                                                                if sthumb.len() == 0u64 && epth.len() > 0u64 { sthumb = epth.clone() }
+                                                                                eps.push(WatchEpisode {
+                                                                                    name: config.plain_text(j_str(ep, "name"), 56u64),
+                                                                                    path: j_str(ep, "path"),
+                                                                                    thumb: epth,
+                                                                                })
+                                                                            },
+                                                                            .None => {},
+                                                                        }
+                                                                        k += 1u64
+                                                                    }
+                                                                }
+                                                            },
+                                                            .None => {},
+                                                        }
+                                                        ep_total += eps.len().to_i64()
+                                                        seasons.push(WatchSeason {
+                                                            name: config.plain_text(j_str(ent, "name"), 44u64),
+                                                            path: j_str(ent, "path"),
+                                                            thumb: seth,
+                                                            episodes: eps,
+                                                        })
+                                                    }
+                                                },
+                                                .None => {},
+                                            }
+                                            j += 1u64
+                                        }
+                                    }
+                                },
+                                .None => {},
+                            }
+                            if direct_eps.len() > 0u64 {
+                                let dth = direct_eps[0].thumb.clone()
+                                seasons.push(WatchSeason { name: "Episodes", path: spath.clone(), thumb: dth, episodes: direct_eps })
+                            }
+                            if sname.len() > 0u64 {
+                                shows.push(WatchShow { name: sname, path: spath, thumb: sthumb, seasons, ep_count: ep_total })
+                            }
+                        },
+                        .None => {},
+                    }
+                    i += 1u64
+                }
+            }
+        },
+        .None => {},
+    }
+    let films: Vec<WatchFilm> = []
+    match doc.get_view("films") {
+        .Some(arr) => {
+            if arr.is_array() {
+                let i: u64 = 0u64
+                while i < arr.len() && films.len() < 240u64 {
+                    match arr.at_view(i) {
+                        .Some(row) => {
+                            let fname = config.plain_text(j_str(row, "name"), 56u64)
+                            if fname.len() > 0u64 {
+                                films.push(WatchFilm { name: fname, path: j_str(row, "path"), thumb: j_str(row, "thumb") })
+                            }
+                        },
+                        .None => {},
+                    }
+                    i += 1u64
+                }
+            }
+        },
+        .None => match doc.get_view("movies") {
+            .Some(arr) => {
+                if arr.is_array() {
+                    let i: u64 = 0u64
+                    while i < arr.len() && films.len() < 240u64 {
+                        match arr.at_view(i) {
+                            .Some(row) => {
+                                let fname = config.plain_text(j_str(row, "name"), 56u64)
+                                if fname.len() > 0u64 {
+                                    films.push(WatchFilm { name: fname, path: j_str(row, "path"), thumb: j_str(row, "thumb") })
+                                }
+                            },
+                            .None => {},
+                        }
+                        i += 1u64
+                    }
+                }
+            },
+            .None => {},
+        },
+    }
+    WatchSnapshot {
+        ok: true,
+        tv_count: shows.len().to_i64(),
+        movie_count: films.len().to_i64(),
+        shows,
+        films,
+    }
+}
+
+pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
+    let empty = GithubSnapshot {
+        ok: false, username: "", profile_url: "https://github.com",
+        today: 0, streak: 0, best: 0, total_30: 0, cell_colors: [], dirty_repos: [],
+    }
+    let trimmed = gh_raw.trim()
+    if trimmed.len() == 0u64 { return empty }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
+    if !doc.is_object() { return empty }
+
+    let colors: Vec<u32> = []
+    match doc.get_view("cells") {
+        .Some(arr) => {
+            if arr.is_array() {
+                let lim = if arr.len() > 30u64 { 30u64 } else { arr.len() }
+                let i: u64 = 0u64
+                while i < lim {
+                    match arr.at_view(i) {
+                        .Some(cell) => {
+                            let c_hex = j_str(cell, "color")
+                            let rgb = theme.parse_hex_rgb(c_hex) ?? 0x45475au32
+                            colors.push(rgb)
+                        },
+                        .None => {},
+                    }
+                    i += 1u64
+                }
+            }
+        },
+        .None => {},
+    }
+
+    let repos: Vec<DirtyRepo> = []
+    let dt = dirty_raw.trim()
+    if dt.len() > 0u64 {
+        let d_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(dt)?) } catch { std.json.Bad { .. } => .None }
+        match d_opt {
+            .Some(dd) => match dd.get_view("repos") {
+                .Some(arr) => {
+                    if arr.is_array() {
+                        let lim = if arr.len() > 6u64 { 6u64 } else { arr.len() }
+                        let i: u64 = 0u64
+                        while i < lim {
+                            match arr.at_view(i) {
+                                .Some(r) => {
+                                    repos.push(DirtyRepo {
+                                        name: config.plain_text(j_str(r, "name"), 36u64),
+                                        path: config.plain_text(j_str(r, "path"), 64u64),
+                                        branch: config.plain_text(j_str(r, "branch"), 24u64),
+                                        dirty_count: j_i64(r, "dirtyCount"),
+                                        unpushed: j_i64(r, "unpushed"),
+                                    })
+                                },
+                                .None => {},
+                            }
+                            i += 1u64
+                        }
+                    }
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+    }
+
+    let user = config.plain_text(j_str(doc, "username"), 40u64)
+    let prof = config.sanitize_https_url(j_str(doc, "profileUrl"))
+    GithubSnapshot {
+        ok: user.len() > 0u64 || colors.len() > 0u64,
+        username: user,
+        profile_url: if prof.len() > 0u64 { prof } else { "https://github.com" },
+        today: j_i64(doc, "today"),
+        streak: j_i64(doc, "streak"),
+        best: j_i64(doc, "best"),
+        total_30: j_i64(doc, "total30"),
+        cell_colors: colors,
+        dirty_repos: repos,
+    }
+}
+
+pub fn parse_secmon_snapshot(raw: str) -> SecmonSnapshot {
+    let empty = SecmonSnapshot {
+        ok: false, report_url: "https://monitor.day.technology/security",
+        attacks_24h: 0, info_count: 0, low_count: 0, medium_count: 0, severe_count: 0,
+        targets: [],
+        has_cf: false, cf_open: 0, cf_worst: "info",
+        has_network: false, net_online: 0, net_total: 0, net_radios: 0,
+        has_audit: false, audit_ok: true, audit_open: 0, audit_worst: "info", audit_at: "",
+        hosts: [],
+    }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return empty }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
+    if !j_bool(doc, "ok") { return empty }
+    let attacks = j_i64(doc, "attacks24h")
+    let info_c: i64 = 0
+    let low_c: i64 = 0
+    let med_c: i64 = 0
+    let sev_c: i64 = 0
+    match doc.get_view("counts") {
+        .Some(c) => {
+            info_c = j_i64(c, "info")
+            low_c = j_i64(c, "low")
+            med_c = j_i64(c, "medium")
+            sev_c = j_i64(c, "high") + j_i64(c, "critical")
+        },
+        .None => {},
+    }
+    let targets: Vec<SecmonHost> = []
+    let has_cf = false
+    let cf_open: i64 = 0
+    let cf_worst = "info"
+    let has_audit = false
+    let audit_ok = true
+    let audit_open: i64 = 0
+    let audit_worst = "info"
+    let audit_at = ""
+    match doc.get_view("targets") {
+        .Some(arr) => {
+            if arr.is_array() {
+                let i: u64 = 0u64
+                while i < arr.len() {
+                    match arr.at_view(i) {
+                        .Some(t) => {
+                            let tn = config.plain_text(j_str(t, "name"), 24u64)
+                            let to = j_i64(t, "open")
+                            let tw = config.plain_text(j_str(t, "worst"), 16u64)
+                            if tn == "cloudflare" {
+                                has_cf = true
+                                cf_open = to
+                                cf_worst = tw
+                            } else if tn == "audit" {
+                                has_audit = true
+                                audit_open = to
+                                audit_worst = tw
+                            } else if tn != "network" && tn.len() > 0u64 && targets.len() < 4u64 {
+                                targets.push(SecmonHost { name: tn, open: to, worst: tw })
+                            }
+                        },
+                        .None => {},
+                    }
+                    i += 1u64
+                }
+            }
+        },
+        .None => {},
+    }
+    match doc.get_view("audit") {
+        .Some(au) => {
+            has_audit = true
+            audit_ok = j_bool(au, "ok")
+            let fc = j_i64(au, "findingCount")
+            if fc > 0 || audit_open == 0 { audit_open = fc }
+            audit_at = config.plain_text(j_str(au, "auditedAt"), 32u64)
+        },
+        .None => {},
+    }
+    let has_network = false
+    let net_online: i64 = 0
+    let net_total: i64 = 0
+    let net_radios: i64 = 0
+    match doc.get_view("network") {
+        .Some(net) => match net.get_view("summary") {
+            .Some(sm) => {
+                has_network = true
+                net_online = j_i64(sm, "online")
+                net_total = j_i64(sm, "total")
+                net_radios = j_i64(sm, "radioCount")
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+    let hosts: Vec<SecmonHost> = []
+    match doc.get_view("apps") {
+        .Some(apps) => match apps.get_view("hosts") {
+            .Some(arr) => {
+                if arr.is_array() {
+                    let lim = if arr.len() > 6u64 { 6u64 } else { arr.len() }
+                    let i: u64 = 0u64
+                    while i < lim {
+                        match arr.at_view(i) {
+                            .Some(h) => {
+                                hosts.push(SecmonHost {
+                                    name: config.plain_text(j_str(h, "name"), 36u64),
+                                    open: j_i64(h, "open"),
+                                    worst: config.plain_text(j_str(h, "worst"), 16u64),
+                                })
+                            },
+                            .None => {},
+                        }
+                        i += 1u64
+                    }
+                }
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+    let url = config.sanitize_https_url(j_str(doc, "reportUrl"))
+    SecmonSnapshot {
+        ok: true,
+        report_url: if url.len() > 0u64 { url } else { "https://monitor.day.technology/security" },
+        attacks_24h: if attacks < 0 { 0 } else { attacks },
+        info_count: info_c,
+        low_count: low_c,
+        medium_count: med_c,
+        severe_count: sev_c,
+        targets,
+        has_cf,
+        cf_open,
+        cf_worst,
+        has_network,
+        net_online,
+        net_total,
+        net_radios,
+        has_audit,
+        audit_ok,
+        audit_open,
+        audit_worst,
+        audit_at,
+        hosts,
+    }
+}
+
+priv fn parse_dec_slice(s: str, lo: u64, hi: u64) -> i64 {
+    let v: i64 = 0
+    let i = lo
+    while i < hi && i < s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return -1 }
+        v = v * 10 + (b - 48u8).to_i64()
+        i += 1u64
+    }
+    v
+}
+
+/// Formats an ISO-8601 UTC timestamp (`"2026-12-24T16:01:40.742Z"`) relative to `now_sec` as `"24m ago"`.
+pub fn format_iso_ago(iso: str, now_sec: i64) -> str {
+    if iso.len() < 19u64 || now_sec <= 0 { return "" }
+    let yr = parse_dec_slice(iso, 0u64, 4u64)
+    let mo = parse_dec_slice(iso, 5u64, 7u64)
+    let dy = parse_dec_slice(iso, 8u64, 10u64)
+    let hh = parse_dec_slice(iso, 11u64, 13u64)
+    let mm = parse_dec_slice(iso, 14u64, 16u64)
+    let ss = parse_dec_slice(iso, 17u64, 19u64)
+    if yr < 2000 || mo < 1 || mo > 12 || dy < 1 || dy > 31 || hh < 0 || mm < 0 || ss < 0 { return "" }
+    let y = if mo <= 2 { yr - 1 } else { yr }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let mp = if mo > 2 { mo - 3 } else { mo + 9 }
+    let doy = (153 * mp + 2) / 5 + dy - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146097 + doe - 719468
+    let ts = days * 86400 + hh * 3600 + mm * 60 + ss
+    let diff = now_sec - ts
+    if diff < 60 { return "Just now" }
+    if diff < 3600 { return "${diff / 60}m ago" }
+    if diff < 86400 { return "${diff / 3600}h ago" }
+    "${diff / 86400}d ago"
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_hex_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_bt_addr_like(s: str) -> bool {
+    let t = s.trim()
+    if t.len() != 17u64 { return false }
+    let i: u64 = 0u64
+    while i < 17u64 {
+        let b = t.byte(i)
+        if i % 3u64 == 2u64 {
+            if b != 58u8 && b != 45u8 { return false }
+        } else {
+            if !is_hex_byte(b) { return false }
+        }
+        i += 1u64
+    }
+    true
+}
+
+pub fn parse_bluetooth_devices(paired_raw: str, connected_raw: str, show_raw: str, hints_json: str) -> BluetoothSnapshot {
+    let powered = if show_raw.len() == 0u64 { true } else { show_raw.contains("Powered: yes") }
+    let hints_doc_opt: Option<std.json.Value> = if hints_json.trim().len() > 0u64 {
+        try { .Some(std.json.Value.parse(hints_json.trim())?) } catch { std.json.Bad { .. } => .None }
+    } else {
+        .None
+    }
+    let devs: Vec<BtDevice> = []
+    for line_v in paired_raw.lines() {
+        let line = line_v.trim()
+        if !line.starts_with("Device ") || line.len() < 25u64 {
+            continue
+        }
+        // "Device AA:BB:CC:DD:EE:FF Name..."
+        let mac = ""
+        let i: u64 = 7u64
+        while i < 24u64 && i < line.len() {
+            let b = line.byte(i)
+            if b < 128u8 { mac.push_byte(b) }
+            i += 1u64
+        }
+        let name_buf: Vec<u8> = []
+        let j: u64 = 25u64
+        while j < line.len() && name_buf.len() < 40u64 {
+            name_buf.push(line.byte(j))
+            j += 1u64
+        }
+        let raw_name = try { std.bytes.to_str(name_buf.view_of())? } catch { std.Malformed { .. } => "" }
+        let clean_name = config.plain_text(raw_name, 40u64)
+        let hinted_label = ""
+        match hints_doc_opt {
+            .Some(doc) => match doc.get_view("devices") {
+                .Some(dmap) => match dmap.get_view(mac) {
+                    .Some(entry) => { hinted_label = config.plain_text(j_str(entry, "label"), 40u64) },
+                    .None => {},
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+        let final_name = if clean_name.len() > 0u64 && !is_bt_addr_like(clean_name) {
+            clean_name
+        } else if hinted_label.len() > 0u64 {
+            hinted_label
+        } else {
+            "Nearby device"
+        }
+        let conn = connected_raw.contains(mac)
+        devs.push(BtDevice { mac, name: final_name, connected: conn })
+        if devs.len() >= 8u64 { break }
+    }
+    BluetoothSnapshot { powered, devices: devs }
+}
+
+pub fn parse_hypr_monitors(raw: str, workspaces_raw: str) -> Vec<MonitorItem> {
+    let out: Vec<MonitorItem> = []
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return out }
+    let arr = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    if !arr.is_array() { return out }
+    let ws_arr_opt: Option<std.json.Value> = if workspaces_raw.trim().len() > 0u64 {
+        try { .Some(std.json.Value.parse(workspaces_raw.trim())?) } catch { std.json.Bad { .. } => .None }
+    } else {
+        .None
+    }
+    let lim = if arr.len() > 8u64 { 8u64 } else { arr.len() }
+    let i: u64 = 0u64
+    while i < lim {
+        match arr.at_view(i) {
+            .Some(m) => {
+                let name = config.plain_text(j_str(m, "name"), 32u64)
+                let scale_f = match m.get_view("scale") { .Some(v) => v.as_f64() ?? 1.0, .None => 1.0 }
+                let safe_sc = if scale_f > 0.25 { scale_f } else { 1.0 }
+                let pw = j_i64(m, "width")
+                let ph = j_i64(m, "height")
+                let active_ws = match m.get_view("activeWorkspace") {
+                    .Some(aw) => j_i64(aw, "id"),
+                    .None => 0,
+                }
+                let ws_ids: Vec<i64> = []
+                match ws_arr_opt {
+                    .Some(warr) => {
+                        if warr.is_array() {
+                            let wi: u64 = 0u64
+                            while wi < warr.len() {
+                                match warr.at_view(wi) {
+                                    .Some(wo) => {
+                                        let wid = j_i64(wo, "id")
+                                        if wid > 0 && j_str(wo, "monitor") == name {
+                                            ws_ids.push(wid)
+                                        }
+                                    },
+                                    .None => {},
+                                }
+                                wi += 1u64
+                            }
+                        }
+                    },
+                    .None => {},
+                }
+                // Simple insertion sort so workspace badges display in ascending order
+                let si: u64 = 1u64
+                while si < ws_ids.len() {
+                    let key = ws_ids[si]
+                    let sj = si
+                    while sj > 0u64 && ws_ids[sj - 1u64] > key {
+                        ws_ids[sj] = ws_ids[sj - 1u64]
+                        sj -= 1u64
+                    }
+                    ws_ids[sj] = key
+                    si += 1u64
+                }
+                out.push(MonitorItem {
+                    name,
+                    x: j_i64(m, "x"),
+                    y: j_i64(m, "y"),
+                    width: pw,
+                    height: ph,
+                    logical_w: (pw.to_f64() / safe_sc + 0.5).to_i64(),
+                    logical_h: (ph.to_f64() / safe_sc + 0.5).to_i64(),
+                    refresh_hz: j_i64(m, "refreshRate"),
+                    scale_pct: (scale_f * 100.0 + 0.5).to_i64(),
+                    active_ws,
+                    ws_ids,
+                    focused: j_bool(m, "focused"),
+                    disabled: j_bool(m, "disabled"),
+                })
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Parses `wpctl get-volume @DEFAULT_AUDIO_SINK@` output (e.g. `"Volume: 0.20"` or `"Volume: 0.45 [MUTED]"`).
+pub fn parse_wpctl_volume(raw: str) -> VolumeState {
+    let muted = raw.contains("MUTED")
+    let trimmed = raw.trim()
+    let pos = try { trimmed.find("Volume:")? } catch { std.NotFound { .. } => return VolumeState { percent: 0, muted } }
+    let i = pos + 7u64
+    while i < trimmed.len() && is_space(trimmed.byte(i)) { i += 1u64 }
+    let whole: i64 = 0
+    while i < trimmed.len() && trimmed.byte(i) >= 48u8 && trimmed.byte(i) <= 57u8 {
+        whole = whole * 10 + (trimmed.byte(i) - 48u8).to_i64()
+        i += 1u64
+    }
+    let frac: i64 = 0
+    let frac_digits: i64 = 0
+    if i < trimmed.len() && trimmed.byte(i) == 46u8 {
+        i += 1u64
+        while i < trimmed.len() && trimmed.byte(i) >= 48u8 && trimmed.byte(i) <= 57u8 && frac_digits < 2 {
+            frac = frac * 10 + (trimmed.byte(i) - 48u8).to_i64()
+            frac_digits += 1
+            i += 1u64
+        }
+    }
+    if frac_digits == 1 { frac = frac * 10 }
+    let pct = whole * 100 + frac
+    let clamped = if pct < 0 { 0 } else if pct > 150 { 150 } else { pct }
+    VolumeState { percent: clamped, muted }
+}
+
+pub fn parse_evoplayer_state(raw: str) -> NowPlaying {
+    let empty = NowPlaying {
+        connected: false, playing: false, title: "", artist: "", album: "", path: "", art_path: "",
+        position_sec: 0.0, duration_sec: 0.0, position_label: "", duration_label: "",
+    }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return empty }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
+    match doc.get_view("data") {
+        .Some(data) => {
+            NowPlaying {
+                connected: true,
+                playing: j_str(data, "state") == "playing",
+                title: config.plain_text(j_str(data, "title"), 48u64),
+                artist: config.plain_text(j_str(data, "artist"), 36u64),
+                album: config.plain_text(j_str(data, "album"), 42u64),
+                path: j_str(data, "path"),
+                art_path: j_str(data, "art"),
+                position_sec: match data.get_view("position") { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 },
+                duration_sec: match data.get_view("duration") { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 },
+                position_label: config.plain_text(j_str(data, "position_label"), 16u64),
+                duration_label: config.plain_text(j_str(data, "duration_label"), 16u64),
+            }
+        },
+        .None => {
+            NowPlaying {
+                connected: true,
+                playing: j_str(doc, "state") == "playing",
+                title: config.plain_text(j_str(doc, "title"), 48u64),
+                artist: config.plain_text(j_str(doc, "artist"), 36u64),
+                album: config.plain_text(j_str(doc, "album"), 42u64),
+                path: j_str(doc, "path"),
+                art_path: j_str(doc, "art"),
+                position_sec: match doc.get_view("position") { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 },
+                duration_sec: match doc.get_view("duration") { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 },
+                position_label: config.plain_text(j_str(doc, "position_label"), 16u64),
+                duration_label: config.plain_text(j_str(doc, "duration_label"), 16u64),
+            }
+        },
+    }
+}
+
+pub fn format_commas_i64(n: i64) -> str {
+    let neg = n < 0
+    let v = if neg { -n } else { n }
+    let s = "${v}"
+    let len = s.len()
+    if len <= 3u64 { return if neg { "-${s}" } else { s } }
+    let out = if neg { "-" } else { "" }
+    let rem = len % 3u64
+    let i: u64 = 0u64
+    while i < len {
+        if i > 0u64 && ((i >= rem && (i - rem) % 3u64 == 0u64) || (rem == 0u64 && i % 3u64 == 0u64)) {
+            out.push_byte(44u8)
+        }
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+pub fn parse_scrobble_history(raw: str, playing_path: str, playing_title: str) -> ScrobbleHistory {
+    let empty = ScrobbleHistory { ok: false, scrobbles: 0, artists: 0, albums: 0, tracks: 0, rows: [] }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return empty }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
+    let art_dir = j_str(doc, "artDir")
+    let scrobbles: i64 = 0
+    let artists: i64 = 0
+    let albums: i64 = 0
+    let tracks: i64 = 0
+    match doc.get_view("totals") {
+        .Some(t) => {
+            scrobbles = j_i64(t, "scrobbles")
+            artists = j_i64(t, "artists")
+            albums = j_i64(t, "albums")
+            tracks = j_i64(t, "tracks")
+        },
+        .None => {},
+    }
+    let rows: Vec<HistoryRow> = []
+    match doc.get_view("recent") {
+        .Some(arr) => {
+            if arr.is_array() {
+                let i: u64 = 0u64
+                while i < arr.len() && rows.len() < 4u64 {
+                    match arr.at_view(i) {
+                        .Some(r) => {
+                            let r_path = j_str(r, "path")
+                            let r_title = config.plain_text(j_str(r, "title"), 48u64)
+                            let r_artist = config.plain_text(j_str(r, "artist"), 36u64)
+                            let r_album = config.plain_text(j_str(r, "album"), 42u64)
+                            let is_same = (playing_path.len() > 0u64 && r_path == playing_path)
+                                || (playing_title.len() > 0u64 && r_title == playing_title)
+                            if !is_same && (r_title.len() > 0u64 || r_artist.len() > 0u64) {
+                                let art_name = j_str(r, "art")
+                                let art_full = if art_name.len() > 0u64 && art_dir.len() > 0u64 {
+                                    "${art_dir}/${art_name}"
+                                } else {
+                                    ""
+                                }
+                                let when = extract_hhmm(j_str(r, "at"))
+                                rows.push(HistoryRow {
+                                    artist: r_artist,
+                                    title: r_title,
+                                    album: r_album,
+                                    when,
+                                    path: r_path,
+                                    art_path: art_full,
+                                })
+                            }
+                        },
+                        .None => {},
+                    }
+                    i += 1u64
+                }
+            }
+        },
+        .None => {},
+    }
+    ScrobbleHistory {
+        ok: scrobbles > 0 || rows.len() > 0u64,
+        scrobbles,
+        artists,
+        albums,
+        tracks,
+        rows,
+    }
+}
+
+/// Decodes, aspect-crops to `(w_px, h_px)`, and resizes a JPEG/PNG/WebP for `ui.Window.upload_image`.
+pub fn decode_thumb_rgba(bytes: [u8], w_px: u32, h_px: u32) -> Option<Vec<u8>> {
+    if bytes.len() == 0u64 || w_px == 0u32 || h_px == 0u32 { return .None }
+    let img_opt: Option<image.Image> = try {
+        .Some(image.decode(bytes, image.Caps.default())?)
+    } catch {
+        _ => .None,
+    }
+    let img = match move img_opt { .Some(im) => move im, .None => return .None }
+    if img.w == 0u32 || img.h == 0u32 { return .None }
+    let target_ar = w_px.to_f64() / h_px.to_f64()
+    let src_ar = img.w.to_f64() / img.h.to_f64()
+    let cw: u32 = if src_ar > target_ar + 0.02 {
+        let c = (img.h.to_f64() * target_ar + 0.5).to_u32()
+        if c > 0u32 && c <= img.w { c } else { img.w }
+    } else {
+        img.w
+    }
+    let ch: u32 = if src_ar < target_ar - 0.02 {
+        let c = (img.w.to_f64() / target_ar + 0.5).to_u32()
+        if c > 0u32 && c <= img.h { c } else { img.h }
+    } else {
+        img.h
+    }
+    let src = if cw != img.w || ch != img.h {
+        let sx = (img.w - cw) / 2u32
+        let sy = (img.h - ch) / 2u32
+        let cropped: Vec<u8> = Vec.with_capacity<u8>(cw.to_u64() * ch.to_u64() * 4u64)
+        let row: u32 = 0u32
+        while row < ch {
+            let base = ((sy + row).to_u64() * img.w.to_u64() + sx.to_u64()) * 4u64
+            let span = cw.to_u64() * 4u64
+            let col: u64 = 0u64
+            while col < span && base + col < img.pixels.len() {
+                cropped.push(img.pixels[base + col])
+                col += 1u64
+            }
+            row += 1u32
+        }
+        image.Image { w: cw, h: ch, pixels: cropped }
+    } else {
+        move img
+    }
+    let resized_opt: Option<image.Image> = try {
+        .Some(image.resize(src, w_px, h_px)?)
+    } catch {
+        _ => .None,
+    }
+    match move resized_opt {
+        .Some(r) => .Some(r.pixels),
+        .None => .None,
+    }
+}
+
+/// Decodes, aspect-crops to a square (upper-center bias for portrait posters), and resizes
+/// a JPEG/PNG/WebP into a square RGBA bitmap for `ui.Window.upload_image`.
+pub fn decode_art_rgba(bytes: [u8], size_px: u32) -> Option<Vec<u8>> {
+    if bytes.len() == 0u64 || size_px == 0u32 { return .None }
+    let img_opt: Option<image.Image> = try {
+        .Some(image.decode(bytes, image.Caps.default())?)
+    } catch {
+        _ => .None,
+    }
+    let img = match move img_opt { .Some(im) => move im, .None => return .None }
+    let src = if img.w != img.h && img.w > 0u32 && img.h > 0u32 {
+        let side = if img.w < img.h { img.w } else { img.h }
+        let sx = (img.w - side) / 2u32
+        let sy = if img.h > side { (img.h - side) / 4u32 } else { 0u32 }
+        let cropped: Vec<u8> = Vec.with_capacity<u8>(side.to_u64() * side.to_u64() * 4u64)
+        let row: u32 = 0u32
+        while row < side {
+            let base = ((sy + row).to_u64() * img.w.to_u64() + sx.to_u64()) * 4u64
+            let col: u64 = 0u64
+            let span = side.to_u64() * 4u64
+            while col < span && base + col < img.pixels.len() {
+                cropped.push(img.pixels[base + col])
+                col += 1u64
+            }
+            row += 1u32
+        }
+        image.Image { w: side, h: side, pixels: cropped }
+    } else {
+        move img
+    }
+    let resized_opt: Option<image.Image> = try {
+        .Some(image.resize(src, size_px, size_px)?)
+    } catch {
+        _ => .None,
+    }
+    match move resized_opt {
+        .Some(r) => .Some(r.pixels),
+        .None => .None,
+    }
+}
+
+pub fn parse_hypr_workspaces(active_json: str, list_json: str) -> (u8, u16) {
+    let active: u8 = 1u8
+    let mask: u16 = 0u16
+    let a_trim = active_json.trim()
+    if a_trim.len() > 0u64 {
+        let doc_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(a_trim)?) } catch { std.json.Bad { .. } => .None }
+        match doc_opt {
+            .Some(d) => {
+                let id = j_i64(d, "id")
+                if id >= 1 && id <= 10 { active = id.to_u8() }
+            },
+            .None => {},
+        }
+    }
+    let l_trim = list_json.trim()
+    if l_trim.len() > 0u64 {
+        let arr_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(l_trim)?) } catch { std.json.Bad { .. } => .None }
+        match arr_opt {
+            .Some(arr) => {
+                if arr.is_array() {
+                    let i: u64 = 0u64
+                    while i < arr.len() {
+                        match arr.at_view(i) {
+                            .Some(item) => {
+                                let id = j_i64(item, "id")
+                                if id >= 1 && id <= 10 {
+                                    mask = mask | (1u16 << (id - 1).to_u16())
+                                }
+                            },
+                            .None => {},
+                        }
+                        i += 1u64
+                    }
+                }
+            },
+            .None => {},
+        }
+    }
+    mask = mask | (1u16 << (active - 1u8).to_u16())
+    (active, mask)
+}
+
+pub struct CalDay {
+    pub day: i64,
+    pub in_month: bool,
+    pub is_today: bool,
+}
+
+pub struct CalWeek {
+    pub iso_week: i64,
+    pub days: Vec<CalDay>,
+}
+
+pub struct TodayInfo {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
+    pub wday: i64,
+    pub doy: i64,
+    pub days_in_year: i64,
+    pub hhmm: str,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn is_leap_year(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn days_in_month(y: i64, m: i64) -> i64 {
+    if m == 2 { return if is_leap_year(y) { 29 } else { 28 } }
+    if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+    31
+}
+
+@budget(max_heap_allocs: 0)
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yr = if m <= 2 { y - 1 } else { y }
+    let era = if yr >= 0 { yr / 400 } else { (yr - 399) / 400 }
+    let yoe = yr - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+@budget(max_heap_allocs: 0)
+pub fn civil_from_days(z_in: i64) -> (i64, i64, i64) {
+    let z = z_in + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let yr = if m <= 2 { y + 1 } else { y }
+    (yr, m, d)
+}
+
+/// Returns Monday=0 .. Sunday=6 for a Unix day count.
+@budget(max_heap_allocs: 0)
+pub fn monday_wday(unix_days: i64) -> i64 {
+    ((unix_days + 3) % 7 + 7) % 7
+}
+
+@budget(max_heap_allocs: 0)
+pub fn iso_week_from_days(unix_days: i64) -> i64 {
+    let wd = monday_wday(unix_days)
+    let thursday = unix_days + (3 - wd)
+    let (ty, _, _) = civil_from_days(thursday)
+    let jan1 = days_from_civil(ty, 1, 1)
+    let doy0 = thursday - jan1
+    (doy0 / 7) + 1
+}
+
+@budget(max_heap_allocs: 0)
+pub fn step_cal_month(year: i64, month: i64, delta: i64) -> (i64, i64) {
+    let total = year * 12 + (month - 1) + delta
+    let ny = if total >= 0 { total / 12 } else { (total - 11) / 12 }
+    let nm = (total - ny * 12) + 1
+    (ny, nm)
+}
+
+pub fn month_name(m: i64) -> str {
+    if m == 1 { return "January" }
+    if m == 2 { return "February" }
+    if m == 3 { return "March" }
+    if m == 4 { return "April" }
+    if m == 5 { return "May" }
+    if m == 6 { return "June" }
+    if m == 7 { return "July" }
+    if m == 8 { return "August" }
+    if m == 9 { return "September" }
+    if m == 10 { return "October" }
+    if m == 11 { return "November" }
+    "December"
+}
+
+pub fn weekday_name_long(mon0: i64) -> str {
+    if mon0 == 0 { return "Monday" }
+    if mon0 == 1 { return "Tuesday" }
+    if mon0 == 2 { return "Wednesday" }
+    if mon0 == 3 { return "Thursday" }
+    if mon0 == 4 { return "Friday" }
+    if mon0 == 5 { return "Saturday" }
+    "Sunday"
+}
+
+pub fn today_info_from_wall(wall_ns: i64, offset_sec: i64) -> TodayInfo {
+    let total_sec = (wall_ns / 1000000000) + offset_sec
+    let day_sec: i64 = 86400
+    let udays = total_sec / day_sec
+    let rem = total_sec % day_sec
+    if rem < 0 {
+        rem += day_sec
+        udays -= 1
+    }
+    let hh = rem / 3600
+    let mm = (rem % 3600) / 60
+    let hh_s = if hh < 10 { "0${hh}" } else { "${hh}" }
+    let mm_s = if mm < 10 { "0${mm}" } else { "${mm}" }
+    let (y, m, d) = civil_from_days(udays)
+    let jan1 = days_from_civil(y, 1, 1)
+    let diy = if is_leap_year(y) { 366 } else { 365 }
+    TodayInfo {
+        year: y,
+        month: m,
+        day: d,
+        wday: monday_wday(udays),
+        doy: (udays - jan1) + 1,
+        days_in_year: diy,
+        hhmm: "${hh_s}:${mm_s}",
+    }
+}
+
+pub fn build_calendar_weeks(view_y: i64, view_m: i64, today_y: i64, today_m: i64, today_d: i64) -> Vec<CalWeek> {
+    let first_days = days_from_civil(view_y, view_m, 1)
+    let lead = monday_wday(first_days)
+    let start_days = first_days - lead
+    let weeks: Vec<CalWeek> = []
+    let w: i64 = 0
+    while w < 6 {
+        let w_start = start_days + w * 7
+        let iso_w = iso_week_from_days(w_start)
+        let days: Vec<CalDay> = []
+        let d: i64 = 0
+        while d < 7 {
+            let (cy, cm, cd) = civil_from_days(w_start + d)
+            days.push(CalDay {
+                day: cd,
+                in_month: cy == view_y && cm == view_m,
+                is_today: cy == today_y && cm == today_m && cd == today_d,
+            })
+            d += 1
+        }
+        weeks.push(CalWeek { iso_week: iso_w, days })
+        w += 1
+    }
+    weeks
+}
+
+/// Formats UTC wall-clock nanoseconds + local offset seconds as `"ddd d HH:mm"` (e.g. `"Thu 24 03:35"`).
+pub fn format_bar_clock(wall_ns: i64, offset_sec: i64) -> str {
+    let total_sec = (wall_ns / 1000000000) + offset_sec
+    let day_sec: i64 = 86400
+    let mut_days = total_sec / day_sec
+    let mut_rem = total_sec % day_sec
+    if mut_rem < 0 {
+        mut_rem += day_sec
+        mut_days -= 1
+    }
+    let hh = mut_rem / 3600
+    let mm = (mut_rem % 3600) / 60
+    let wday = ((mut_days + 4) % 7 + 7) % 7
+    let ddd = match wday {
+        0 => "Sun",
+        1 => "Mon",
+        2 => "Tue",
+        3 => "Wed",
+        4 => "Thu",
+        5 => "Fri",
+        _ => "Sat",
+    }
+    let z = mut_days + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let hh_s = if hh < 10 { "0${hh}" } else { "${hh}" }
+    let mm_s = if mm < 10 { "0${mm}" } else { "${mm}" }
+    "${ddd} ${day} ${hh_s}:${mm_s}"
+}
+
+pub fn shorten_home_path(path: str, home: str) -> str {
+    if home.len() > 0u64 && path.starts_with(home) {
+        let out = "~"
+        let i = home.len()
+        while i < path.len() {
+            let b = path.byte(i)
+            if b < 128u8 { out.push_byte(b) }
+            i += 1u64
+        }
+        return out
+    }
+    path.clone()
+}
+
+// ---- Weather + Radar ----
+
+pub struct WeatherLocation {
+    pub name: str,
+    pub lat: f64,
+    pub lon: f64,
+    pub has_coords: bool,
+}
+
+pub struct WeatherDay {
+    pub day_name: str,
+    pub max_c: i64,
+    pub min_c: i64,
+    pub weather_code: i64,
+}
+
+pub struct WeatherSnapshot {
+    pub ok: bool,
+    pub location: str,
+    pub lat: f64,
+    pub lon: f64,
+    pub temp_c: i64,
+    pub feels_c: i64,
+    pub wind_kmh: i64,
+    pub humidity: i64,
+    pub sunrise: str,
+    pub sunset: str,
+    pub weather_code: i64,
+    pub is_day: bool,
+    pub days: Vec<WeatherDay>,
+}
+
+pub struct RadarSnapshot {
+    pub ok: bool,
+    pub time: i64,
+    pub grid: i64,
+    pub zoom: i64,
+    pub lat: f64,
+    pub lon: f64,
+    /// Packed `0xRRGGBBAA` per cell (length `grid * grid`, 0 = transparent).
+    pub cells: Vec<u32>,
+}
+
+pub fn parse_weather_location(raw: str) -> WeatherLocation {
+    let fallback = WeatherLocation { name: "Derby", lat: 52.92277, lon: -1.47663, has_coords: true }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return fallback }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return fallback }
+    let name = config.plain_text(j_str(doc, "name"), 32u64)
+    let lat_opt: Option<f64> = match doc.get_view("latitude") { .Some(v) => v.as_f64(), .None => Option.None }
+    let lon_opt: Option<f64> = match doc.get_view("longitude") { .Some(v) => v.as_f64(), .None => Option.None }
+    match (lat_opt, lon_opt) {
+        (.Some(lat), .Some(lon)) => WeatherLocation {
+            name: if name.len() > 0u64 { name } else { "Local" },
+            lat,
+            lon,
+            has_coords: true,
+        },
+        _ => WeatherLocation {
+            name: if name.len() > 0u64 { name } else { fallback.name },
+            lat: fallback.lat,
+            lon: fallback.lon,
+            has_coords: true,
+        },
+    }
+}
+
+priv fn round_i64(x: f64) -> i64 {
+    if x >= 0.0 { (x + 0.5).to_i64() } else { (x - 0.5).to_i64() }
+}
+
+priv fn extract_hhmm(iso: str) -> str {
+    let pos = try { iso.find("T")? } catch { std.NotFound { .. } => return "" }
+    let i = pos + 1u64
+    let out = ""
+    while i < iso.len() && out.len() < 5u64 {
+        let b = iso.byte(i)
+        if b < 128u8 { out.push_byte(b) }
+        i += 1u64
+    }
+    out
+}
+
+/// Converts `"YYYY-MM-DD"` to Title-Case weekday name (`"Friday"`, etc.) via Sakamoto's algorithm.
+pub fn iso_date_weekday(date: str) -> str {
+    if date.len() < 10u64 { return "" }
+    let y: i64 = 0
+    let m: i64 = 0
+    let d: i64 = 0
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let b = date.byte(i)
+        if b < 48u8 || b > 57u8 { return "" }
+        y = y * 10 + (b - 48u8).to_i64()
+        i += 1u64
+    }
+    i = 5u64
+    while i < 7u64 {
+        let b = date.byte(i)
+        if b < 48u8 || b > 57u8 { return "" }
+        m = m * 10 + (b - 48u8).to_i64()
+        i += 1u64
+    }
+    i = 8u64
+    while i < 10u64 {
+        let b = date.byte(i)
+        if b < 48u8 || b > 57u8 { return "" }
+        d = d * 10 + (b - 48u8).to_i64()
+        i += 1u64
+    }
+    if m < 1 || m > 12 || d < 1 || d > 31 { return "" }
+    let yy = if m < 3 { y - 1 } else { y }
+    let off = match m {
+        1 => 0, 2 => 3, 3 => 2, 4 => 5, 5 => 0, 6 => 3,
+        7 => 5, 8 => 1, 9 => 4, 10 => 6, 11 => 2, _ => 4,
+    }
+    let w = (yy + yy / 4 - yy / 100 + yy / 400 + off + d) % 7
+    let wn = (w + 7) % 7
+    match wn {
+        0 => "Sunday",
+        1 => "Monday",
+        2 => "Tuesday",
+        3 => "Wednesday",
+        4 => "Thursday",
+        5 => "Friday",
+        _ => "Saturday",
+    }
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let out = ""
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 97u8 && b <= 122u8 {
+            out.push_byte(b - 32u8)
+        } else if b < 128u8 {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn weather_icon(wmo_code: i64, is_day: bool) -> str {
+    if wmo_code == 0 { return if is_day { "" } else { "" } }
+    if wmo_code == 1 || wmo_code == 2 { return if is_day { "" } else { "" } }
+    if wmo_code == 3 { return "" }
+    if wmo_code == 45 || wmo_code == 48 { return if is_day { "" } else { "" } }
+    if (wmo_code >= 51 && wmo_code <= 67) || (wmo_code >= 80 && wmo_code <= 82) { return "" }
+    if (wmo_code >= 71 && wmo_code <= 77) || wmo_code == 85 || wmo_code == 86 { return "" }
+    if wmo_code == 95 || wmo_code == 96 || wmo_code == 99 { return "" }
+    ""
+}
+
+pub fn parse_open_meteo_weather(raw: str, loc: WeatherLocation) -> WeatherSnapshot {
+    let empty = WeatherSnapshot {
+        ok: false, location: loc.name.clone(), lat: loc.lat, lon: loc.lon,
+        temp_c: 0, feels_c: 0, wind_kmh: 0, humidity: 0,
+        sunrise: "", sunset: "", weather_code: 3, is_day: true, days: [],
+    }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return empty }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
+
+    let has_cur = false
+    let temp_c: i64 = 0
+    let feels_c: i64 = 0
+    let wind_kmh: i64 = 0
+    let humidity: i64 = 0
+    let code: i64 = 3
+    let is_day = true
+    match doc.get_view("current") {
+        .Some(c) => {
+            match c.get_view("temperature_2m") {
+                .Some(v) => match v.as_f64() {
+                    .Some(f) => { temp_c = round_i64(f); has_cur = true },
+                    .None => {},
+                },
+                .None => {},
+            }
+            feels_c = match c.get_view("apparent_temperature") {
+                .Some(v) => round_i64(v.as_f64() ?? temp_c.to_f64()),
+                .None => temp_c,
+            }
+            wind_kmh = match c.get_view("wind_speed_10m") {
+                .Some(v) => round_i64(v.as_f64() ?? 0.0),
+                .None => 0,
+            }
+            humidity = j_i64(c, "relative_humidity_2m")
+            code = j_i64(c, "weather_code")
+            is_day = j_i64(c, "is_day") != 0
+        },
+        .None => {},
+    }
+
+    let sunrise = ""
+    let sunset = ""
+    let days: Vec<WeatherDay> = []
+    match doc.get_view("daily") {
+        .Some(d) => {
+            match d.get_view("sunrise") {
+                .Some(arr) => match arr.at_view(0u64) {
+                    .Some(v) => { sunrise = extract_hhmm(v.as_str() ?? "") },
+                    .None => {},
+                },
+                .None => {},
+            }
+            match d.get_view("sunset") {
+                .Some(arr) => match arr.at_view(0u64) {
+                    .Some(v) => { sunset = extract_hhmm(v.as_str() ?? "") },
+                    .None => {},
+                },
+                .None => {},
+            }
+            match d.get_view("time") {
+                .Some(t_arr) => {
+                    if t_arr.is_array() {
+                        // Index 0 is today; indices 1..=3 are the next 3 forecast days.
+                        let i: u64 = 1u64
+                        while i < t_arr.len() && days.len() < 3u64 {
+                            let d_str = match t_arr.at_view(i) { .Some(v) => v.as_str() ?? "", .None => "" }
+                            let mx: i64 = match d.get_view("temperature_2m_max") {
+                                .Some(a) => match a.at_view(i) { .Some(v) => round_i64(v.as_f64() ?? 0.0), .None => 0 },
+                                .None => 0,
+                            }
+                            let mn: i64 = match d.get_view("temperature_2m_min") {
+                                .Some(a) => match a.at_view(i) { .Some(v) => round_i64(v.as_f64() ?? 0.0), .None => 0 },
+                                .None => 0,
+                            }
+                            let wc: i64 = match d.get_view("weather_code") {
+                                .Some(a) => match a.at_view(i) { .Some(v) => v.as_i64() ?? 3, .None => 3 },
+                                .None => 3,
+                            }
+                            days.push(WeatherDay {
+                                day_name: iso_date_weekday(d_str),
+                                max_c: mx,
+                                min_c: mn,
+                                weather_code: wc,
+                            })
+                            i += 1u64
+                        }
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+
+    WeatherSnapshot {
+        ok: has_cur,
+        location: loc.name.clone(),
+        lat: loc.lat,
+        lon: loc.lon,
+        temp_c,
+        feels_c,
+        wind_kmh,
+        humidity,
+        sunrise,
+        sunset,
+        weather_code: code,
+        is_day,
+        days,
+    }
+}
+
+pub fn parse_radar_snapshot(raw: str) -> RadarSnapshot {
+    let empty = RadarSnapshot { ok: false, time: 0, grid: 64, zoom: 7, lat: 52.92277, lon: -1.47663, cells: [] }
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return empty }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
+    if !j_bool(doc, "ok") { return empty }
+    let grid = j_i64(doc, "grid")
+    if grid < 16 || grid > 64 { return empty }
+    let zoom = j_i64(doc, "zoom")
+    let z = if zoom >= 3 && zoom <= 8 { zoom } else { 7 }
+    let lat = match doc.get_view("lat") { .Some(v) => v.as_f64() ?? 52.92277, .None => 52.92277 }
+    let lon = match doc.get_view("lon") { .Some(v) => v.as_f64() ?? -1.47663, .None => -1.47663 }
+    let time = j_i64(doc, "time")
+    let expected = (grid * grid).to_u64()
+    let out: Vec<u32> = Vec.with_capacity<u32>(expected)
+    match doc.get_view("cells") {
+        .Some(arr) => {
+            if !arr.is_array() || arr.len() != expected { return empty }
+            let i: u64 = 0u64
+            while i < expected {
+                let packed: u32 = 0u32
+                match arr.at_view(i) {
+                    .Some(c) => {
+                        if c.is_array() && c.len() >= 4u64 {
+                            let r = match c.at_view(0u64) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                            let g = match c.at_view(1u64) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                            let b = match c.at_view(2u64) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                            let a = match c.at_view(3u64) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                            if a > 0 && r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255 && a <= 255 {
+                                packed = (r.to_u32() << 24u32) | (g.to_u32() << 16u32) | (b.to_u32() << 8u32) | a.to_u32()
+                            }
+                        }
+                    },
+                    .None => {},
+                }
+                out.push(packed)
+                i += 1u64
+            }
+        },
+        .None => return empty,
+    }
+    RadarSnapshot { ok: true, time, grid, zoom: z, lat, lon, cells: out }
+}
+
+/// Renders the radar grid into a crisp nearest-neighbor RGBA bitmap cropped vertically
+/// to match `(view_w, view_h)` (`view_h <= view_w`), keeping 1:1 Mercator scale with zero stretch.
+pub fn build_radar_rgba(radar: RadarSnapshot, view_w: f32, view_h: f32) -> (Vec<u8>, u64, u64) {
+    let g: u64 = if radar.grid >= 16 && radar.grid <= 64 { radar.grid.to_u64() } else { 64u64 }
+    let ratio = if view_w > 1.0 && view_h > 1.0 {
+        let r = view_h / view_w
+        if r < 0.25 { 0.25 } else if r > 1.0 { 1.0 } else { r }
+    } else {
+        0.75
+    }
+    let crop_f = (g.to_f32() * ratio) + 0.5
+    let crop_i = crop_f.to_u64()
+    let crop_h: u64 = if crop_i < 8u64 { 8u64 } else if crop_i > g { g } else { crop_i }
+    let y0: u64 = (g - crop_h) / 2u64
+    let scale: u64 = 4u64
+    let out_w: u64 = g * scale
+    let out_h: u64 = crop_h * scale
+    let total_bytes: u64 = out_w * out_h * 4u64
+    let buf: Vec<u8> = Vec.with_capacity<u8>(total_bytes)
+    let has_cells = radar.ok && radar.cells.len() == g * g
+
+    let py: u64 = 0u64
+    while py < out_h {
+        let gy = y0 + (py / scale)
+        let px: u64 = 0u64
+        while px < out_w {
+            let gx = px / scale
+            let rr: u8 = 0u8
+            let gg: u8 = 0u8
+            let bb: u8 = 0u8
+            let aa: u8 = 0u8
+            if has_cells {
+                let p = radar.cells[gy * g + gx]
+                let a = p & 0xFFu32
+                if a > 0u32 {
+                    rr = ((p >> 24u32) & 0xFFu32).to_u8()
+                    gg = ((p >> 16u32) & 0xFFu32).to_u8()
+                    bb = ((p >> 8u32) & 0xFFu32).to_u8()
+                    aa = a.to_u8()
+                }
+            }
+            buf.push(rr)
+            buf.push(gg)
+            buf.push(bb)
+            buf.push(aa)
+            px += 1u64
+        }
+        py += 1u64
+    }
+    (buf, out_w, out_h)
+}
+
+// ---- Wireframe Drag-to-Tile Drop Preview ----
+
+pub struct TiledClient {
+    pub addr: str,
+    pub ws_id: i64,
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
+
+pub struct MonitorRect {
+    pub name: str,
+    pub ws_id: i64,
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+    pub scale: f64,
+}
+
+pub struct DropPreview {
+    pub active: bool,
+    pub mon_name: str,
+    pub mon_w: f32,
+    pub mon_h: f32,
+    pub ws_id: i64,
+    pub target_addr: str,
+    /// Hyprland dwindle preselect direction: `"l"`, `"r"`, `"u"`, `"d"`, or `""` (empty workspace).
+    pub split_dir: str,
+    /// Wireframe rect in monitor-local logical coordinates (`0..mon_w`, `0..mon_h`).
+    pub rx: f32,
+    pub ry: f32,
+    pub rw: f32,
+    pub rh: f32,
+}
+
+pub fn empty_drop_preview() -> DropPreview {
+    DropPreview {
+        active: false, mon_name: "", mon_w: 0.0, mon_h: 0.0,
+        ws_id: 0, target_addr: "", split_dir: "",
+        rx: 0.0, ry: 0.0, rw: 0.0, rh: 0.0,
+    }
+}
+
+pub fn parse_monitor_rects(raw: str) -> Vec<MonitorRect> {
+    let out: Vec<MonitorRect> = []
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return out }
+    let arr = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    if !arr.is_array() { return out }
+    let i: u64 = 0u64
+    while i < arr.len() {
+        match arr.at_view(i) {
+            .Some(m) => {
+                let sc = match m.get_view("scale") { .Some(v) => v.as_f64() ?? 1.0, .None => 1.0 }
+                let safe_sc = if sc > 0.25 { sc } else { 1.0 }
+                let ws_id = match m.get_view("activeWorkspace") {
+                    .Some(aw) => j_i64(aw, "id"),
+                    .None => 0,
+                }
+                let pw = j_i64(m, "width")
+                let ph = j_i64(m, "height")
+                let lw = (pw.to_f64() / safe_sc + 0.5).to_i64()
+                let lh = (ph.to_f64() / safe_sc + 0.5).to_i64()
+                out.push(MonitorRect {
+                    name: config.plain_text(j_str(m, "name"), 32u64),
+                    ws_id,
+                    x: j_i64(m, "x"),
+                    y: j_i64(m, "y"),
+                    w: lw,
+                    h: lh,
+                    scale: safe_sc,
+                })
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn parse_tiled_clients(raw: str) -> Vec<TiledClient> {
+    let out: Vec<TiledClient> = []
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return out }
+    let arr = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    if !arr.is_array() { return out }
+    let i: u64 = 0u64
+    while i < arr.len() {
+        match arr.at_view(i) {
+            .Some(c) => {
+                if !j_bool(c, "floating") && !j_bool(c, "hidden") {
+                    let ws_id = match c.get_view("workspace") { .Some(w) => j_i64(w, "id"), .None => 0 }
+                    let cx: i64 = 0
+                    let cy: i64 = 0
+                    let cw: i64 = 0
+                    let ch: i64 = 0
+                    match c.get_view("at") {
+                        .Some(at) => {
+                            cx = match at.at_view(0u64) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                            cy = match at.at_view(1u64) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                        },
+                        .None => {},
+                    }
+                    match c.get_view("size") {
+                        .Some(sz) => {
+                            cw = match sz.at_view(0u64) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                            ch = match sz.at_view(1u64) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                        },
+                        .None => {},
+                    }
+                    if cw > 10 && ch > 10 && ws_id > 0 {
+                        out.push(TiledClient {
+                            addr: config.plain_text(j_str(c, "address"), 32u64),
+                            ws_id,
+                            x: cx,
+                            y: cy,
+                            w: cw,
+                            h: ch,
+                        })
+                    }
+                }
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Computes the exact wireframe drop rectangle and Hyprland dwindle `preselect` direction
+/// (`l`, `r`, `u`, `d`) for cursor `(cx, cy)` across all monitors and tiled clients.
+pub fn compute_drop_preview(
+    mons: Vec<MonitorRect>,
+    clients: Vec<TiledClient>,
+    cx: i64,
+    cy: i64,
+) -> DropPreview {
+    let mi: u64 = 0u64
+    while mi < mons.len() {
+        let m = mons[mi]
+        if cx >= m.x && cx < m.x + m.w && cy >= m.y && cy < m.y + m.h {
+            let mw = m.w.to_f32()
+            let mh = m.h.to_f32()
+            // Search tiled clients on this monitor's active workspace
+            let ci: u64 = 0u64
+            while ci < clients.len() {
+                let c = clients[ci]
+                if c.ws_id == m.ws_id && cx >= c.x && cx < c.x + c.w && cy >= c.y && cy < c.y + c.h {
+                    // Normalized position [0..1] inside the target tiled window
+                    let u = (cx - c.x).to_f64() / c.w.to_f64()
+                    let v = (cy - c.y).to_f64() / c.h.to_f64()
+                    let dl = u
+                    let dr = 1.0 - u
+                    let du = v
+                    let dd = 1.0 - v
+                    let lx = (c.x - m.x).to_f32()
+                    let ly = (c.y - m.y).to_f32()
+                    let lw = c.w.to_f32()
+                    let lh = c.h.to_f32()
+                    let dir = "r"
+                    let rx = lx + lw * 0.5
+                    let ry = ly
+                    let rw = lw * 0.5
+                    let rh = lh
+                    if dl <= dr && dl <= du && dl <= dd {
+                        dir = "l"
+                        rx = lx
+                        ry = ly
+                        rw = lw * 0.5
+                        rh = lh
+                    } else if dr <= dl && dr <= du && dr <= dd {
+                        dir = "r"
+                        rx = lx + lw * 0.5
+                        ry = ly
+                        rw = lw * 0.5
+                        rh = lh
+                    } else if du <= dl && du <= dr && du <= dd {
+                        dir = "u"
+                        rx = lx
+                        ry = ly
+                        rw = lw
+                        rh = lh * 0.5
+                    } else {
+                        dir = "d"
+                        rx = lx
+                        ry = ly + lh * 0.5
+                        rw = lw
+                        rh = lh * 0.5
+                    }
+                    return DropPreview {
+                        active: true,
+                        mon_name: m.name.clone(),
+                        mon_w: mw,
+                        mon_h: mh,
+                        ws_id: m.ws_id,
+                        target_addr: c.addr.clone(),
+                        split_dir: dir,
+                        rx, ry, rw, rh,
+                    }
+                }
+                ci += 1u64
+            }
+            // Empty workspace on this monitor: preview full workspace area with inset
+            let pad: f32 = 12.0
+            return DropPreview {
+                active: true,
+                mon_name: m.name.clone(),
+                mon_w: mw,
+                mon_h: mh,
+                ws_id: m.ws_id,
+                target_addr: "",
+                split_dir: "",
+                rx: pad,
+                ry: pad,
+                rw: if mw > pad * 2.0 { mw - pad * 2.0 } else { mw },
+                rh: if mh > pad * 2.0 { mh - pad * 2.0 } else { mh },
+            }
+        }
+        mi += 1u64
+    }
+    empty_drop_preview()
+}

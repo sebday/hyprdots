@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Clone, build, and install evotop (multi-host Blood system monitor).
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+projects_dir="${PROJECTS_DIR:-$(dirname "$repo")}"
+EVOTOP_ROOT="${EVOTOP_ROOT:-${projects_dir}/evotop}"
+
+if [[ ! -d "${EVOTOP_ROOT}/.git" && ! -f "${EVOTOP_ROOT}/workspace.blood" ]]; then
+  echo "WARNING: evotop repo missing at ${EVOTOP_ROOT}" >&2
+  exit 0
+fi
+
+if [[ ! -x "${EVOTOP_ROOT}/scripts/install" ]]; then
+  echo "WARNING: evotop install script missing at ${EVOTOP_ROOT}/scripts/install" >&2
+  exit 0
+fi
+
+bash "${EVOTOP_ROOT}/scripts/install"
+echo "installed evotop from ${EVOTOP_ROOT}"

@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Toggle the native Blood evoplayer panel.
+
+set -euo pipefail
+
+ROOT="${EVOPLAYER_BLOOD_ROOT:-${HOME}/Projects/evoplayer}"
+SHELL_BLOOD_ROOT="${EVOSHELL_BLOOD_ROOT:-${HOME}/Projects/evoshell/evoshell-blood}"
+PANEL_BIN="${EVOPLAYER_PANEL_BIN:-${SHELL_BLOOD_ROOT}/.build/evoplayer-panel}"
+DAEMON_BIN="${ROOT}/.build/evoplayer-blood"
+RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+SOCKET="${EVOPLAYER_SOCKET:-${EVOPLAYER_BLOOD_SOCKET:-${RUNTIME}/evoplayer.sock}}"
+PANEL_LOG="${EVOPLAYER_BLOOD_PANEL_LOG:-/tmp/evoplayer-blood-panel.log}"
+DAEMON_LOG="${EVOPLAYER_BLOOD_DAEMON_LOG:-/tmp/evoplayer-blood-daemon.log}"
+
+panel_pids() {
+	local pid exe
+	for pid in /proc/[0-9]*; do
+		exe="$(readlink "${pid}/exe" 2>/dev/null || true)"
+		if [[ "$exe" == "$PANEL_BIN" || "$exe" == "${PANEL_BIN} (deleted)" ]]; then
+			printf '%s\n' "${pid##*/}"
+		fi
+	done
+}
+
+daemon_ready() {
+	[[ -S "$SOCKET" ]]
+}
+
+start_daemon() {
+	if daemon_ready; then
+		return 0
+	fi
+	if [[ ! -x "$DAEMON_BIN" ]]; then
+		echo "evo-blood-player: missing ${DAEMON_BIN}" >&2
+		return 1
+	fi
+	(
+		cd "$ROOT"
+		env -u EVOPLAYER_ROOT -u EVO_PLAYER_MUSIC_CACHE -u EVO_PLAYER_MUSIC_STATE \
+			EVOPLAYER_SOCKET="$SOCKET" \
+			EVOPLAYER_BLOOD_BIN="$DAEMON_BIN" \
+			BLOOD_BIN="$DAEMON_BIN" \
+			setsid "$DAEMON_BIN" serve >>"$DAEMON_LOG" 2>&1 </dev/null &
+	)
+	local i
+	for i in $(seq 40); do
+		if daemon_ready; then
+			return 0
+		fi
+		sleep 0.1
+	done
+	echo "evo-blood-player: Blood daemon socket did not appear" >&2
+	return 1
+}
+
+close_panel() {
+	local pid
+	local found=0
+	while IFS= read -r pid; do
+		[[ -n "$pid" ]] || continue
+		found=1
+		kill "$pid" 2>/dev/null || true
+	done < <(panel_pids)
+	[[ "$found" -eq 1 ]]
+}
+
+open_panel() {
+	if [[ ! -x "$PANEL_BIN" ]]; then
+		echo "evo-blood-player: missing ${PANEL_BIN}" >&2
+		return 1
+	fi
+	start_daemon
+	(
+		cd "$ROOT"
+		env -u EVOPLAYER_ROOT -u EVO_PLAYER_MUSIC_CACHE -u EVO_PLAYER_MUSIC_STATE \
+			EVOPLAYER_SOCKET="$SOCKET" \
+			EVOPLAYER_BLOOD_BIN="$DAEMON_BIN" \
+			BLOOD_BIN="$DAEMON_BIN" \
+			setsid "$PANEL_BIN" >>"$PANEL_LOG" 2>&1 </dev/null &
+	)
+}
+
+case "${1:-toggle}" in
+open)
+	if [[ -n "$(panel_pids)" ]]; then
+		exit 0
+	fi
+	open_panel
+	;;
+close)
+	close_panel || true
+	;;
+toggle)
+	if close_panel; then
+		exit 0
+	fi
+	open_panel
+	;;
+*)
+	echo "usage: evo-blood-player [toggle|open|close]" >&2
+	exit 1
+	;;
+esac

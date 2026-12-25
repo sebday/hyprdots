@@ -1,0 +1,339 @@
+namespace theme
+
+pub struct Palette {
+    pub bg: ui.Color,
+    pub mantle: ui.Color,
+    pub surface: ui.Color,
+    pub fg: ui.Color,
+    pub muted: ui.Color,
+    pub accent: ui.Color,
+    pub urgent: ui.Color,
+    pub green: ui.Color,
+    pub blue: ui.Color,
+    pub yellow: ui.Color,
+    pub cyan: ui.Color,
+    pub magenta: ui.Color,
+    pub orange: ui.Color,
+    pub divider: ui.Color,
+    pub font_size: f32,
+    pub active_opacity: f32,
+    pub inactive_opacity: f32,
+    pub corner_radius: f32,
+}
+
+pub fn default_palette() -> Palette {
+    let bg = ui.Color.from_rgb(0x1e1e2eu32, 1.0)
+    let fg = ui.Color.from_rgb(0xcdd6f4u32, 1.0)
+    Palette {
+        bg,
+        mantle: ui.Color.from_rgb(0x181825u32, 1.0),
+        surface: ui.Color.from_rgb(0x2c2d3eu32, 1.0),
+        fg,
+        muted: ui.Color.from_rgb(0x7f849cu32, 1.0),
+        accent: ui.Color.from_rgb(0x89b4fau32, 1.0),
+        urgent: ui.Color.from_rgb(0xf38ba8u32, 1.0),
+        green: ui.Color.from_rgb(0xa6e3a1u32, 1.0),
+        blue: ui.Color.from_rgb(0x89b4fau32, 1.0),
+        yellow: ui.Color.from_rgb(0xf9e2afu32, 1.0),
+        cyan: ui.Color.from_rgb(0x94e2d5u32, 1.0),
+        magenta: ui.Color.from_rgb(0xf5c2e7u32, 1.0),
+        orange: ui.Color.from_rgb(0xfab387u32, 1.0),
+        divider: ui.Color.over_srgb(bg, fg, 0.12),
+        font_size: 13.0,
+        active_opacity: 0.98,
+        inactive_opacity: 0.88,
+        corner_radius: 7.0,
+    }
+}
+
+/// Relative luminance in [0.0, 1.0] for an sRGB `ui.Color`.
+pub fn color_luma(c: ui.Color) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+/// Picks readable foreground ink (`p.bg` on light fills, `p.fg` on dark fills) for badges, pills, and active buttons.
+/// `ui.Color` channels are linear light, where perceptual midpoint (`L* ~ 54`) sits near `0.22`.
+pub fn on_fill(fill: ui.Color, p: Palette) -> ui.Color {
+    if color_luma(fill) > 0.22 { p.bg } else { p.fg }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hex_digit(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 65u8 + 10u8).to_i32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 97u8 + 10u8).to_i32() }
+    -1
+}
+
+@budget(max_heap_allocs: 0)
+pub fn parse_hex_rgb(raw: str) -> Option<u32> {
+    let s = raw.trim()
+    if s.len() != 7u64 {
+        return .None
+    }
+    if s.byte(0u64) != 35u8 {
+        return .None
+    }
+    let val: u32 = 0u32
+    let i: u64 = 1u64
+    while i < 7u64 {
+        let d = hex_digit(s.byte(i))
+        if d < 0 {
+            return .None
+        }
+        val = (val << 4u32) | d.to_u32()
+        i += 1u64
+    }
+    .Some(val)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn pick_color(raw: str, fallback: ui.Color) -> ui.Color {
+    match parse_hex_rgb(raw) {
+        .Some(rgb) => ui.Color.from_rgb(rgb, 1.0),
+        .None => fallback,
+    }
+}
+
+priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
+    let out = ""
+    let i = lo
+    while i < hi && i < s.len() {
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+priv fn unquote_toml_val(raw: str) -> str {
+    let s = raw.trim()
+    if s.len() >= 2u64 {
+        let first = s.byte(0u64)
+        let last = s.byte(s.len() - 1u64)
+        if (first == 34u8 && last == 34u8) || (first == 39u8 && last == 39u8) {
+            return sub_str(s, 1u64, s.len() - 1u64)
+        }
+    }
+    s
+}
+
+pub fn parse_colors_toml(text: str, move base: Palette) -> Palette {
+    let p = move base
+    let has_surface = false
+    for line_v in text.lines() {
+        let line = line_v.trim()
+        if line.len() == 0u64 || line.starts_with("#") {
+            continue
+        }
+        let eq_pos = try {
+            line.find("=")?
+        } catch {
+            std.NotFound { .. } => continue,
+        }
+        let key = sub_str(line, 0u64, eq_pos).trim()
+        let val = unquote_toml_val(sub_str(line, eq_pos + 1u64, line.len()))
+        if key == "background" { p.bg = pick_color(val, p.bg) }
+        else if key == "mantle" { p.mantle = pick_color(val, p.mantle) }
+        else if key == "color0" {
+            p.surface = pick_color(val, p.surface)
+            has_surface = true
+        }
+        else if key == "foreground" { p.fg = pick_color(val, p.fg) }
+        else if key == "accent" { p.accent = pick_color(val, p.accent) }
+        else if key == "color1" { p.urgent = pick_color(val, p.urgent) }
+        else if key == "color2" || key == "color10" { p.green = pick_color(val, p.green) }
+        else if key == "color3" || key == "color11" { p.yellow = pick_color(val, p.yellow) }
+        else if key == "color4" || key == "color12" { p.blue = pick_color(val, p.blue) }
+        else if key == "color5" || key == "color13" { p.magenta = pick_color(val, p.magenta) }
+        else if key == "color6" || key == "color14" { p.cyan = pick_color(val, p.cyan) }
+        else if key == "color8" { p.muted = pick_color(val, p.muted) }
+    }
+    let dl = color_luma(p.surface) - color_luma(p.bg)
+    if !has_surface || dl * dl < 0.000001 {
+        p.surface = ui.Color.over_srgb(p.bg, p.fg, 0.08)
+    }
+    p.orange = ui.Color.mix_srgb(p.urgent, p.yellow, 0.5)
+    p.divider = ui.Color.over_srgb(p.bg, p.fg, 0.14)
+    p
+}
+
+pub fn parse_theme_json(text: str, move base: Palette) -> Palette {
+    let p = move base
+    let parsed = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => return p,
+    }
+    match parsed.get_view("background") {
+        .Some(v) => { p.bg = pick_color(v.as_str() ?? "", p.bg) },
+        .None => {},
+    }
+    match parsed.get_view("mantle") {
+        .Some(v) => { p.mantle = pick_color(v.as_str() ?? "", p.mantle) },
+        .None => {},
+    }
+    match parsed.get_view("foreground") {
+        .Some(v) => { p.fg = pick_color(v.as_str() ?? "", p.fg) },
+        .None => {},
+    }
+    match parsed.get_view("accent") {
+        .Some(v) => { p.accent = pick_color(v.as_str() ?? "", p.accent) },
+        .None => {},
+    }
+    match parsed.get_view("urgent") {
+        .Some(v) => { p.urgent = pick_color(v.as_str() ?? "", p.urgent) },
+        .None => {},
+    }
+    match parsed.get_view("fontPixelSize") {
+        .Some(v) => {
+            let sz = v.as_f64() ?? 13.0
+            if sz >= 9.0 && sz <= 24.0 {
+                p.font_size = sz.to_f32()
+            }
+        },
+        .None => {},
+    }
+    p.divider = ui.Color.over_srgb(p.bg, p.fg, 0.14)
+    p
+}
+
+@budget(max_heap_allocs: 0)
+priv fn eq_ascii_ci(a: str, upper_lit: str) -> bool {
+    let s = a.trim()
+    if s.len() != upper_lit.len() { return false }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        let u = if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
+        if u != upper_lit.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn store_color(key: str, index: u64, p: Palette) -> ui.Color {
+    if eq_ascii_ci(key, "TGS") { return p.blue }
+    if eq_ascii_ci(key, "IN") { return p.green }
+    if eq_ascii_ci(key, "DIY") { return p.cyan }
+    let slot = index % 5u64
+    if slot == 0u64 { return p.cyan }
+    if slot == 1u64 { return p.green }
+    if slot == 2u64 { return p.blue }
+    if slot == 3u64 { return p.yellow }
+    p.magenta
+}
+
+priv fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        _ => .None,
+    }
+}
+
+pub fn load_live(theme_dir: str, state_dir: str) -> Palette needs { std.sys.Fs } {
+    let p = default_palette()
+    match read_optional("${theme_dir}/colors.toml") {
+        .Some(toml_txt) => {
+            if toml_txt.len() > 0u64 {
+                p = parse_colors_toml(toml_txt, move p)
+            }
+        },
+        .None => {},
+    }
+    match read_optional("${state_dir}/theme.json") {
+        .Some(json_txt) => {
+            if json_txt.len() > 0u64 {
+                p = parse_theme_json(json_txt, move p)
+            }
+        },
+        .None => {},
+    }
+    p
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_opacity(v: f32) -> f32 {
+    if v < 0.25 { return 0.25 }
+    if v > 1.0 { return 1.0 }
+    v
+}
+
+/// Parses `~/.config/evoshell/hypr-looks.json` (`activeOpacity`, `inactiveOpacity`,
+/// `roundingOn`, `rounding`) onto `Palette`.
+pub fn parse_hypr_looks_json(raw: str, move p: Palette) -> Palette {
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return move p }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return move p }
+    match doc.get_view("activeOpacity") {
+        .Some(v) => match v.as_f64() {
+            .Some(f) => { p.active_opacity = clamp_opacity(f.to_f32()) },
+            .None => {},
+        },
+        .None => {},
+    }
+    match doc.get_view("inactiveOpacity") {
+        .Some(v) => match v.as_f64() {
+            .Some(f) => { p.inactive_opacity = clamp_opacity(f.to_f32()) },
+            .None => {},
+        },
+        .None => {},
+    }
+    let rounding_on = match doc.get_view("roundingOn") {
+        .Some(v) => v.as_bool() ?? true,
+        .None => true,
+    }
+    if !rounding_on {
+        p.corner_radius = 0.0
+    } else {
+        match doc.get_view("rounding") {
+            .Some(v) => match v.as_f64() {
+                .Some(f) => {
+                    let r = f.to_f32()
+                    p.corner_radius = if r < 0.0 { 0.0 } else if r > 24.0 { 24.0 } else { r }
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+    }
+    move p
+}
+
+pub fn load_live_with_looks(theme_dir: str, state_dir: str, config_dir: str) -> Palette needs { std.sys.Fs } {
+    let p = load_live(theme_dir, state_dir)
+    match read_optional("${config_dir}/hypr-looks.json") {
+        .Some(looks_txt) => {
+            if looks_txt.len() > 0u64 {
+                p = parse_hypr_looks_json(looks_txt, move p)
+            }
+        },
+        .None => {},
+    }
+    p
+}
+
+/// Semantic heat color for 0..100% load/memory/disk bars.
+pub fn pct_color(pct: f64, p: Palette) -> ui.Color {
+    let clamped = if pct < 0.0 { 0.0 } else if pct > 100.0 { 100.0 } else { pct }
+    if clamped < 50.0 {
+        let t = (clamped / 50.0).to_f32()
+        ui.Color.mix_srgb(p.accent, p.orange, t * 0.35)
+    } else if clamped < 80.0 {
+        let t = ((clamped - 50.0) / 30.0).to_f32()
+        ui.Color.mix_srgb(p.orange, p.urgent, t)
+    } else {
+        p.urgent
+    }
+}
+
+/// Semantic temperature color (°C).
+pub fn temp_color(temp_c: f64, p: Palette) -> ui.Color {
+    if temp_c < 45.0 { return p.yellow }
+    if temp_c < 70.0 {
+        let t = ((temp_c - 45.0) / 25.0).to_f32()
+        return ui.Color.mix_srgb(p.yellow, p.orange, t)
+    }
+    p.urgent
+}

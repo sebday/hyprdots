@@ -1,0 +1,367 @@
+namespace overlays
+
+pub enum Msg {
+    Dismiss
+    PowerSelect { idx: u64 }
+    PowerRun { idx: u64 }
+    CalcSubmit
+    CalcCopyResult { result: str }
+    CalcClearHistory
+    DockSelect { idx: u64 }
+    DockLaunch { idx: u64 }
+    ClipSetTab { tab: u8 }
+    ClipCopy { id: str }
+    ClipTogglePin { id: str }
+    ClipDelete { id: str }
+    ClipClear
+    EmojiCopy { glyph: str }
+    RunnerRun { idx: u64 }
+    MenuSetTab { tab: u8 }
+    MenuApplyTheme { name: str }
+    MenuApplyWallpaper { path: str }
+    LooksToggle { key: str }
+    LooksOpacity { which: str, pct: i64 }
+    LooksReset
+    NotifClick { id: i64, exec_json: str }
+    PolkitSubmit
+    PolkitCancel
+}
+
+pub struct PowerAction {
+    pub name: str,
+    pub icon: str,
+}
+
+pub fn power_actions() -> Vec<PowerAction> {
+    [
+        PowerAction { name: "Lock", icon: "󰌾" },
+        PowerAction { name: "Sleep", icon: "󰤄" },
+        PowerAction { name: "Log out", icon: "󰍃" },
+        PowerAction { name: "Reboot", icon: "󰜉" },
+        PowerAction { name: "Shutdown", icon: "󰐥" },
+    ]
+}
+
+pub struct OverlayUiState {
+    pub pal: theme.Palette,
+    pub ctrl: OverlayController,
+    pub ui_rev: u64,
+    pub osd_rev: u64,
+    pub quit: bool,
+
+    // Power overlay
+    pub power_sel: u64,
+
+    // Calculator overlay
+    pub calc_input: str,
+    pub calc_err: bool,
+    pub calc_history: Vec<CalcEntry>,
+    pub calc_recall_idx: i64,
+
+    // Dock overlay
+    pub dock_apps: Vec<DesktopApp>,
+    pub dock_filter: str,
+    pub dock_sel: u64,
+    pub dock_imgs: Vec<Option<ui.ImageId>>,
+    pub dock_img_paths: Vec<str>,
+
+    // Clipboard & Emoji overlay
+    pub clip_tab: u8,
+    pub clip_query: str,
+    pub clip_sel: u64,
+    pub clip_items: Vec<ClipItem>,
+    pub emoji_items: Vec<EmojiItem>,
+    pub emoji_loaded: bool,
+
+    // Runner overlay
+    pub all_apps: Vec<DesktopApp>,
+    pub runner_query: str,
+    pub runner_sel: u64,
+    pub runner_results: Vec<RunnerItem>,
+    pub runner_runs_json: str,
+
+    // System Menu overlay (Themes / Wallpapers / Looks)
+    pub menu_tab: u8,
+    pub menu_sel: u64,
+    pub menu_themes: Vec<ThemeItem>,
+    pub menu_wallpapers: Vec<WallpaperItem>,
+    pub looks: LooksState,
+
+    // OSD
+    pub osd: OsdData,
+
+    // Notifications & Wallpaper
+    pub notifs: NotifQueue,
+    pub notif_output: str,
+    pub wallpaper_path: str,
+    pub wallpaper_rev: u64,
+    pub polkit: PolkitPromptState,
+
+    // Focused monitor info
+    pub mon_name: str,
+    pub mon_w: i64,
+    pub mon_h: i64,
+    pub pending_msgs: Vec<Msg>,
+}
+
+pub fn filtered_dock_indices(s: OverlayUiState) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let q = ascii_lower(s.dock_filter.trim())
+    let i: u64 = 0u64
+    while i < s.dock_apps.len() {
+        if q.len() == 0u64 || ascii_lower(s.dock_apps[i].name).contains(q) || ascii_lower(s.dock_apps[i].id).contains(q) {
+            out.push(i)
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn draw_anchor(s: OverlayUiState, mut v: ui.View<Msg>) {
+    let clear_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.rect("anchor", ui.Box { style: clear_st, w: .Fill, h: .Fill })
+}
+
+pub fn draw_dismiss_scrim(s: OverlayUiState, mut v: ui.View<Msg>) {
+    let scrim_st = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(s.pal.bg, 0.01)) })
+    v.row("scrim", ui.Box { style: scrim_st, w: .Fill, h: .Fill }) { mut v =>
+        v.on_click(Msg.Dismiss)
+    }
+}
+
+// ---- 1. Power Overlay (matches Power.qml) ----
+
+pub fn power_window_size() -> (f32, f32) {
+    // 5 cells * 88 + 4 gaps * 8 + 2 * 14 pad + 4 border = 504 x 116
+    (504.0, 118.0)
+}
+
+pub fn draw_power(s: OverlayUiState, mut v: ui.View<Msg>) {
+    let p = s.pal
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(12.0),
+        radius: p.corner_radius,
+        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
+        border_w: 2.0,
+        border: .Some(p.accent),
+        clip_children: true,
+    })
+    let actions = power_actions()
+    v.row("power_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        let i: u64 = 0u64
+        while i < actions.len() {
+            let act = actions[i]
+            let hot = (i == s.power_sel)
+            let cell_st = v.style(ui.Style {
+                pad: ui.Insets.xy(4.0, 6.0),
+                radius: p.corner_radius,
+                bg: if hot { .Some(p.mantle) } else { .None },
+                hover_bg: .Some(p.mantle),
+            })
+            let ico_st = v.style(theme.icon_style(if hot { p.accent } else { p.fg }, 30.0))
+            let lbl_st = v.style(theme.text_style(if hot { p.fg } else { p.muted }, theme.TYPE_BODY, true))
+            let idx = i
+            v.col("p_${i}", ui.Box { style: cell_st, w: .Fixed(88.0), h: .Fixed(88.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.PowerRun { idx })
+                v.text("ic", act.icon.clone(), ico_st)
+                v.text("nm", act.name.clone(), lbl_st)
+            }
+            i += 1u64
+        }
+    }
+}
+
+// ---- 2. Calculator Overlay (matches AppCalc.qml) ----
+
+pub fn calc_window_size() -> (f32, f32) {
+    (520.0, 356.0)
+}
+
+pub fn draw_calculator(s: OverlayUiState, mut v: ui.View<Msg>) {
+    let p = s.pal
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(16.0),
+        radius: p.corner_radius,
+        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
+        border_w: 2.0,
+        border: .Some(p.accent),
+        clip_children: true,
+    })
+    v.col("calc_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        // Input Fieldset
+        let g_in = theme.open_fieldset<Msg>(mut v, "calc_in_fs", 4.0, false, p)
+        let in_col = if s.calc_err { p.urgent } else { p.fg }
+        let in_st = v.style(theme.text_style(in_col, 24.0, true))
+        let ph_st = v.style(theme.muted_style(p, 16.0))
+        let cur_st = v.style(ui.Style { bg: .Some(p.accent), radius: 1.0 })
+        v.row("calc_expr_row", ui.Box { w: .Fill, h: .Fixed(46.0), align: .Center, gap: 2.0 }) { mut v =>
+            if s.calc_input.len() > 0u64 {
+                v.text("expr", theme.truncate_utf8(s.calc_input, 28u64), in_st)
+                v.rect("cur", ui.Box { style: cur_st, w: .Fixed(2.0), h: .Fixed(28.0) })
+            } else {
+                v.text("ph", "Type expression, press Enter…", ph_st)
+            }
+        }
+        theme.close_fieldset<Msg>(mut v, move g_in, "󰪚 Calculator", p)
+
+        // History Fieldset
+        let g_hist = theme.open_fieldset<Msg>(mut v, "calc_hist_fs", 4.0, true, p)
+        if s.calc_history.len() == 0u64 {
+            let empty_st = v.style(theme.muted_style(p, theme.TYPE_META))
+            v.col("no_h", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("eh", "No history yet", empty_st)
+            }
+        } else {
+            let row_txt = v.style(theme.text_style(p.fg, 12.0, false))
+            let res_txt = v.style(theme.text_style(p.accent, 12.0, true))
+            let eq_txt = v.style(theme.muted_style(p, 12.0))
+            let idx = s.calc_history.len()
+            while idx > 0u64 {
+                idx -= 1u64
+                let entry = s.calc_history[idx]
+                let r_st = v.style(theme.list_row_style(p, true))
+                let res_copy = entry.result.clone()
+                v.row("ch_${idx}", ui.Box { style: r_st, w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.on_click(Msg.CalcCopyResult { result: res_copy })
+                    v.text("e", theme.truncate_utf8(entry.expr, 26u64), row_txt)
+                    v.text("eq", "=", eq_txt)
+                    v.text("r", theme.truncate_utf8(entry.result, 18u64), res_txt)
+                }
+            }
+        }
+        v.row("hist_foot", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            let hint_st = v.style(theme.muted_style(p, theme.TYPE_MICRO))
+            v.text("h_hint", "↑/↓ recall · click row to copy · Esc close", hint_st)
+            if s.calc_history.len() > 0u64 {
+                theme.action_btn<Msg>(mut v, "calc_clr", "Clear", Msg.CalcClearHistory, p)
+            }
+        }
+        theme.close_fieldset<Msg>(mut v, move g_hist, "󰋚 History", p)
+    }
+}
+
+// ---- 3. Dock Overlay (matches Dock.qml) ----
+
+pub fn dock_window_size(s: OverlayUiState) -> (f32, f32) {
+    let shown = filtered_dock_indices(s)
+    let count = if shown.len() == 0u64 { 1u64 } else { shown.len() }
+    let w = (count.to_f32() * 64.0) + ((count - 1u64).to_f32() * 10.0) + 36.0
+    let clamped_w = if w < 220.0 { 220.0 } else if w > 1200.0 { 1200.0 } else { w }
+    let h: f32 = if s.dock_filter.len() > 0u64 { 122.0 } else { 98.0 }
+    (clamped_w, h)
+}
+
+pub fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
+    let p = s.pal
+    let shown = filtered_dock_indices(s)
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.xy(14.0, 10.0),
+        radius: p.corner_radius,
+        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
+        border_w: 1.5,
+        border: .Some(p.accent),
+        clip_children: true,
+    })
+    v.col("dock_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+        if s.dock_filter.len() > 0u64 {
+            let f_st = v.style(theme.pill_style(p, p.accent, 0.16))
+            let ft = v.style(theme.text_style(p.accent, theme.TYPE_LABEL, true))
+            v.row("dock_f", ui.Box { style: f_st, w: .Hug, h: .Hug }) { mut v =>
+                v.text("ft", "Filter: ${s.dock_filter}", ft)
+            }
+        }
+        v.row("dock_icons", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+            if shown.len() == 0u64 {
+                let mt = v.style(theme.muted_style(p, theme.TYPE_BODY))
+                v.text("dock_empty", "No matching apps", mt)
+            } else {
+                let si: u64 = 0u64
+                while si < shown.len() {
+                    let app_idx = shown[si]
+                    let app = s.dock_apps[app_idx]
+                    let hot = (si == s.dock_sel)
+                    let cell_st = v.style(ui.Style {
+                        pad: ui.Insets.all(6.0),
+                        radius: theme.RADIUS_MD,
+                        bg: if hot { .Some(ui.Color.over_srgb(p.bg, p.accent, 0.22)) } else { .None },
+                        hover_bg: .Some(ui.Color.over_srgb(p.bg, p.fg, 0.10)),
+                        border_w: if hot { 1.0 } else { 0.0 },
+                        border: if hot { .Some(p.accent) } else { .None },
+                    })
+                    let launch_i = app_idx
+                    v.col("dk_${si}", ui.Box { style: cell_st, w: .Fixed(60.0), h: .Fixed(60.0), align: .Center, justify: .Center }) { mut v =>
+                        v.on_click(Msg.DockLaunch { idx: launch_i })
+                        let img_opt = if app_idx < s.dock_imgs.len() { s.dock_imgs[app_idx] } else { Option<ui.ImageId>.None }
+                        match img_opt {
+                            .Some(img_id) => {
+                                v.image("im", ui.Size { w: 46.0, h: 46.0 }, img_id)
+                            },
+                            .None => {
+                                let fb_st = v.style(theme.text_style(if hot { p.accent } else { p.fg }, 18.0, true))
+                                let letter = if app.name.len() > 0u64 { app.name[0u64..1u64].clone() } else { "?" }
+                                v.text("fb", letter, fb_st)
+                            },
+                        }
+                    }
+                    si += 1u64
+                }
+            }
+        }
+        // Active app label caption
+        if shown.len() > 0u64 {
+            let safe_sel = if s.dock_sel < shown.len() { s.dock_sel } else { 0u64 }
+            let nm = s.dock_apps[shown[safe_sel]].name
+            let nm_st = v.style(theme.text_style(p.fg, theme.TYPE_LABEL, true))
+            v.text("dock_lbl", theme.truncate_utf8(nm, 36u64), nm_st)
+        }
+    }
+}
+
+// ---- 4. OSD Overlay (matches Osd.qml) ----
+
+pub fn osd_window_size(s: OverlayUiState) -> (f32, f32) {
+    if s.osd.has_progress {
+        (308.0, 68.0)
+    } else {
+        let chars = s.osd.message.len().to_f32()
+        let est = 82.0 + chars * 8.5
+        let clamped = if est < 160.0 { 160.0 } else if est > 400.0 { 400.0 } else { est }
+        (clamped, 64.0)
+    }
+}
+
+pub fn draw_osd(s: OverlayUiState, mut v: ui.View<Msg>) {
+    let p = s.pal
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.xy(16.0, 12.0),
+        radius: p.corner_radius,
+        bg: .Some(ui.Color.with_alpha(p.bg, 0.96)),
+        border_w: 2.0,
+        border: .Some(p.accent),
+        clip_children: true,
+    })
+    let ico_st = v.style(theme.icon_style(p.fg, 24.0))
+    let msg_st = v.style(theme.text_style(p.fg, 13.0, true))
+    v.row("osd_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+        v.row("osd_icw", ui.Box { w: .Fixed(30.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.text("ic", s.osd.icon.clone(), ico_st)
+        }
+        if s.osd.has_progress {
+            let track_w: f32 = 142.0
+            let ratio = if s.osd.max_value > 0 { s.osd.value.to_f32() / s.osd.max_value.to_f32() } else { 0.0 }
+            let fill_w = track_w * (if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio })
+            let tr_st = v.style(ui.Style { radius: 3.0, bg: .Some(ui.Color.over_srgb(p.bg, p.fg, 0.25)), clip_children: true })
+            let fl_st = v.style(ui.Style { radius: 3.0, bg: .Some(p.accent) })
+            v.row("osd_tr", ui.Box { style: tr_st, w: .Fixed(track_w), h: .Fixed(8.0) }) { mut v =>
+                if fill_w > 0.5 {
+                    v.rect("osd_fl", ui.Box { style: fl_st, w: .Fixed(fill_w), h: .Fill })
+                }
+            }
+            v.row("osd_vw", ui.Box { w: .Fixed(56.0), h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.text("val", s.osd.message.clone(), msg_st)
+            }
+        } else if s.osd.message.len() > 0u64 {
+            v.text("msg", theme.truncate_utf8(s.osd.message, 38u64), msg_st)
+        }
+    }
+}

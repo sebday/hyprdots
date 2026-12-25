@@ -1,0 +1,395 @@
+namespace evoplayer
+
+// Canonical design tokens sourced directly from evoshell's shared `theme` package.
+const FACE_REGULAR: u8 = theme.FACE_REGULAR
+const FACE_BOLD: u8 = theme.FACE_BOLD
+const FACE_ICON: u8 = theme.FACE_ICON
+const FONT_REGULAR_PATH: str = theme.FONT_REGULAR_PATH
+const FONT_BOLD_PATH: str = theme.FONT_BOLD_PATH
+const FONT_ICON_PATH: str = theme.FONT_ICON_PATH
+
+const TYPE_MICRO: f32 = theme.TYPE_MICRO
+const TYPE_LABEL: f32 = theme.TYPE_LABEL
+const TYPE_BODY: f32 = theme.TYPE_BODY
+const TYPE_META: f32 = theme.TYPE_META
+const TYPE_UNIT: f32 = theme.TYPE_UNIT
+const TYPE_TITLE: f32 = theme.TYPE_TITLE
+const TYPE_TRACK: f32 = theme.TYPE_TRACK
+const TYPE_KPI_SM: f32 = theme.TYPE_KPI_SM
+const TYPE_KPI: f32 = theme.TYPE_KPI
+
+const SPACE_XS: f32 = theme.SPACE_XS
+const SPACE_SM: f32 = theme.SPACE_SM
+const SPACE_MD: f32 = theme.SPACE_MD
+const SPACE_LG: f32 = theme.SPACE_LG
+const SPACE_XL: f32 = theme.SPACE_XL
+
+const PANEL_PAD: f32 = theme.PANEL_PAD
+const SECTION_GAP: f32 = theme.SECTION_GAP
+const CARD_GAP: f32 = theme.CARD_GAP
+const ROW_GAP: f32 = theme.ROW_GAP
+
+const RADIUS_SM: f32 = theme.RADIUS_SM
+const RADIUS_MD: f32 = theme.RADIUS_MD
+const RADIUS_LG: f32 = theme.RADIUS_LG
+const RADIUS_PILL: f32 = theme.RADIUS_PILL
+const BORDER_THIN: f32 = theme.BORDER_THIN
+const BORDER_PANEL: f32 = theme.BORDER_PANEL
+
+fn rgb(r: u8, g: u8, b: u8) -> Rgb {
+    Rgb { r: r, g: g, b: b }
+}
+
+priv fn linear_to_srgb_u8(v: f32) -> u8 {
+    let cl = if v <= 0.0 { 0.0 } else if v >= 1.0 { 1.0 } else { v }
+    let s = if cl <= 0.0031308 {
+        cl * 12.92
+    } else {
+        1.055 * std.f64.pow(cl.to_f64(), 1.0 / 2.4).to_f32() - 0.055
+    }
+    let iv = (s * 255.0 + 0.5).to_i64()
+    if iv < 0 { 0u8 } else if iv > 255 { 255u8 } else { iv.to_u8() }
+}
+
+priv fn color_to_rgb(c: ui.Color) -> Rgb {
+    Rgb { r: linear_to_srgb_u8(c.r), g: linear_to_srgb_u8(c.g), b: linear_to_srgb_u8(c.b) }
+}
+
+priv fn palette_to_theme(p: theme.Palette) -> ThemeColors {
+    ThemeColors {
+        bg: color_to_rgb(p.bg),
+        mantle: color_to_rgb(p.mantle),
+        surface: color_to_rgb(p.surface),
+        fg: color_to_rgb(p.fg),
+        muted: color_to_rgb(p.muted),
+        accent: color_to_rgb(p.accent),
+        good: color_to_rgb(p.green),
+        liked: color_to_rgb(p.urgent),
+    }
+}
+
+fn default_theme() -> ThemeColors {
+    palette_to_theme(theme.default_palette())
+}
+
+fn c_alpha(c: Rgb, a: f32) -> ui.Color {
+    ui.Color.srgb(c.r, c.g, c.b, a)
+}
+
+fn c_solid(c: Rgb) -> ui.Color {
+    ui.Color.srgb(c.r, c.g, c.b, 1.0)
+}
+
+fn c_mix_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let cl = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let r = (a.r.to_f32() + (b.r.to_f32() - a.r.to_f32()) * cl).to_i64()
+    let g = (a.g.to_f32() + (b.g.to_f32() - a.g.to_f32()) * cl).to_i64()
+    let bl = (a.b.to_f32() + (b.b.to_f32() - a.b.to_f32()) * cl).to_i64()
+    let cr = if r < 0 { 0u8 } else if r > 255 { 255u8 } else { r.to_u8() }
+    let cg = if g < 0 { 0u8 } else if g > 255 { 255u8 } else { g.to_u8() }
+    let cb = if bl < 0 { 0u8 } else if bl > 255 { 255u8 } else { bl.to_u8() }
+    Rgb { r: cr, g: cg, b: cb }
+}
+
+fn c_mix(a: Rgb, b: Rgb, t: f32) -> ui.Color {
+    c_solid(c_mix_rgb(a, b, t))
+}
+
+fn rgb_luma(c: Rgb) -> f32 {
+    0.2126 * c.r.to_f32() + 0.7152 * c.g.to_f32() + 0.0722 * c.b.to_f32()
+}
+
+fn on_fill_rgb(fill: Rgb, t: ThemeColors) -> Rgb {
+    if theme.color_luma(c_solid(fill)) > 0.22 { t.bg } else { t.fg }
+}
+
+fn on_fill(fill: Rgb, t: ThemeColors) -> ui.Color {
+    c_solid(on_fill_rgb(fill, t))
+}
+
+fn load_evoshell_theme() -> (ThemeColors, str) needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.len() == 0u64 {
+        return (default_theme(), "")
+    }
+    let theme_dir = std.path.join(home.clone(), ".themes/current")
+    let state_base = std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
+    let state_dir = std.path.join(state_base, "evoshell")
+    let raw_toml = std.sys.Fs.read_text("${theme_dir}/colors.toml") ?? ""
+    let raw_json = std.sys.Fs.read_text("${state_dir}/theme.json") ?? ""
+    if raw_toml.len() == 0u64 && raw_json.len() == 0u64 {
+        return (default_theme(), "")
+    }
+    let pal = theme.load_live(theme_dir, state_dir)
+    let t = palette_to_theme(pal)
+    let combined = raw_toml
+    combined.push("\n---\n")
+    combined.push(raw_json)
+    (t, combined)
+}
+
+fn ui_font(size_pt: f32) -> ui.Font {
+    ui.Font { size_pt: size_pt, scale: size_pt / 13.0, face: FACE_REGULAR, explicit_face: true }
+}
+
+fn ui_font_bold(size_pt: f32) -> ui.Font {
+    ui.Font { size_pt: size_pt, scale: size_pt / 13.0, face: FACE_BOLD, explicit_face: true }
+}
+
+fn icon_font(size_pt: f32) -> ui.Font {
+    ui.Font { size_pt: size_pt, scale: size_pt / 13.0, face: FACE_ICON, explicit_face: true, align: ui.TextAlign.Center }
+}
+
+fn fmin(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn fmax(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+priv fn utf8_floor(text: str, at: u64) -> u64 {
+    let i = if at > text.len() { text.len() } else { at }
+    loop {
+        if i == 0 || i == text.len() {
+            break i
+        }
+        // Step back over UTF-8 continuation bytes (10xxxxxx).
+        if (text.byte(i) & 0xC0) != 0x80 {
+            break i
+        }
+        i -= 1
+    }
+}
+
+fn elide_line(mut v: ui.View<Msg>, move text: str, font: ui.Font, max_w: f32) -> str {
+    if text.len() == 0 || max_w <= 0.0 {
+        return text
+    }
+    if v.measure_text(text.clone(), font) <= max_w {
+        return text
+    }
+    let dots = "…"
+    let dots_w = v.measure_text(dots, font)
+    let budget = if max_w > dots_w { max_w - dots_w } else { 0.0 }
+    if budget <= 0.0 {
+        return dots
+    }
+    let lo: u64 = 0
+    let hi: u64 = text.len()
+    let best: u64 = 0
+    loop (steps: u64 = 0) {
+        if lo >= hi || steps >= 32 {
+            break
+        }
+        let mid_raw = lo + (hi - lo + 1) / 2
+        let mid = utf8_floor(text, mid_raw)
+        if mid <= lo {
+            break
+        }
+        if v.measure_text(text[0..mid].clone(), font) <= budget {
+            best = mid
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+        continue(steps + 1)
+    }
+    if best == 0 {
+        return dots
+    }
+    let out = text[0..best].clone()
+    out.push(dots)
+    out
+}
+
+fn icon_stroke(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width: width, ink: ink, s0: 0.0, s1: 1.0, tail_feather_px: 0.0, dash_period: 0.0, dash_duty: 1.0, caps: 0, drift: ui.canvas.Drift.Still }
+}
+
+priv fn wave_peak_max(samples: Vec<i64>) -> f64 {
+    let best: i64 = 32
+    loop (i: u64 = 0) {
+        if i >= samples.len() {
+            break best.to_f64()
+        }
+        if samples[i] > best {
+            best = samples[i]
+        }
+        continue(i + 1)
+    }
+}
+
+priv fn wave_height_at(samples: Vec<i64>, peak_max: f64, frac: f64, height: f32) -> f32
+    requires peak_max > 0.0
+{
+    let n = samples.len()
+    if n == 0 {
+        return 1.0
+    }
+    let f = if frac < 0.0 { 0.0 } else if frac > 1.0 { 1.0 } else { frac }
+    let src = if n <= 1 { 0 } else { (f * n.to_f64()).to_i64().to_u64() }
+    let idx = if src >= n { n - 1 } else { src }
+    let v = samples[idx].to_f64() / peak_max
+    if v < 0.0 {
+        v = 0.0
+    }
+    if v > 1.0 {
+        v = 1.0
+    }
+    let h = (v * height.to_f64() * 0.48).to_f32()
+    if h < 1.0 { 1.0 } else { h }
+}
+
+priv fn wave_grid(width: f32) -> (i64, f32, f32) {
+    // Stay safely within pkg/ui's 256-stroke canvas limit (120 * 2 + 2 = 242).
+    let raw_bars = if width / 5.5 < 8.0 { 8 } else { (width / 5.5).to_i64() }
+    let bars = if raw_bars > 120 { 120 } else { raw_bars }
+    let slot = width / bars.to_f32()
+    let bar_w = if slot * 0.66 < 1.5 { 1.5 } else { slot * 0.66 }
+    (bars, slot, bar_w)
+}
+
+fn paint_wave_part(mut ctx: ui.canvas.Ctx, samples: Vec<i64>, width: f32, height: f32, from: f64, to: f64, t: ThemeColors) {
+    let mid = height / 2.0
+    let muted = c_alpha(t.muted, 0.85)
+    let shade = ui.Color.mix_srgb(c_solid(t.bg), c_solid(t.muted), 0.35)
+    let fg = c_solid(t.fg)
+    let n = samples.len()
+    if n > 0 && width > 2.0 && height > 2.0 {
+        let peak_max = wave_peak_max(samples)
+        let grid = wave_grid(width)
+        let bars = grid.0
+        let slot = grid.1
+        let bar_w = grid.2
+        loop (i: i64 = 0) {
+            if i >= bars {
+                break
+            }
+            let frac = from + (to - from) * ((i.to_f64() + 0.5) / bars.to_f64())
+            let h = wave_height_at(samples, peak_max, frac, height)
+            let x = i.to_f32() * slot + slot / 2.0
+            ctx.line(ui.canvas.Pt.new(x, mid - h), ui.canvas.Pt.new(x, mid), icon_stroke(muted, bar_w))
+            ctx.line(ui.canvas.Pt.new(x, mid), ui.canvas.Pt.new(x, mid + h), icon_stroke(shade, bar_w))
+            continue(i + 1)
+        }
+    }
+    ctx.line(ui.canvas.Pt.new(0.0, mid), ui.canvas.Pt.new(width, mid), ui.canvas.StrokeStyle.plain(fg))
+}
+
+/// Samples a lightly smoothed band value at normalized position `pos_norm` in [0, 1]
+/// (0 = sub-bass/kick on the left, 1 = highs on the right).
+priv fn cava_sample_band(levels: Vec<f64>, pos_norm: f64) -> f64 {
+    let n = levels.len()
+    if n == 0 {
+        return 0.0
+    }
+    let d = if pos_norm < 0.0 { 0.0 } else if pos_norm > 1.0 { 1.0 } else { pos_norm }
+    let pos = d * (n - 1).to_f64()
+    let center = pos.to_i64().to_u64()
+    let c = if center >= n { n - 1 } else { center }
+    let l1 = if c >= 1 { levels[c - 1] } else { levels[0] }
+    let mid = levels[c]
+    let r1 = if c + 1 < n { levels[c + 1] } else { levels[n - 1] }
+    0.20 * l1 + 0.60 * mid + 0.20 * r1
+}
+
+/// Paints a quarter-slice of the beat-driven viz overlay on the exact same bar grid
+/// as `paint_wave_part`, progressing left-to-right from bass/kick to highs and
+/// clipped strictly inside each waveform bar.
+fn paint_cava_part(mut ctx: ui.canvas.Ctx, levels: Vec<f64>, samples: Vec<i64>, width: f32, height: f32, from: f64, to: f64, t: ThemeColors) {
+    let mid = height / 2.0
+    let fg = c_solid(t.fg)
+    let n = levels.len()
+    if n > 0 && width > 2.0 && height > 2.0 {
+        let has_wave = samples.len() > 0
+        let peak_max = if has_wave { wave_peak_max(samples) } else { 255.0 }
+        let grid = wave_grid(width)
+        let bars = grid.0
+        let slot = grid.1
+        let bar_w = grid.2
+        loop (i: i64 = 0) {
+            if i >= bars {
+                break
+            }
+            let frac = from + (to - from) * ((i.to_f64() + 0.5) / bars.to_f64())
+            // Strictly left-to-right (no horizontal mirroring): bass on the left,
+            // mids across the center, highs on the right.
+            let freq_pos = std.f64.pow(frac, 1.12)
+            let v_raw = cava_sample_band(levels, freq_pos)
+            let v = if v_raw < 0.0 { 0.0 } else if v_raw > 1.0 { 1.0 } else { v_raw }
+            let shaped = std.f64.pow(v, 1.05)
+            if shaped >= 0.015 {
+                let raw_h = (shaped * height.to_f64() * 0.48).to_f32()
+                let h = if has_wave {
+                    fmin(raw_h, wave_height_at(samples, peak_max, frac, height))
+                } else {
+                    raw_h
+                }
+                if h >= 1.2 {
+                    let s_f = shaped.to_f32()
+                    let top_col = c_alpha(t.accent, 0.30 + 0.56 * s_f)
+                    let bot_col = c_alpha(t.accent, 0.09 + 0.22 * s_f)
+                    let x = i.to_f32() * slot + slot / 2.0
+                    ctx.line(ui.canvas.Pt.new(x, mid - h), ui.canvas.Pt.new(x, mid), icon_stroke(top_col, bar_w))
+                    ctx.line(ui.canvas.Pt.new(x, mid), ui.canvas.Pt.new(x, mid + h), icon_stroke(bot_col, bar_w))
+                }
+            }
+            continue(i + 1)
+        }
+    }
+    ctx.line(ui.canvas.Pt.new(0.0, mid), ui.canvas.Pt.new(width, mid), ui.canvas.StrokeStyle.plain(fg))
+}
+
+fn paint_rect_solid(mut ctx: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, ink: ui.Color) {
+    ctx.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x0, y1), ink, 0)
+    ctx.tri_solid(ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), ink, 0)
+}
+
+/// Paints one vertical EQ / volume fader matching the original Quickshell EqOverlay design.
+fn paint_fader(mut ctx: ui.canvas.Ctx, ratio: f32, is_preamp: bool, dim: bool, width: f32, height: f32, t: ThemeColors) {
+    let cx = width / 2.0
+    let pad_y: f32 = 14.0
+    let top_y = pad_y
+    let bot_y = fmax(top_y + 10.0, height - pad_y)
+    let mid_y = (top_y + bot_y) / 2.0
+    let track_col = c_alpha(t.fg, 0.22)
+    let tick_col = c_alpha(t.fg, 0.25)
+    // Vertical groove rail
+    ctx.line(ui.canvas.Pt.new(cx, top_y), ui.canvas.Pt.new(cx, bot_y), icon_stroke(track_col, 3.0))
+    // Subtle top, center, and bottom calibration ticks to the left of the rail
+    ctx.line(ui.canvas.Pt.new(cx - 14.0, top_y), ui.canvas.Pt.new(cx - 7.0, top_y), icon_stroke(tick_col, 1.0))
+    ctx.line(ui.canvas.Pt.new(cx - 14.0, mid_y), ui.canvas.Pt.new(cx - 7.0, mid_y), icon_stroke(tick_col, 1.0))
+    ctx.line(ui.canvas.Pt.new(cx - 14.0, bot_y), ui.canvas.Pt.new(cx - 7.0, bot_y), icon_stroke(tick_col, 1.0))
+    // Fader cap positioned at ratio (0.0 = top / max, 1.0 = bottom / min)
+    let r = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+    let cap_h: f32 = 24.0
+    let cap_w: f32 = 20.0
+    let cy = top_y + r * (bot_y - top_y)
+    let x0 = cx - cap_w / 2.0
+    let x1 = cx + cap_w / 2.0
+    let y0 = cy - cap_h / 2.0
+    let y1 = cy + cap_h / 2.0
+    let cap_fill = if is_preamp {
+        if dim { c_alpha(t.accent, 0.55) } else { c_solid(t.accent) }
+    } else {
+        c_mix(t.surface, t.fg, 0.14)
+    }
+    let cap_rim = if is_preamp {
+        c_solid(t.accent)
+    } else {
+        c_alpha(t.fg, 0.45)
+    }
+    let notch_col = if is_preamp {
+        on_fill(t.accent, t)
+    } else {
+        c_alpha(t.fg, 0.55)
+    }
+    paint_rect_solid(mut ctx, x0, y0, x1, y1, cap_fill)
+    let rim_st = icon_stroke(cap_rim, 1.2)
+    ctx.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), rim_st)
+    ctx.line(ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), rim_st)
+    ctx.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), rim_st)
+    ctx.line(ui.canvas.Pt.new(x0, y1), ui.canvas.Pt.new(x0, y0), rim_st)
+    ctx.line(ui.canvas.Pt.new(x0 + 3.0, cy), ui.canvas.Pt.new(x1 - 3.0, cy), icon_stroke(notch_col, 1.6))
+}

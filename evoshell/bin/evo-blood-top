@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Toggle, open, or close the native Blood Evotop panel (backed by headless `evotop serve` daemon).
+
+set -euo pipefail
+
+ROOT="${EVOTOP_ROOT:-${HOME}/Projects/evotop}"
+SHELL_BLOOD_ROOT="${EVOSHELL_BLOOD_ROOT:-${HOME}/Projects/evoshell/evoshell-blood}"
+PANEL_BIN="${EVOTOP_PANEL_BIN:-${SHELL_BLOOD_ROOT}/.build/evotop-panel}"
+DAEMON_BIN="${EVOTOP_DAEMON_BIN:-${ROOT}/.build/evotop}"
+RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+SOCKET="${EVOTOP_SOCKET:-${RUNTIME}/evotop.sock}"
+PANEL_LOG="${EVOTOP_PANEL_LOG:-/tmp/evotop-panel.log}"
+DAEMON_LOG="${EVOTOP_DAEMON_LOG:-/tmp/evotop-daemon.log}"
+
+if [[ ! -x "$DAEMON_BIN" ]] && command -v evotop >/dev/null 2>&1; then
+	DAEMON_BIN="$(readlink -f "$(command -v evotop)")"
+fi
+
+panel_pids() {
+	local pid exe
+	for pid in /proc/[0-9]*; do
+		exe="$(readlink "${pid}/exe" 2>/dev/null || true)"
+		if [[ "$exe" == "$PANEL_BIN" || "$exe" == "${PANEL_BIN} (deleted)" ]]; then
+			printf '%s\n' "${pid##*/}"
+		fi
+	done
+}
+
+daemon_ready() {
+	[[ -S "$SOCKET" ]]
+}
+
+start_daemon() {
+	if daemon_ready; then
+		return 0
+	fi
+	if [[ ! -x "$DAEMON_BIN" ]]; then
+		echo "evo-blood-top: missing ${DAEMON_BIN}" >&2
+		return 1
+	fi
+	(
+		cd "$ROOT" 2>/dev/null || true
+		EVOTOP_SOCKET="$SOCKET" \
+			setsid "$DAEMON_BIN" serve >>"$DAEMON_LOG" 2>&1 </dev/null &
+	)
+	local i
+	for i in $(seq 40); do
+		if daemon_ready; then
+			return 0
+		fi
+		sleep 0.1
+	done
+	echo "evo-blood-top: daemon socket did not appear at ${SOCKET}" >&2
+	return 1
+}
+
+close_panel() {
+	local pid
+	local found=0
+	while IFS= read -r pid; do
+		[[ -n "$pid" ]] || continue
+		found=1
+		kill "$pid" 2>/dev/null || true
+	done < <(panel_pids)
+	[[ "$found" -eq 1 ]]
+}
+
+open_panel() {
+	if [[ ! -x "$PANEL_BIN" ]]; then
+		echo "evo-blood-top: missing ${PANEL_BIN}" >&2
+		return 1
+	fi
+	start_daemon
+	(
+		cd "$SHELL_BLOOD_ROOT" 2>/dev/null || true
+		EVOTOP_SOCKET="$SOCKET" \
+			setsid "$PANEL_BIN" >>"$PANEL_LOG" 2>&1 </dev/null &
+	)
+}
+
+case "${1:-toggle}" in
+open)
+	if [[ -n "$(panel_pids)" ]]; then
+		exit 0
+	fi
+	open_panel
+	;;
+close)
+	close_panel || true
+	;;
+toggle)
+	if close_panel; then
+		exit 0
+	fi
+	open_panel
+	;;
+*)
+	echo "usage: evo-blood-top [toggle|open|close]" >&2
+	exit 1
+	;;
+esac

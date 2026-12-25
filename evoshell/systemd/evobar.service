@@ -1,0 +1,15 @@
+[Unit]
+Description=evobar native Blood desktop status bar
+After=graphical-session.target pipewire-pulse.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/evoshell/environment
+ExecStart=%h/.local/bin/evobar
+OOMScoreAdjust=-300
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

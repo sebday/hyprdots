@@ -1,0 +1,112 @@
+namespace proc
+
+priv fn exit_ok(status: std.sys.Exit) -> bool {
+    match status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+priv fn decode_utf8_opt(bytes: [u8]) -> Option<str> {
+    try {
+        .Some(std.bytes.to_str(bytes)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+pub fn capture_output(program: str, args: Vec<str>, limit: u64, timeout_ns: u64) -> (bool, str, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    cmd.timeout_ns = timeout_ns
+    let out = std.sys.run_bytes(cmd, limit)?
+    let ok = !out.timed_out && exit_ok(out.status)
+    let stdout = decode_utf8_opt(out.stdout) ?? ""
+    let stderr = decode_utf8_opt(out.stderr) ?? ""
+    (ok, stdout, stderr)
+}
+
+/// Runs a program with bytes piped on stdin (e.g. `curl -K -` so bearer tokens stay off argv).
+pub fn run_stdin(program: str, args: Vec<str>, stdin_data: [u8], limit: u64) -> (bool, str, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Capture,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(cmd, opts)?
+    if stdin_data.len() > 0u64 {
+        let _ = try {
+            std.sys.IoChild.write_all(mut child, stdin_data)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+    std.sys.IoChild.close_stdin(mut child)
+    let out_buf = std.bytes.Bytes.new()
+    let err_buf = std.bytes.Bytes.new()
+    loop {
+        let chunk = std.bytes.Bytes.with_capacity(8192u64)
+        let n = try {
+            std.sys.IoChild.read_stdout_some(mut child, mut chunk)?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n == 0u64 {
+            break
+        }
+        if out_buf.len() < limit {
+            let take = if out_buf.len() + chunk.len() > limit { limit - out_buf.len() } else { chunk.len() }
+            let span = std.bytes.Span { off: 0u32, len: take.to_u32() }
+            out_buf.push_bytes(chunk.view_span(span))
+        }
+    }
+    loop {
+        let chunk = std.bytes.Bytes.with_capacity(4096u64)
+        let n = try {
+            std.sys.IoChild.read_stderr_some(mut child, mut chunk)?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n == 0u64 {
+            break
+        }
+        if err_buf.len() < 65536u64 {
+            err_buf.push_bytes(chunk.view_of())
+        }
+    }
+    let status = std.sys.IoChild.wait(move child)?
+    let stdout = decode_utf8_opt(out_buf.view_of()) ?? ""
+    let stderr = decode_utf8_opt(err_buf.view_of()) ?? ""
+    (exit_ok(status), stdout, stderr)
+}
+
+pub fn spawn_detached(program: str, args: Vec<str>) needs { std.sys.Process } {
+    let cmd = std.sys.command("bash")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "setsid \"$@\" >/dev/null 2>&1 </dev/null &")
+    std.sys.arg(mut cmd, "_")
+    std.sys.arg(mut cmd, program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Null
+    cmd.timeout_ns = 3000000000u64
+    let _ = try {
+        let _ = std.sys.run_bytes(cmd, 1024u64)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
