@@ -8,7 +8,7 @@ priv fn field(data: std.json.Value, key: str, fallback: str) -> str {
 }
 
 priv fn format_clock(sec: f64) -> str {
-    if sec <= 0.0 {
+    if std.f64.is_nan(sec) || sec <= 0.0 {
         return ""
     }
     let total = sec.to_i64()
@@ -25,6 +25,9 @@ priv fn format_clock(sec: f64) -> str {
 }
 
 priv fn long_clock(sec: f64) -> str {
+    if std.f64.is_nan(sec) || sec <= 0.0 {
+        return "0 min"
+    }
     let m = (sec / 60.0).to_i64()
     if m < 60 {
         let out = ""
@@ -301,12 +304,18 @@ priv fn releases_dirs_from(data: std.json.Value) -> Vec<str> {
     }
 }
 
-priv fn call(method: str, params: std.json.Value) -> IpcResponse needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn call(method: str, params: std.json.Value) -> IpcResponse needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let sock = evoplayer_socket_path()
     try {
         ipc_call(sock, 1, method, params)?
     } catch {
-        std.sys.IoError { kind: _, path: _ } => IpcResponse { id: 0, ok: false, code: "", error: "daemon offline", data: std.json.Value.Null },
+        std.sys.IoError { kind, path: _ } => {
+            let msg = match kind {
+                std.sys.IoKind.TimedOut => "daemon timed out",
+                _ => "daemon offline",
+            }
+            IpcResponse { id: 0, ok: false, code: "", error: msg, data: std.json.Value.Null }
+        },
         std.Malformed { at: _ } => IpcResponse { id: 0, ok: false, code: "", error: "daemon offline", data: std.json.Value.Null },
         ProtocolError { message: _ } => IpcResponse { id: 0, ok: false, code: "", error: "daemon offline", data: std.json.Value.Null },
     }
@@ -654,13 +663,13 @@ priv fn link_rows(data: std.json.Value) -> Vec<TrackRow> {
     }
 }
 
-priv fn load_index(kind: str) -> Vec<IndexRow> needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn load_index(kind: str) -> Vec<IndexRow> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let params = std.json.object()
     params.push("kind", std.json.Value.Str(kind.clone()))
     index_rows_from(call("library.index", params.finish()).data)
 }
 
-priv fn index_matches(kind: str, query: str) -> Vec<IndexRow> needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn index_matches(kind: str, query: str) -> Vec<IndexRow> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let q = std.text.lower(query.trim())
     let out: Vec<IndexRow> = []
     if q.len() == 0 {
@@ -916,7 +925,7 @@ priv fn seed_heading(data: std.json.Value) -> str {
     }
 }
 
-priv fn load_discover(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn load_discover(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let params = std.json.object()
     if s.discover_path.len() > 0 {
         params.push("path", std.json.Value.Str(s.discover_path.clone()))
@@ -961,7 +970,7 @@ priv fn page_local_paths(s: Model) -> Vec<str> {
     }
 }
 
-priv fn play_page_from(tracks: Vec<TrackRow>, index: i64) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn play_page_from(tracks: Vec<TrackRow>, index: i64) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if index < 0 || index.to_u64() >= tracks.len() {
         return
     }
@@ -969,30 +978,21 @@ priv fn play_page_from(tracks: Vec<TrackRow>, index: i64) needs { std.sys.Unix, 
     if start.len() == 0 {
         return
     }
-    // Start playback of the clicked track immediately before syncing remaining queue items.
-    let was_queued = play_one_checked(start.clone())
-    if was_queued && tracks.len() > 200 {
-        return
-    }
     let seen: Set<str> = Set.new()
-    let _ = seen.insert(start.clone())
-    let add: Vec<str> = []
-    loop (i: u64 = index.to_u64() + 1) {
-        if i >= tracks.len() {
-            break
-        }
+    let items: Vec<std.json.Value> = Vec.with_capacity(tracks.len())
+    for i in 0..tracks.len() {
         let path = tracks[i].path.clone()
         if path.len() > 0 && seen.insert(path.clone()) {
-            add.push(path)
+            items.push(std.json.Value.Str(path))
         }
-        continue(i + 1)
     }
-    if add.len() > 0 {
-        let params = std.json.object()
-        params.push("paths", paths_value(add))
-        params.push("unique", std.json.Value.Bool(true))
-        let _ = call("queue.append", params.finish())
+    if items.len() == 0 {
+        return
     }
+    let params = std.json.object()
+    params.push("paths", std.json.Value.List { items: items.items })
+    params.push("start_path", std.json.Value.Str(start))
+    let _ = call("queue.replace", params.finish())
 }
 
 priv fn track_index(tracks: Vec<TrackRow>, path: str) -> i64 {
@@ -1142,7 +1142,7 @@ priv fn apply_liked_local(mut s: Model, path: str, liked: bool) {
     }
 }
 
-priv fn refresh_hearts(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn refresh_hearts(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if !s.liked_only && s.view != "discover" {
         return
     }
@@ -1156,7 +1156,7 @@ priv fn refresh_hearts(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.
     }
 }
 
-priv fn like_key(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn like_key(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if show_grid(s) {
         return
     }
@@ -1276,9 +1276,13 @@ priv fn cap_status(status: str) -> str {
     if status.len() == 0 {
         return ""
     }
-    let out = std.text.upper(status[0..1].clone())
-    if status.len() > 1 {
-        out.push(status[1..status.len()].clone())
+    let first_end: u64 = 1
+    while first_end < status.len() && !status.is_char_boundary(first_end) {
+        first_end += 1
+    }
+    let out = std.text.upper(status[0..first_end].clone())
+    if first_end < status.len() {
+        out.push(status[first_end..status.len()].clone())
     }
     out
 }
@@ -1326,7 +1330,7 @@ priv fn related_visible(s: Model) -> u64 {
     if shown > cap { cap } else { shown }
 }
 
-priv fn load_job(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn load_job(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let job = call("job.status", std.json.Value.Null)
     s.job = field(job.data.clone(), "status", "idle")
     s.job_name = field(job.data.clone(), "name", "")
@@ -1348,7 +1352,7 @@ priv fn load_job(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, s
     }
 }
 
-priv fn warm_path(mut s: Model, path: str, need_art: bool, need_wave: bool) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn warm_path(mut s: Model, path: str, need_art: bool, need_wave: bool) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if path.len() == 0 {
         return
     }
@@ -1371,14 +1375,14 @@ priv fn warm_path(mut s: Model, path: str, need_art: bool, need_wave: bool) need
     s.warmed.push(path.clone())
 }
 
-priv fn warm_now_playing(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn warm_now_playing(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if s.path.len() == 0 {
         return
     }
     warm_path(mut s, s.path.clone(), s.art.len() == 0, s.waveform.len() == 0)
 }
 
-priv fn warm_visible(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn warm_visible(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     warm_now_playing(mut s)
     if s.tracks.len() == 0 {
         return
@@ -1404,7 +1408,7 @@ priv fn warm_visible(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.En
     }
 }
 
-priv fn play_visible_page(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn play_visible_page(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let paths = page_local_paths(s)
     if paths.len() == 0 {
         return
@@ -1415,7 +1419,7 @@ priv fn play_visible_page(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.E
     let _ = call("queue.replace", params.finish())
 }
 
-priv fn add_visible_page(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn add_visible_page(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let paths = page_local_paths(s)
     if paths.len() == 0 {
         return
@@ -1426,7 +1430,7 @@ priv fn add_visible_page(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.En
     let _ = call("queue.append", params.finish())
 }
 
-priv fn grid_tracks(s: Model, name: str) -> Vec<TrackRow> needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn grid_tracks(s: Model, name: str) -> Vec<TrackRow> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if name.len() == 0 {
         return []
     }
@@ -1442,7 +1446,7 @@ priv fn grid_tracks(s: Model, name: str) -> Vec<TrackRow> needs { std.sys.Unix, 
     rows_from(call("library.entity", params.finish()).data)
 }
 
-priv fn play_grid(s: Model, name: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn play_grid(s: Model, name: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let rows = grid_tracks(s, name)
     let start = ""
     loop (i: u64 = 0) {
@@ -1458,7 +1462,7 @@ priv fn play_grid(s: Model, name: str) needs { std.sys.Unix, std.sys.Net, std.sy
     play_list(rows, start)
 }
 
-priv fn add_grid(s: Model, name: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn add_grid(s: Model, name: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let rows = grid_tracks(s, name)
     let add: Vec<str> = []
     loop (i: u64 = 0) {
@@ -1479,7 +1483,7 @@ priv fn add_grid(s: Model, name: str) needs { std.sys.Unix, std.sys.Net, std.sys
     let _ = call("queue.append", params.finish())
 }
 
-priv fn load_related(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn load_related(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if s.path.len() == 0 {
         s.related = []
         s.related_for = ""
@@ -1507,7 +1511,7 @@ priv fn load_related(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.En
     publish_follow(s)
 }
 
-priv fn publish_follow(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn publish_follow(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let ids: Vec<std.json.Value> = []
     let shown = related_visible(s)
     loop (i: u64 = 0) {
@@ -1673,20 +1677,15 @@ priv fn spawn_detached(bin: str, arg: str, extra: str) -> bool needs { std.sys.P
     }
 }
 
-priv fn open_track_folder(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn open_track_folder(path: str) needs { std.sys.Process } {
     let dir = track_dir(path)
     if dir.len() == 0 {
-        return
-    }
-    let home = std.sys.Env.var("HOME") ?? ""
-    let script = std.path.join(home, "Projects/evoplayer/plugin/panel/bin/open-files")
-    if (std.sys.Fs.exists(script) ?? false) && spawn_detached("/usr/bin/bash", script, dir.clone()) {
         return
     }
     let _ = spawn_detached("/usr/bin/xdg-open", dir, "")
 }
 
-priv fn open_entity_page(mut s: Model, kind: str, name: str, dir: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn open_entity_page(mut s: Model, kind: str, name: str, dir: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let trimmed = name.trim()
     if trimmed.len() == 0 {
         return
@@ -1745,7 +1744,7 @@ priv fn follow_queue(mut s: Model) {
     clamp_list_scroll(mut s, view_h)
 }
 
-priv fn load_tag_choices(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn load_tag_choices(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let genres = load_index("genre")
     let genre_names: Vec<str> = []
     loop (i: u64 = 0) {
@@ -1787,7 +1786,7 @@ priv fn load_tag_choices(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sy
     s.tag_choices = tags
 }
 
-priv fn load_tags(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn load_tags(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     load_tag_choices(mut s)
     if s.tag_mode == "many" {
         s.tag_title = ""
@@ -1849,7 +1848,7 @@ priv fn load_tags(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, 
     s.tag_art_file = art_file
 }
 
-priv fn load_eq(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn load_eq(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let data = call("eq.get", std.json.Value.Null).data
     s.eq_enabled = match data.get_view("enabled") {
         .Some(v) => v.as_bool() ?? false,
@@ -1891,7 +1890,7 @@ priv fn load_eq(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, st
     s.eq_gains = gains
 }
 
-priv fn fill_queue_chunk(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn fill_queue_chunk(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if s.queue_filled || s.tracks.len() == 0 {
         return
     }
@@ -1921,7 +1920,7 @@ priv fn fill_queue_chunk(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sy
     s.loaded_queue_revision = s.queue_revision
 }
 
-priv fn load_library(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn load_library(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if s.query.trim().len() > 0 {
         let q = s.query.trim()
         let kept_folders = s.tracks.clone()
@@ -2044,7 +2043,7 @@ priv fn load_library(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.En
     clamp_page(mut s)
 }
 
-priv fn load_tab_counts(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn load_tab_counts(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let data = call("library.playlist.list", std.json.Value.Null).data
     let others: i64 = 0
     let mixes: i64 = 0
@@ -2130,6 +2129,9 @@ priv fn blank_model(move error: str) -> Model {
         blur: ui.ImageId.none(),
         blur_path: "",
         wave: [],
+        wave_floor: 0.0,
+        wave_peak_max: 255.0,
+        viz_rev: 1,
         thumbs: [],
         thumb_paths: [],
         page: 0,
@@ -2211,13 +2213,21 @@ priv fn blank_model(move error: str) -> Model {
         tag_art_file: "",
         tag_art_img: ui.ImageId.none(),
         tag_art_loaded: "",
+        tag_error: "",
         img_inflight: Map.new(),
+        img_failed: Map.new(),
+        thumb_cache_paths: [],
+        thumb_cache_ids: [],
+        vol_dirty: false,
+        vol_last_send_ns: 0,
+        eq_dirty: false,
+        eq_last_send_ns: 0,
         theme: default_theme(),
         theme_raw: "",
     }
 }
 
-priv fn load_state() -> Model needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn load_state() -> Model needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let (loaded_theme, loaded_theme_raw) = load_evoshell_theme()
     let resp = call("state.get", std.json.Value.Null)
     let mut_model = if !resp.ok {
@@ -2280,6 +2290,9 @@ priv fn load_state() -> Model needs { std.sys.Unix, std.sys.Net, std.sys.Env, st
             blur: ui.ImageId.none(),
             blur_path: "",
             wave: [],
+            wave_floor: 0.0,
+            wave_peak_max: 255.0,
+            viz_rev: 1,
             thumbs: [],
             thumb_paths: [],
             page: 0,
@@ -2373,7 +2386,15 @@ priv fn load_state() -> Model needs { std.sys.Unix, std.sys.Net, std.sys.Env, st
             tag_art_file: "",
             tag_art_img: ui.ImageId.none(),
             tag_art_loaded: "",
+            tag_error: "",
             img_inflight: Map.new(),
+            img_failed: Map.new(),
+            thumb_cache_paths: [],
+            thumb_cache_ids: [],
+            vol_dirty: false,
+            vol_last_send_ns: 0,
+            eq_dirty: false,
+            eq_last_send_ns: 0,
             theme: loaded_theme,
             theme_raw: loaded_theme_raw,
         }
@@ -2385,11 +2406,11 @@ priv fn load_state() -> Model needs { std.sys.Unix, std.sys.Net, std.sys.Env, st
     mut_model
 }
 
-priv fn send(method: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn send(method: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let _ = call(method, std.json.Value.Null)
 }
 
-priv fn send_like(mut s: Model, path: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn send_like(mut s: Model, path: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if path.len() == 0 {
         return
     }
@@ -2408,7 +2429,7 @@ priv fn send_like(mut s: Model, path: str) needs { std.sys.Unix, std.sys.Net, st
     }
 }
 
-priv fn send_link_like(id: i64, artist: str, title: str, liked: bool) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn send_link_like(id: i64, artist: str, title: str, liked: bool) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if id == 0 {
         return
     }
@@ -2445,7 +2466,7 @@ priv fn preview_row_meta(s: Model, id: i64) -> (str, str, bool) {
     (s.artist.clone(), s.title.clone(), now_liked(s))
 }
 
-priv fn send_like_path(mut s: Model, path: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn send_like_path(mut s: Model, path: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let id = discover_preview_id(path.clone())
     if id != 0 {
         let (artist, title, liked) = preview_row_meta(s, id)
@@ -2468,7 +2489,7 @@ priv fn send_like_path(mut s: Model, path: str) needs { std.sys.Unix, std.sys.Ne
     send_like(mut s, path)
 }
 
-priv fn like_playing(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn like_playing(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let path = s.path.clone()
     send_like_path(mut s, path)
     refresh_hearts(mut s)
@@ -2496,7 +2517,7 @@ priv fn row_source(source: str, id: str) -> str {
     }
 }
 
-priv fn play_remote(source: str, id: str, url: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn play_remote(source: str, id: str, url: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if id.len() == 0 && url.len() == 0 {
         return
     }
@@ -2529,7 +2550,7 @@ priv fn remote_playing(path: str, source: str, id: str) -> bool {
     false
 }
 
-priv fn play_remote_or_toggle(s: Model, source: str, id: str, url: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn play_remote_or_toggle(s: Model, source: str, id: str, url: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if remote_playing(s.path.clone(), source.clone(), id.clone()) {
         send("playback.toggle")
         return
@@ -2537,7 +2558,7 @@ priv fn play_remote_or_toggle(s: Model, source: str, id: str, url: str) needs { 
     play_remote(source, id, url)
 }
 
-priv fn preview_discover(s: Model, id: i64) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn preview_discover(s: Model, id: i64) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if id == 0 {
         return
     }
@@ -2550,7 +2571,7 @@ priv fn preview_discover(s: Model, id: i64) needs { std.sys.Unix, std.sys.Net, s
     let _ = call("discover.preview", params.finish())
 }
 
-priv fn send_like_row(mut s: Model, path: str, id: i64, id_text: str, source: str, url: str, artist: str, title: str, liked: bool, folder: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn send_like_row(mut s: Model, path: str, id: i64, id_text: str, source: str, url: str, artist: str, title: str, liked: bool, folder: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let preview = discover_preview_id(path.clone())
     if preview != 0 {
         let on = liked || preview_liked(s, preview)
@@ -2619,7 +2640,7 @@ priv fn last_track_index(s: Model) -> i64 {
     if s.tracks.len() == 0 { 0 } else { s.tracks.len().to_i64() - 1 }
 }
 
-priv fn reorder_playlist(mut s: Model, index: i64, delta: i64) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn reorder_playlist(mut s: Model, index: i64, delta: i64) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if !can_reorder_playlist(s) {
         return
     }
@@ -2669,7 +2690,7 @@ priv fn reorder_playlist(mut s: Model, index: i64, delta: i64) needs { std.sys.U
     s.sel = dest
 }
 
-priv fn play_one_checked(path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn play_one_checked(path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if path.len() == 0 {
         return true
     }
@@ -2688,11 +2709,11 @@ priv fn play_one_checked(path: str) -> bool needs { std.sys.Unix, std.sys.Net, s
     false
 }
 
-priv fn play_one(path: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn play_one(path: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let _ = play_one_checked(path)
 }
 
-priv fn play_list(tracks: Vec<TrackRow>, start: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn play_list(tracks: Vec<TrackRow>, start: str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if start.len() == 0 {
         return
     }
@@ -2712,7 +2733,7 @@ priv fn play_list(tracks: Vec<TrackRow>, start: str) needs { std.sys.Unix, std.s
     let _ = call("queue.replace", params.finish())
 }
 
-priv fn apply_state_json(mut s: Model, data: std.json.Value) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn apply_state_json(mut s: Model, data: std.json.Value) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     s.title = field(data, "title", "Nothing playing")
     s.artist = field(data, "artist", "")
     s.state = field(data, "state", "stopped")
@@ -2739,9 +2760,11 @@ priv fn apply_state_json(mut s: Model, data: std.json.Value) needs { std.sys.Uni
         .Some(v) => v.as_bool() ?? false,
         .None => false,
     }
-    s.volume = match data.get_view("volume") {
-        .Some(v) => v.as_i64() ?? 100,
-        .None => 100,
+    if !s.vol_dirty {
+        s.volume = match data.get_view("volume") {
+            .Some(v) => v.as_i64() ?? 100,
+            .None => 100,
+        }
     }
     s.queue_revision = match data.get_view("queue_revision") {
         .Some(v) => match v.as_i64() {
@@ -2762,16 +2785,22 @@ priv fn apply_state_json(mut s: Model, data: std.json.Value) needs { std.sys.Uni
     let next_wave = field(data, "waveform", "")
     s.waveform = next_wave.clone()
     let wave_key = if next_wave.len() > 0 { next_wave.clone() } else { s.path.clone() }
-    if wave_key != s.wave_path || (wave_key.len() > 0 && s.wave.len() == 0) {
-        s.wave = load_wave_canonical(s.path.clone(), next_wave.clone())
-        if s.wave.len() > 0 || wave_key.len() == 0 {
-            s.wave_path = wave_key
+    if wave_key != s.wave_path {
+        s.wave = if wave_key.len() > 0 {
+            downsample_wave(move load_wave_canonical(s.path.clone(), next_wave.clone()), 480u64)
+        } else {
+            []
         }
+        let range: (f64, f64) = if s.wave.len() > 0 { wave_range(s.wave) } else { (0.0, 255.0) }
+        s.wave_floor = range.0
+        s.wave_peak_max = range.1
+        s.wave_path = wave_key
+        s.viz_rev = s.viz_rev.wrapping_add(1u64)
     }
     s.error = ""
 }
 
-priv fn apply_stream_batch(mut s: Model, batch: StreamBatch) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn apply_stream_batch(mut s: Model, batch: StreamBatch) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let immediate = false
     match batch.state {
         .Some(data) => {
@@ -2782,12 +2811,14 @@ priv fn apply_stream_batch(mut s: Model, batch: StreamBatch) -> bool needs { std
             let prev_liked = s.liked
             let prev_shuffle = s.shuffle
             let prev_repeat = s.repeat
+            let prev_volume = s.volume
             let prev_qrev = s.queue_revision
             let prev_art = s.art.clone()
             let prev_wpath = s.wave_path.clone()
             apply_state_json(mut s, data)
-            if s.path != prev_path || s.state != prev_state || s.title != prev_title || s.liked != prev_liked || s.shuffle != prev_shuffle || s.repeat != prev_repeat || s.queue_revision != prev_qrev || s.art != prev_art || s.wave_path != prev_wpath {
+            if s.path != prev_path || s.state != prev_state || s.title != prev_title || s.liked != prev_liked || s.shuffle != prev_shuffle || s.repeat != prev_repeat || s.volume != prev_volume || s.queue_revision != prev_qrev || s.art != prev_art || s.wave_path != prev_wpath {
                 s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                s.viz_rev = s.viz_rev.wrapping_add(1u64)
             }
             if s.path != prev_path {
                 warm_now_playing(mut s)
@@ -2807,6 +2838,7 @@ priv fn apply_stream_batch(mut s: Model, batch: StreamBatch) -> bool needs { std
     match batch.viz {
         .Some(data) => {
             s.viz_levels = viz_levels(data)
+            s.viz_rev = s.viz_rev.wrapping_add(1u64)
         },
         .None => {},
     }
@@ -2825,7 +2857,7 @@ priv fn apply_stream_batch(mut s: Model, batch: StreamBatch) -> bool needs { std
 
 /// Jumps to the Now Playing page after starting or queueing tracks elsewhere,
 /// reloading the (now changed) queue and scrolling to the playing row.
-priv fn go_now_playing(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn go_now_playing(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     apply_transport(mut s)
     s.view = "queue"
     s.query = ""
@@ -2845,7 +2877,7 @@ priv fn go_now_playing(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.
     s.ui_rev = s.ui_rev.wrapping_add(1u64)
 }
 
-priv fn apply_transport(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn apply_transport(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let resp = call("state.get", std.json.Value.Null)
     if !resp.ok {
         s.error = resp.error.clone()
@@ -2856,7 +2888,7 @@ priv fn apply_transport(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys
     warm_now_playing(mut s)
 }
 
-priv fn load_wave_canonical(track_path: str, wave_file: str) -> Vec<i64> needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn load_wave_canonical(track_path: str, wave_file: str) -> Vec<i64> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if track_path.len() > 0 {
         let params = std.json.object()
         params.push("path", std.json.Value.Str(track_path.clone()))
@@ -3133,7 +3165,7 @@ priv fn request_img(mut s: Model, req_ch: std.sync.Channel<ImgReq>, path: str, b
         return
     }
     let key = img_req_key(path.clone(), blur)
-    if s.img_inflight.contains(key) {
+    if s.img_inflight.contains(key) || s.img_failed.contains(key) {
         return
     }
     match req_ch.try_send(ImgReq { path: path.clone(), blur: blur, bg: s.theme.bg }) {
@@ -3142,6 +3174,15 @@ priv fn request_img(mut s: Model, req_ch: std.sync.Channel<ImgReq>, path: str, b
         },
         .Err(_) => {},
     }
+}
+
+priv fn thumb_cache_find(paths: Vec<str>, ids: Vec<ui.ImageId>, path: str) -> ui.ImageId {
+    for i in 0..paths.len() {
+        if i < ids.len() && paths[i] == path {
+            return ids[i]
+        }
+    }
+    ui.ImageId.none()
 }
 
 priv fn drain_img_results(mut s: Model, mut win: ui.Window, res_ch: std.sync.Channel<ImgRes>) -> bool needs { ui.WindowHost } {
@@ -3153,11 +3194,12 @@ priv fn drain_img_results(mut s: Model, mut win: ui.Window, res_ch: std.sync.Cha
                 let key = img_req_key(res.path.clone(), res.blur)
                 let _ = s.img_inflight.remove(key)
                 if !res.ok || res.w == 0 || res.h == 0 || res.pixels.len() == 0 {
+                    s.img_failed.insert(key, true)
                     continue
                 }
                 let want_art = banner_art_path(s)
                 if res.blur {
-                    if res.path == want_art && res.path != s.blur_path {
+                    if res.path == want_art && (res.path != s.blur_path || s.blur.is_none()) {
                         let id = win.upload_image(res.pixels, res.w, res.h)
                         if !s.blur.is_none() {
                             win.release_image(s.blur)
@@ -3165,12 +3207,14 @@ priv fn drain_img_results(mut s: Model, mut win: ui.Window, res_ch: std.sync.Cha
                         s.blur = id
                         if !s.blur.is_none() {
                             s.blur_path = res.path.clone()
+                        } else {
+                            s.img_failed.insert(key, true)
                         }
                         changed = true
                     }
                     continue
                 }
-                if res.path == want_art && res.path != s.cover_path {
+                if res.path == want_art && (res.path != s.cover_path || s.cover.is_none()) {
                     let id = win.upload_image(res.pixels.clone(), res.w, res.h)
                     if !s.cover.is_none() {
                         win.release_image(s.cover)
@@ -3178,10 +3222,12 @@ priv fn drain_img_results(mut s: Model, mut win: ui.Window, res_ch: std.sync.Cha
                     s.cover = id
                     if !s.cover.is_none() {
                         s.cover_path = res.path.clone()
+                    } else {
+                        s.img_failed.insert(key.clone(), true)
                     }
                     changed = true
                 }
-                if s.tag_open && res.path == s.tag_art_file && res.path != s.tag_art_loaded {
+                if s.tag_open && res.path == s.tag_art_file && (res.path != s.tag_art_loaded || s.tag_art_img.is_none()) {
                     let id = win.upload_image(res.pixels.clone(), res.w, res.h)
                     if !s.tag_art_img.is_none() {
                         win.release_image(s.tag_art_img)
@@ -3189,23 +3235,38 @@ priv fn drain_img_results(mut s: Model, mut win: ui.Window, res_ch: std.sync.Cha
                     s.tag_art_img = id
                     if !s.tag_art_img.is_none() {
                         s.tag_art_loaded = res.path.clone()
+                    } else {
+                        s.img_failed.insert(key.clone(), true)
                     }
                     changed = true
                 }
-                let thumb_hit = false
-                loop (i: u64 = 0) {
-                    if i >= s.thumb_paths.len() || i >= s.thumbs.len() {
+                let need_thumb = false
+                for i in 0..s.thumb_paths.len() {
+                    if i < s.thumbs.len() && s.thumb_paths[i] == res.path && s.thumbs[i].is_none() {
+                        need_thumb = true
                         break
                     }
-                    if s.thumb_paths[i] == res.path && s.thumbs[i].is_none() {
-                        s.thumbs[i] = win.upload_image(res.pixels.clone(), res.w, res.h)
-                        thumb_hit = true
-                    }
-                    continue(i + 1)
                 }
-                if thumb_hit {
-                    s.thumb_rev = s.thumb_rev.wrapping_add(1u64)
-                    changed = true
+                if need_thumb {
+                    let tex = thumb_cache_find(s.thumb_cache_paths, s.thumb_cache_ids, res.path)
+                    if tex.is_none() {
+                        tex = win.upload_image(res.pixels.clone(), res.w, res.h)
+                        if !tex.is_none() {
+                            s.thumb_cache_paths.push(res.path.clone())
+                            s.thumb_cache_ids.push(tex)
+                        }
+                    }
+                    if !tex.is_none() {
+                        for i in 0..s.thumb_paths.len() {
+                            if i < s.thumbs.len() && s.thumb_paths[i] == res.path && s.thumbs[i].is_none() {
+                                s.thumbs[i] = tex
+                            }
+                        }
+                        s.thumb_rev = s.thumb_rev.wrapping_add(1u64)
+                        changed = true
+                    } else {
+                        s.img_failed.insert(key, true)
+                    }
                 }
                 continue
             },
@@ -3334,77 +3395,58 @@ priv fn same_paths(a: Vec<str>, b: Vec<str>) -> bool {
     if a.len() != b.len() {
         return false
     }
-    loop (i: u64 = 0) {
-        if i >= a.len() {
-            break true
-        }
+    for i in 0..a.len() {
         if a[i] != b[i] {
-            break false
+            return false
         }
-        continue(i + 1)
     }
+    true
 }
 
 priv fn sync_thumbs(mut s: Model, mut win: ui.Window, req_ch: std.sync.Channel<ImgReq>) needs { ui.WindowHost } {
     let (start_now, paths_now) = visible_thumbs(s)
-    if s.thumb_start != start_now || !same_paths(paths_now.clone(), s.thumb_paths.clone()) || s.thumbs.len() != paths_now.len() {
-        // Reuse already-uploaded GPU textures for paths still visible on screen.
-        let reused: Vec<bool> = []
-        loop (i: u64 = 0) {
-            if i >= s.thumbs.len() {
-                break
+    if s.thumb_start != start_now || !same_paths(paths_now, s.thumb_paths) || s.thumbs.len() != paths_now.len() {
+        // Deduplicate GPU textures by image path: retain one ImageId per unique visible path,
+        // and release evicted textures exactly once.
+        let needed: Set<str> = Set.new()
+        for i in 0..paths_now.len() {
+            if paths_now[i].len() > 0 {
+                let _ = needed.insert(paths_now[i].clone())
             }
-            reused.push(false)
-            continue(i + 1)
         }
-        let ids: Vec<ui.ImageId> = []
-        loop (i: u64 = 0) {
-            if i >= paths_now.len() {
-                break
-            }
-            let target = paths_now[i].clone()
-            let found: Option<ui.ImageId> = if target.len() == 0 {
-                .Some(ui.ImageId.none())
-            } else {
-                loop (j: u64 = 0) {
-                    if j >= s.thumb_paths.len() || j >= s.thumbs.len() {
-                        break .None
-                    }
-                    if !reused[j] && s.thumb_paths[j] == target && !s.thumbs[j].is_none() {
-                        reused[j] = true
-                        break .Some(s.thumbs[j])
-                    }
-                    continue(j + 1)
+        let next_cache_paths: Vec<str> = []
+        let next_cache_ids: Vec<ui.ImageId> = []
+        for i in 0..s.thumb_cache_paths.len() {
+            if i < s.thumb_cache_ids.len() {
+                let p = s.thumb_cache_paths[i].clone()
+                let id = s.thumb_cache_ids[i]
+                if !id.is_none() && needed.contains(p) {
+                    next_cache_paths.push(p)
+                    next_cache_ids.push(id)
+                } else if !id.is_none() {
+                    win.release_image(id)
                 }
             }
-            match found {
-                .Some(id) => ids.push(id),
-                .None => ids.push(ui.ImageId.none()),
-            }
-            continue(i + 1)
         }
-        loop (i: u64 = 0) {
-            if i >= s.thumbs.len() {
-                break
+        s.thumb_cache_paths = next_cache_paths
+        s.thumb_cache_ids = next_cache_ids
+        let ids: Vec<ui.ImageId> = Vec.with_capacity(paths_now.len())
+        for i in 0..paths_now.len() {
+            if paths_now[i].len() == 0 {
+                ids.push(ui.ImageId.none())
+            } else {
+                ids.push(thumb_cache_find(s.thumb_cache_paths, s.thumb_cache_ids, paths_now[i]))
             }
-            if !reused[i] && !s.thumbs[i].is_none() {
-                win.release_image(s.thumbs[i])
-            }
-            continue(i + 1)
         }
         s.thumb_start = start_now
         s.thumbs = ids
         s.thumb_paths = paths_now
         s.thumb_rev = s.thumb_rev.wrapping_add(1u64)
     }
-    loop (i: u64 = 0) {
-        if i >= s.thumb_paths.len() || i >= s.thumbs.len() {
-            break
-        }
-        if s.thumb_paths[i].len() > 0 && s.thumbs[i].is_none() {
+    for i in 0..s.thumb_paths.len() {
+        if i < s.thumbs.len() && s.thumb_paths[i].len() > 0 && s.thumbs[i].is_none() {
             request_img(mut s, req_ch, s.thumb_paths[i].clone(), false)
         }
-        continue(i + 1)
     }
 }
 
@@ -3756,8 +3798,11 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
     let on_lists = s.view == "playlists" && s.query.trim().len() == 0 && s.open_name.len() == 0
     let on_genres = s.view == "genres" && s.query.trim().len() == 0
     let on_mixes = s.open_name == "mixes" && s.query.trim().len() == 0
-    let topbar_rev = mix_rev(s.ui_rev, vw.to_i64().to_u64())
-    let list_rev = mix_rev(mix_rev(s.ui_rev, s.thumb_rev), (s.scroll_y * 16.0).to_i64().to_u64())
+    let vw_u = if vw > 0.0 { vw.to_i64().to_u64() } else { 0u64 }
+    let vh_u = if vh > 0.0 { vh.to_i64().to_u64() } else { 0u64 }
+    let sy_u = if s.scroll_y > 0.0 { (s.scroll_y * 16.0).to_i64().to_u64() } else { 0u64 }
+    let topbar_rev = mix_rev(s.ui_rev, vw_u)
+    let list_rev = mix_rev(mix_rev(mix_rev(s.ui_rev, s.thumb_rev), sy_u), mix_rev(vw_u, vh_u))
     v.stack("windowroot", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
     v.col("root", ui.Box { gap: 10.0, h: ui.Sizing.Fill, style: root_style }) { mut v =>
         v.row("topbar", ui.Box { gap: 10.0, w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 36.0 }, align: ui.Align.Center }) { mut v =>
@@ -3863,6 +3908,7 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                 }
                 v.row("bannerbody", ui.Box { gap: 8.0, w: ui.Sizing.Fill, h: ui.Sizing.Fill, align: ui.Align.Center, style: banner_inner }) { mut v =>
                     v.col("bannertext", ui.Box { gap: 6.0, w: ui.Sizing.Fill, h: ui.Sizing.Fill, justify: if on_now { ui.Justify.Start } else { ui.Justify.Center }, style: banner_text_pad }) { mut v =>
+                        v.col_rev("bannerhead", topbar_rev, ui.Box { gap: 6.0, w: ui.Sizing.Fill }) { mut v =>
                         v.row("caption", ui.Box { gap: 10.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
                             v.row("badgew", ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug, align: ui.Align.Center, style: badge }) { mut v =>
                                 v.text("badge", banner_caption(s), badge_text)
@@ -3956,6 +4002,7 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                                 }
                             }
                         }
+                        }
                         if on_now && s.path.len() > 0 {
                             v.row("seekrow", ui.Box { gap: 6.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
                                 v.text_box("pos", pos_text, ui.Sizing.Fixed { pt: pos_w }, ui.Sizing.Hug, time_style)
@@ -3969,6 +4016,8 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                                         }
                                     })
                                     let wave_rev = mix_rev(mix_rev(s.ui_rev, s.wave.len()), wave_w.to_i64().to_u64())
+                                    let wf = s.wave_floor
+                                    let wm = s.wave_peak_max
                                     v.row_rev("wavecol", wave_rev, ui.Box { w: ui.Sizing.Fixed { pt: wave_w }, h: ui.Sizing.Fixed { pt: wave_h }, gap: 0.0 }) { mut v =>
                                         let s0 = s.wave.clone()
                                         let s1 = s.wave.clone()
@@ -3977,26 +4026,44 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                                         let ww = wave_part
                                         let wh = wave_h
                                         v.canvas_static("wave-a", ui.Size { w: ww, h: wh }, { mut ctx =>
-                                            paint_wave_part(mut ctx, s0, ww, wh, 0.0, 0.25, t)
+                                            paint_wave_part_range(mut ctx, s0, wf, wm, ww, wh, 0.0, 0.25, t)
                                         })
                                         v.canvas_static("wave-b", ui.Size { w: ww, h: wh }, { mut ctx =>
-                                            paint_wave_part(mut ctx, s1, ww, wh, 0.25, 0.5, t)
+                                            paint_wave_part_range(mut ctx, s1, wf, wm, ww, wh, 0.25, 0.5, t)
                                         })
                                         v.canvas_static("wave-c", ui.Size { w: ww, h: wh }, { mut ctx =>
-                                            paint_wave_part(mut ctx, s2, ww, wh, 0.5, 0.75, t)
+                                            paint_wave_part_range(mut ctx, s2, wf, wm, ww, wh, 0.5, 0.75, t)
                                         })
                                         v.canvas_static("wave-d", ui.Size { w: ww, h: wh }, { mut ctx =>
-                                            paint_wave_part(mut ctx, s3, ww, wh, 0.75, 1.0, t)
+                                            paint_wave_part_range(mut ctx, s3, wf, wm, ww, wh, 0.75, 1.0, t)
                                         })
                                     }
                                     if s.viz_levels.len() > 0 && s.state == "playing" {
-                                        let vl = s.viz_levels.clone()
-                                        let ws = s.wave.clone()
-                                        let wp = wave_part
-                                        let wh = wave_h
-                                        v.canvas("cava-all", ui.Size { w: wave_w, h: wh }, { mut ctx, _ =>
-                                            paint_cava_full(mut ctx, vl, ws, wp, wh, t)
-                                        })
+                                        let cava_rev = mix_rev(mix_rev(s.viz_rev, s.ui_rev), wave_w.to_i64().to_u64())
+                                        v.row_rev("cavacol", cava_rev, ui.Box { w: ui.Sizing.Fixed { pt: wave_w }, h: ui.Sizing.Fixed { pt: wave_h }, gap: 0.0 }) { mut v =>
+                                            let vl0 = s.viz_levels.clone()
+                                            let vl1 = s.viz_levels.clone()
+                                            let vl2 = s.viz_levels.clone()
+                                            let vl3 = s.viz_levels.clone()
+                                            let ws0 = s.wave.clone()
+                                            let ws1 = s.wave.clone()
+                                            let ws2 = s.wave.clone()
+                                            let ws3 = s.wave.clone()
+                                            let wp = wave_part
+                                            let wh = wave_h
+                                            v.canvas("cava-a", ui.Size { w: wp, h: wh }, { mut ctx, _ =>
+                                                paint_cava_part_range(mut ctx, vl0, ws0, wf, wm, wp, wh, 0.0, 0.25, t)
+                                            })
+                                            v.canvas("cava-b", ui.Size { w: wp, h: wh }, { mut ctx, _ =>
+                                                paint_cava_part_range(mut ctx, vl1, ws1, wf, wm, wp, wh, 0.25, 0.5, t)
+                                            })
+                                            v.canvas("cava-c", ui.Size { w: wp, h: wh }, { mut ctx, _ =>
+                                                paint_cava_part_range(mut ctx, vl2, ws2, wf, wm, wp, wh, 0.5, 0.75, t)
+                                            })
+                                            v.canvas("cava-d", ui.Size { w: wp, h: wh }, { mut ctx, _ =>
+                                                paint_cava_part_range(mut ctx, vl3, ws3, wf, wm, wp, wh, 0.75, 1.0, t)
+                                            })
+                                        }
                                     }
                                     let clamped_p = if progress < 0.0 { 0.0 } else if progress > 1.0 { 1.0 } else { progress }
                                     let head_w: f32 = 1.5
@@ -4421,14 +4488,32 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn send_eq(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv const FADER_IPC_INTERVAL_NS: u64 = 50000000u64
+
+priv fn seek_seconds_for_ratio(duration_sec: f64, ratio: f64) -> f64 {
+    if std.f64.is_nan(duration_sec) || std.f64.is_nan(ratio) || duration_sec <= 0.0 {
+        return 0.0
+    }
+    let r = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+    duration_sec * r
+}
+
+priv fn seek_seconds_delta(position_sec: f64, duration_sec: f64, delta: f64) -> f64 {
+    let pos = if std.f64.is_nan(position_sec) || position_sec < 0.0 { 0.0 } else { position_sec }
+    let next = pos + delta
+    if std.f64.is_nan(next) || next < 0.0 {
+        0.0
+    } else if !std.f64.is_nan(duration_sec) && duration_sec > 0.0 && next > duration_sec {
+        duration_sec
+    } else {
+        next
+    }
+}
+
+priv fn send_eq(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let bands: Vec<std.json.Value> = Vec.with_capacity(s.eq_gains.len())
-    loop (i: u64 = 0) {
-        if i >= s.eq_gains.len() {
-            break
-        }
+    for i in 0..s.eq_gains.len() {
         bands.push(std.json.Value.from_i64(s.eq_gains[i]))
-        continue(i + 1)
     }
     let params = std.json.object()
     params.push("enabled", std.json.Value.Bool(s.eq_enabled))
@@ -4437,7 +4522,35 @@ priv fn send_eq(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sy
     let _ = call("eq.set", params.finish())
 }
 
-pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn flush_pending_vol(mut st: Model, force: bool) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if !st.vol_dirty {
+        return
+    }
+    let now = std.sys.Clock.now()
+    if !force && now >= st.vol_last_send_ns && (now - st.vol_last_send_ns) < FADER_IPC_INTERVAL_NS {
+        return
+    }
+    st.vol_dirty = false
+    st.vol_last_send_ns = now
+    let params = std.json.object()
+    params.push("volume", std.json.Value.from_i64(st.volume))
+    let _ = call("playback.volume.set", params.finish())
+}
+
+priv fn flush_pending_eq(mut st: Model, force: bool) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if !st.eq_dirty {
+        return
+    }
+    let now = std.sys.Clock.now()
+    if !force && now >= st.eq_last_send_ns && (now - st.eq_last_send_ns) < FADER_IPC_INTERVAL_NS {
+        return
+    }
+    st.eq_dirty = false
+    st.eq_last_send_ns = now
+    send_eq(st)
+}
+
+pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
         std.sys.Process.ignore_sigpipe()
         let s = load_state()
@@ -4454,6 +4567,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
         scope {
             let w1 = fork { img_worker_loop(req_ch, res_ch) }
             let w2 = fork { img_worker_loop(req_ch, res_ch) }
+            let last_sync_sig: u64 = 0u64
             while !r.should_exit() {
                 match r.window(ui.app.MAIN) {
                     .Some(info) => {
@@ -4487,7 +4601,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                 }
                 let keep = r.next(mut s, { st, mut shell =>
                     shell.window(ui.app.MAIN, "Evoplayer", 1180.0, 720.0)
-                    shell.every("stream", std.time.millis(if st.img_inflight.len() > 0 { 16 } else if viz_visible(st) { 20 } else { 250 }), Msg.StreamTick)
+                    shell.every("stream", std.time.millis(if st.img_inflight.len() > 0 || st.vol_dirty || st.eq_dirty { 16 } else if viz_visible(st) { 33 } else { 250 }), Msg.StreamTick)
                     shell.every("refresh", std.time.millis(2000), Msg.Refresh)
                 }, { id, st, mut v =>
                 let _ = id
@@ -4536,12 +4650,32 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                     Msg.Quit => false,
                     Msg.PasteArt => false,
                     Msg.EqArmSave => false,
-                    Msg.SetVolume { volume: _ } => false,
-                    Msg.SetEqPre { value: _ } => false,
-                    Msg.SetEqBand { band: _, value: _ } => false,
+                    Msg.SetVolume { .. } => false,
+                    Msg.SetEqPre { .. } => false,
+                    Msg.SetEqBand { .. } => false,
                     Msg.PickGenre { name: _ } => false,
                     Msg.AddTag { name: _ } => false,
                     Msg.TogglePick { path: _ } => false,
+                    Msg.ShowPlaylists => false,
+                    Msg.ShowGenres => false,
+                    Msg.ShowArtists => false,
+                    Msg.ShowAlbums => false,
+                    Msg.ShowLabels => false,
+                    Msg.ShowYears => false,
+                    Msg.ShowTags => false,
+                    Msg.ShowQueue => false,
+                    Msg.ShowMixes => false,
+                    Msg.ShowDiscover => false,
+                    Msg.ShowLibrary => false,
+                    Msg.ShowEq => false,
+                    Msg.ShowHelp => false,
+                    Msg.ToggleLibrary => false,
+                    Msg.OpenPlaylist { .. } => false,
+                    Msg.OpenEntity { .. } => false,
+                    Msg.OpenRelease { .. } => false,
+                    Msg.OpenSearchEntity { .. } => false,
+                    Msg.Back => false,
+                    Msg.SaveTags => false,
                     _ => true,
                 }
                 match move msg {
@@ -4571,28 +4705,29 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         params.push("delta", std.json.Value.from_i64(5))
                         let _ = call("playback.volume.delta", params.finish())
                     },
-                    Msg.SetVolume { volume } => {
+                    Msg.SetVolume { volume, commit } => {
                         let clamped = if volume < 0 { 0 } else if volume > 100 { 100 } else { volume }
                         if clamped != st.volume {
                             st.volume = clamped
-                            let params = std.json.object()
-                            params.push("volume", std.json.Value.from_i64(clamped))
-                            let _ = call("playback.volume.set", params.finish())
+                            st.vol_dirty = true
                         }
+                        flush_pending_vol(mut st, commit)
                     },
-                    Msg.SetEqPre { value } => {
+                    Msg.SetEqPre { value, commit } => {
                         let clamped = clamp_eq(value)
                         if clamped != st.eq_preamp {
                             st.eq_preamp = clamped
-                            send_eq(st)
+                            st.eq_dirty = true
                         }
+                        flush_pending_eq(mut st, commit)
                     },
-                    Msg.SetEqBand { band, value } => {
+                    Msg.SetEqBand { band, value, commit } => {
                         let clamped = clamp_eq(value)
                         if band >= 0 && band.to_u64() < st.eq_gains.len() && st.eq_gains[band.to_u64()] != clamped {
                             st.eq_gains[band.to_u64()] = clamped
-                            send_eq(st)
+                            st.eq_dirty = true
                         }
+                        flush_pending_eq(mut st, commit)
                     },
                     Msg.Search { q } => {
                         st.query = q
@@ -4622,9 +4757,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                     },
                     Msg.PlayFrom { path } => {
                         st.sel = -1
-                        if st.query.trim().len() > 0 {
-                            play_one(path)
-                        } else if entity_page(st) || (st.view == "playlists" && st.open_name.len() > 0) {
+                        if entity_page(st) || (st.view == "playlists" && st.open_name.len() > 0) {
                             play_page_from(st.tracks, track_index(st.tracks, path))
                         } else {
                             play_one(path)
@@ -4642,9 +4775,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             } else if st.view == "queue" && path.len() > 0 {
                                 play_one(path)
                             } else if path.len() > 0 {
-                                if st.query.trim().len() > 0 {
-                                    play_one(path)
-                                } else if entity_page(st) || (st.view == "playlists" && st.open_name.len() > 0) {
+                                if entity_page(st) || (st.view == "playlists" && st.open_name.len() > 0) {
                                     play_page_from(st.tracks, track_index(st.tracks, path))
                                 } else {
                                     play_one(path)
@@ -4693,6 +4824,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         st.tag_paths = [path]
                         st.tag_field = ""
                         st.tag_scope = ""
+                        st.tag_error = ""
                         st.tag_open = true
                         st.tag_art_open = false
                         st.tag_genre_open = false
@@ -4705,6 +4837,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         st.tag_art_open = false
                         st.tag_genre_open = false
                         st.tag_tags_open = false
+                        st.tag_error = ""
                         st.delete_armed = false
                         cmds.focus(ui.Id.none())
                     },
@@ -4728,24 +4861,17 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         st.tag_list = remove_tag_from(st.tag_list, name)
                     },
                     Msg.SeekBack => {
-                        let resp = call("state.get", std.json.Value.Null)
-                        let pos = match resp.data.get_view("position") {
-                            .Some(v) => v.as_f64() ?? 0.0,
-                            .None => 0.0,
-                        }
-                        let next = if pos > 10.0 { pos - 10.0 } else { 0.0 }
+                        let next = seek_seconds_delta(st.position_sec, st.duration_sec, -10.0)
+                        st.position_sec = next
                         let params = std.json.object()
                         params.push("seconds", std.json.Value.from_f64(next))
                         let _ = call("playback.seek", params.finish())
                     },
                     Msg.SeekFwd => {
-                        let resp = call("state.get", std.json.Value.Null)
-                        let pos = match resp.data.get_view("position") {
-                            .Some(v) => v.as_f64() ?? 0.0,
-                            .None => 0.0,
-                        }
+                        let next = seek_seconds_delta(st.position_sec, st.duration_sec, 10.0)
+                        st.position_sec = next
                         let params = std.json.object()
-                        params.push("seconds", std.json.Value.from_f64(pos + 10.0))
+                        params.push("seconds", std.json.Value.from_f64(next))
                         let _ = call("playback.seek", params.finish())
                     },
                     Msg.PreviewDiscover { id } => preview_discover(st, id),
@@ -4815,6 +4941,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         st.tag_art_open = false
                         st.tag_genre_open = false
                         st.tag_tags_open = false
+                        st.tag_error = ""
                         st.text_editing = false
                         st.delete_armed = false
                         if st.picked.len() > 1 {
@@ -4855,6 +4982,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         if st.queue_count == 0 || st.mix_count == 0 || st.genre_count == 0 {
                             load_tab_counts(mut st)
                         }
+                        follow_queue(mut st)
                     },
                     Msg.ShowMixes => {
                         st.view = "playlists"
@@ -4877,6 +5005,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             st.page = 0
                             st.page_stack = []
                             load_library(mut st)
+                            follow_queue(mut st)
                         } else {
                             st.view = "library"
                             st.query = ""
@@ -4934,6 +5063,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             st.tag_art_open = false
                             st.tag_genre_open = false
                             st.tag_tags_open = false
+                            st.tag_error = ""
                             st.delete_armed = false
                             cmds.focus(ui.Id.none())
                         } else if st.text_editing {
@@ -4970,6 +5100,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             st.page = 0
                             st.followed_here = false
                             load_library(mut st)
+                            follow_queue(mut st)
                         }
                     },
                     Msg.OpenSearchEntity { kind, name } => {
@@ -5070,11 +5201,13 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                     },
                     Msg.EqToggle => {
                         st.eq_enabled = !st.eq_enabled
+                        st.eq_dirty = false
                         send_eq(st)
                         load_eq(mut st)
                     },
                     Msg.EqPre { delta } => {
                         st.eq_preamp = clamp_eq(st.eq_preamp + delta)
+                        st.eq_dirty = false
                         send_eq(st)
                         load_eq(mut st)
                     },
@@ -5082,6 +5215,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         if band >= 0 && band.to_u64() < st.eq_gains.len() {
                             st.eq_gains[band.to_u64()] = clamp_eq(st.eq_gains[band.to_u64()] + delta)
                         }
+                        st.eq_dirty = false
                         send_eq(st)
                         load_eq(mut st)
                     },
@@ -5089,6 +5223,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         st.eq_save_armed = !st.eq_save_armed
                     },
                     Msg.EqPreset { slot } => {
+                        st.eq_dirty = false
                         if st.eq_save_armed {
                             st.eq_save_armed = false
                             send_eq(st)
@@ -5105,6 +5240,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                     },
                     Msg.EqSave { slot } => {
                         st.eq_save_armed = false
+                        st.eq_dirty = false
                         send_eq(st)
                         let params = std.json.object()
                         params.push("slot", std.json.Value.from_i64(slot))
@@ -5119,12 +5255,12 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                     Msg.TagGenre { q } => { st.tag_genre = q },
                     Msg.TagList { q } => { st.tag_list = q },
                     Msg.SaveTags => {
-                        if st.tag_mode == "many" {
+                        let resp: IpcResponse = if st.tag_mode == "many" {
                             let params = std.json.object()
                             params.push("paths", paths_value(st.tag_paths.clone()))
                             params.push("album", std.json.Value.Str(st.tag_album.clone()))
                             params.push("year", std.json.Value.Str(st.tag_year.clone()))
-                            let _ = call("library.track.tags.set_many", params.finish())
+                            call("library.track.tags.set_many", params.finish())
                         } else if st.tag_mode == "album" {
                             let params = std.json.object()
                             params.push("paths", paths_value(st.tag_paths.clone()))
@@ -5143,7 +5279,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             if st.tag_list != st.tag_list_initial {
                                 params.push("tags", std.json.Value.Str(st.tag_list.clone()))
                             }
-                            let _ = call("library.track.tags.set_album", params.finish())
+                            call("library.track.tags.set_album", params.finish())
                         } else if st.tag_mode == "field" {
                             let params = std.json.object()
                             params.push("paths", paths_value(st.tag_paths.clone()))
@@ -5153,7 +5289,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             if (st.tag_field == "artist" || st.tag_field == "album") && st.tag_list != st.tag_list_initial {
                                 params.push("tags", std.json.Value.Str(st.tag_list.clone()))
                             }
-                            let _ = call("library.track.tags.set_field", params.finish())
+                            call("library.track.tags.set_field", params.finish())
                         } else {
                             let params = std.json.object()
                             let tag_path = if st.tag_path.len() > 0 { st.tag_path.clone() } else { st.path.clone() }
@@ -5165,17 +5301,57 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             params.push("year", std.json.Value.Str(st.tag_year.clone()))
                             params.push("genre", std.json.Value.Str(st.tag_genre.clone()))
                             params.push("tags", std.json.Value.Str(st.tag_list.clone()))
-                            let _ = call("library.track.tags.set", params.finish())
+                            call("library.track.tags.set", params.finish())
                         }
-                        let keep_scroll = st.scroll_y
-                        st.tag_open = false
-                        st.tag_art_open = false
-                        st.tag_genre_open = false
-                        st.tag_tags_open = false
-                        st.delete_armed = false
-                        cmds.focus(ui.Id.none())
-                        load_library(mut st)
-                        st.scroll_y = keep_scroll
+                        if !resp.ok {
+                            st.tag_error = if resp.error.len() > 0 { resp.error } else { "Failed to save tags" }
+                        } else {
+                            let keep_scroll = st.scroll_y
+                            st.tag_error = ""
+                            st.tag_open = false
+                            st.tag_art_open = false
+                            st.tag_genre_open = false
+                            st.tag_tags_open = false
+                            st.delete_armed = false
+                            cmds.focus(ui.Id.none())
+                            if st.tag_mode == "single" {
+                                let saved_path = if st.tag_path.len() > 0 { st.tag_path.clone() } else { st.path.clone() }
+                                for i in 0..st.tracks.len() {
+                                    if st.tracks[i].path == saved_path {
+                                        st.tracks[i].title = st.tag_title.clone()
+                                        st.tracks[i].artist = st.tag_artist.clone()
+                                        st.tracks[i].album = st.tag_album.clone()
+                                        st.tracks[i].label = st.tag_label.clone()
+                                        st.tracks[i].year = st.tag_year.clone()
+                                        st.tracks[i].genre = st.tag_genre.clone()
+                                    }
+                                }
+                                for i in 0..st.queue_rows.len() {
+                                    if st.queue_rows[i].path == saved_path {
+                                        st.queue_rows[i].title = st.tag_title.clone()
+                                        st.queue_rows[i].artist = st.tag_artist.clone()
+                                        st.queue_rows[i].album = st.tag_album.clone()
+                                        st.queue_rows[i].label = st.tag_label.clone()
+                                        st.queue_rows[i].year = st.tag_year.clone()
+                                        st.queue_rows[i].genre = st.tag_genre.clone()
+                                    }
+                                }
+                                if st.path == saved_path {
+                                    st.title = st.tag_title.clone()
+                                    st.artist = st.tag_artist.clone()
+                                    st.album = st.tag_album.clone()
+                                    st.label = st.tag_label.clone()
+                                    st.year = st.tag_year.clone()
+                                    st.genre = st.tag_genre.clone()
+                                }
+                                if st.query.trim().len() > 0 || (st.view != "queue" && st.view != "playlists") {
+                                    load_library(mut st)
+                                }
+                            } else {
+                                load_library(mut st)
+                            }
+                            st.scroll_y = keep_scroll
+                        }
                     },
                     Msg.StarEntity => {
                         let method = if st.view == "albums" { "library.album.star" } else if st.view == "labels" { "library.label.star" } else { "library.artist.star" }
@@ -5216,6 +5392,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         }
                     },
                     Msg.EqReset => {
+                        st.eq_dirty = false
                         let _ = call("eq.reset", std.json.Value.Null)
                         load_eq(mut st)
                     },
@@ -5306,13 +5483,16 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         cmds.quit()
                     },
                     Msg.SeekRatio { ratio } => {
-                        if st.duration_sec > 0.0 {
+                        if !std.f64.is_nan(st.duration_sec) && st.duration_sec > 0.0 && !std.f64.is_nan(ratio) {
+                            let next = seek_seconds_for_ratio(st.duration_sec, ratio)
+                            st.position_sec = next
                             let params = std.json.object()
-                            params.push("seconds", std.json.Value.from_f64(st.duration_sec * ratio))
+                            params.push("seconds", std.json.Value.from_f64(next))
                             let _ = call("playback.seek", params.finish())
                         }
                     },
                     Msg.RebuildLibrary => {
+                        st.img_failed.clear()
                         let params = std.json.object()
                         params.push("force", std.json.Value.Bool(true))
                         let _ = call("job.cache", params.finish())
@@ -5334,11 +5514,16 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                                 st.delete_armed = false
                                 if resp.ok {
                                     st.tag_path = ""
+                                    st.tag_error = ""
                                     st.tag_open = false
                                     cmds.focus(ui.Id.none())
                                     load_library(mut st)
                                 } else {
-                                    st.error = resp.error
+                                    let msg = if resp.error.len() > 0 { resp.error } else { "Failed to delete track" }
+                                    st.error = msg.clone()
+                                    if st.tag_open {
+                                        st.tag_error = msg
+                                    }
                                 }
                             } else {
                                 st.delete_armed = true
@@ -5401,6 +5586,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             st.tag_label_initial = st.tag_label.clone()
                             st.tag_list = ""
                             st.tag_list_initial = ""
+                            st.tag_error = ""
                             st.tag_open = true
                             st.tag_art_open = false
                             st.tag_genre_open = false
@@ -5447,6 +5633,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             st.tag_genre = if kind_field == "genre" { st.open_name.clone() } else { "" }
                             st.tag_list = field(data, "tags", "")
                             st.tag_list_initial = st.tag_list.clone()
+                            st.tag_error = ""
                             st.tag_open = true
                             st.tag_art_open = false
                             st.tag_genre_open = false
@@ -5488,7 +5675,16 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                                 let local = if src.starts_with("file://") { src[7..src.len()].clone() } else { src.clone() }
                                 params.push("image", std.json.Value.Str(local))
                             }
-                            let _ = call("library.track.art.set", params.finish())
+                            let resp = call("library.track.art.set", params.finish())
+                            if !resp.ok {
+                                st.tag_error = if resp.error.len() > 0 { resp.error } else { "Failed to set artwork" }
+                            } else {
+                                st.tag_error = ""
+                                st.art_src = ""
+                                st.tag_art_loaded = ""
+                                st.img_failed.clear()
+                                load_tags(mut st)
+                            }
                         }
                     },
                     Msg.ClearArt => {
@@ -5496,13 +5692,24 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         if target.len() > 0 {
                             let params = std.json.object()
                             params.push("path", std.json.Value.Str(target))
-                            let _ = call("library.track.art.clear", params.finish())
+                            let resp = call("library.track.art.clear", params.finish())
+                            if !resp.ok {
+                                st.tag_error = if resp.error.len() > 0 { resp.error } else { "Failed to clear artwork" }
+                            } else {
+                                st.tag_error = ""
+                                st.tag_art_loaded = ""
+                                st.tag_art_file = ""
+                                st.img_failed.clear()
+                                load_tags(mut st)
+                            }
                         }
                     },
                     Msg.PasteArt => {
                         st.paste_art = true
                     },
                     Msg.StreamTick => {
+                        flush_pending_vol(mut st, false)
+                        flush_pending_eq(mut st, false)
                         if st.view == "queue" && st.query.trim().len() == 0 && !st.queue_filled && st.tracks.len() > 0 {
                             fill_queue_chunk(mut st)
                             follow_queue(mut st)
@@ -5519,6 +5726,7 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             st.theme = next_theme
                             st.theme_raw = next_theme_raw
                             st.blur_path = ""
+                            st.img_failed.clear()
                             st.thumb_rev = st.thumb_rev.wrapping_add(1u64)
                         }
                         if st.view == "library" {
@@ -5557,30 +5765,43 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
             if !keep {
                 break
             }
-            let prev_thumb_rev = s.thumb_rev
-            let img_arrived = false
-            let _ = r.with_window(ui.app.MAIN, { mut win =>
-                if drain_img_results(mut s, mut win, res_ch) {
-                    img_arrived = true
-                }
-                sync_cover(mut s, mut win, req_ch)
-                sync_thumbs(mut s, mut win, req_ch)
-                sync_tag_art(mut s, mut win, req_ch)
-                if s.paste_art {
-                    match win.clipboard_read() {
-                        .Some(text) => {
-                            let line = text.trim()
-                            if line.len() > 0 {
-                                s.art_src = line
-                            }
-                        },
-                        .None => {},
+            let sy_q = if s.scroll_y > 0.0 { (s.scroll_y / row_pitch()).to_i64().to_u64() } else { 0u64 }
+            let tag_bits: u64 = (if s.tag_open { 1u64 } else { 0u64 }) | (s.tag_art_file.len() << 1)
+            let sync_sig = mix_rev(
+                mix_rev(mix_rev(s.ui_rev, s.thumb_rev), mix_rev(sy_q, tag_bits)),
+                mix_rev(s.tracks.len(), s.index_rows.len()),
+            ) | 1u64
+            let need_sync = sync_sig != last_sync_sig
+            let has_inflight = s.img_inflight.len() > 0
+            if need_sync || has_inflight || s.paste_art {
+                let prev_thumb_rev = s.thumb_rev
+                let img_arrived = false
+                let _ = r.with_window(ui.app.MAIN, { mut win =>
+                    if has_inflight && drain_img_results(mut s, mut win, res_ch) {
+                        img_arrived = true
                     }
-                    s.paste_art = false
+                    if need_sync || img_arrived {
+                        sync_cover(mut s, mut win, req_ch)
+                        sync_thumbs(mut s, mut win, req_ch)
+                        sync_tag_art(mut s, mut win, req_ch)
+                    }
+                    if s.paste_art {
+                        match win.clipboard_read() {
+                            .Some(text) => {
+                                let line = text.trim()
+                                if line.len() > 0 {
+                                    s.art_src = line
+                                }
+                            },
+                            .None => {},
+                        }
+                        s.paste_art = false
+                    }
+                })
+                last_sync_sig = sync_sig
+                if img_arrived || s.thumb_rev != prev_thumb_rev {
+                    r.invalidate_all()
                 }
-            })
-            if img_arrived || s.thumb_rev != prev_thumb_rev {
-                r.invalidate_all()
             }
         }
             std.sync.Channel.close(req_ch)

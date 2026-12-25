@@ -411,6 +411,7 @@ priv layer FakeBarFeed: BarFeed {
     fn detach_panel_into_target(_slug: str, _ws_id: i64, _target_addr: str, _split_dir: str) {}
     fn close_detached_panel(_slug: str) {}
     fn open_url(_url: str) {}
+    fn open_secmon_agent(_evoshell_root: str) {}
     fn toggle_dashboard() {}
     fn toggle_player() {}
 }

@@ -1069,9 +1069,7 @@ pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
             .Some(dd) => match dd.get_view("repos") {
                 .Some(arr) => {
                     if arr.is_array() {
-                        let lim = if arr.len() > 6u64 { 6u64 } else { arr.len() }
-                        let i: u64 = 0u64
-                        while i < lim {
+                        for i in 0u64..arr.len() {
                             match arr.at_view(i) {
                                 .Some(r) => {
                                     repos.push(DirtyRepo {
@@ -1084,7 +1082,6 @@ pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
                                 },
                                 .None => {},
                             }
-                            i += 1u64
                         }
                     }
                 },
@@ -1111,7 +1108,7 @@ pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
 
 pub fn parse_secmon_snapshot(raw: str) -> SecmonSnapshot {
     let empty = SecmonSnapshot {
-        ok: false, report_url: "https://monitor.day.technology/security",
+        ok: false, report_url: "",
         attacks_24h: 0, info_count: 0, low_count: 0, medium_count: 0, severe_count: 0,
         targets: [],
         has_cf: false, cf_open: 0, cf_worst: "info",
@@ -1231,7 +1228,7 @@ pub fn parse_secmon_snapshot(raw: str) -> SecmonSnapshot {
     let url = config.sanitize_https_url(j_str(doc, "reportUrl"))
     SecmonSnapshot {
         ok: true,
-        report_url: if url.len() > 0u64 { url } else { "https://monitor.day.technology/security" },
+        report_url: url,
         attacks_24h: if attacks < 0 { 0 } else { attacks },
         info_count: info_c,
         low_count: low_c,

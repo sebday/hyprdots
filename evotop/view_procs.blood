@@ -163,7 +163,7 @@ pub fn draw_procs_panel(mut v: ui.View<Msg>, s: AppState, hs: HostSlot, pane_w: 
         border: .Some(pal.accent),
     })
     let row_norm_st = v.style(theme.list_row_style(pal, true))
-    let prog_pt: f32 = theme.TYPE_TERM
+    let prog_pt: f32 = theme.TYPE_UI
     let prog_fg = v.style(theme.text_style(pal.fg, prog_pt, false))
     let prog_bold = v.style(theme.text_style(pal.fg, prog_pt, true))
     let cell_fg = v.style(theme.text_style(pal.fg, base_pt, false))

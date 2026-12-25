@@ -230,6 +230,7 @@ pub struct RunnerItem {
     pub icon_png_path: str,
     pub exec_cmd: str,
     pub terminal: bool,
+    pub pinned: bool,
     pub score: i64,
 }
 
@@ -437,6 +438,7 @@ pub fn build_runner_results(
     themes: Vec<ThemeItem>,
     home: str,
     runs_json: str,
+    pins: Vec<str>,
 ) -> Vec<RunnerItem> {
     let q = ascii_lower(query.trim())
     let out: Vec<RunnerItem> = []
@@ -457,7 +459,8 @@ pub fn build_runner_results(
                         icon_png_path: "",
                         exec_cmd: res,
                         terminal: false,
-                        score: 2000,
+                        pinned: false,
+                        score: 3000,
                     })
                 }
             },
@@ -467,19 +470,19 @@ pub fn build_runner_results(
 
     // Built-in commands
     let cmds: Vec<RunnerItem> = [
-        RunnerItem { kind: "cmd", id: "cmd_player", name: "Evoplayer", subtitle: "Music player", icon: "󰎈", icon_png_path: "", exec_cmd: "${lib}/evoplayer", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_dash", name: "Dashboard", subtitle: "Shopify, AI & Monitor", icon: "󰕮", icon_png_path: "", exec_cmd: "${lib}/evodash", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_top", name: "Evotop", subtitle: "System monitor", icon: "󰍛", icon_png_path: "", exec_cmd: "${lib}/evotop", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_themes", name: "Themes", subtitle: "Switch desktop theme", icon: "󰸌", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"themes\"}'", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_walls", name: "Wallpapers", subtitle: "Choose wallpaper", icon: "󰏘", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"wallpapers\"}'", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_looks", name: "Looks & Settings", subtitle: "Gaps, rounding, opacity", icon: "󰒠", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"looks\"}'", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_clip", name: "Clipboard", subtitle: "Clipboard history", icon: "󰅍", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.clipboard '{\"view\":\"clipboard\"}'", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_emoji", name: "Emoji", subtitle: "Emoji picker", icon: "󰞅", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.clipboard '{\"view\":\"emoji\"}'", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_snap", name: "Screenshot", subtitle: "Capture screen (omasnap)", icon: "󰆴", icon_png_path: "", exec_cmd: "omasnap", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_lock", name: "Lock", subtitle: "Lock screen", icon: "󰌾", icon_png_path: "", exec_cmd: "${evo} system lock", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_restart", name: "Restart shell", subtitle: "Restart evoshell", icon: "󰑐", icon_png_path: "", exec_cmd: "${evo} system restart", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_reboot", name: "Reboot", subtitle: "Reboot system", icon: "󰜉", icon_png_path: "", exec_cmd: "${evo} system reboot", terminal: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_off", name: "Shutdown", subtitle: "Power off system", icon: "󰐥", icon_png_path: "", exec_cmd: "${evo} system shutdown", terminal: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_player", name: "Evoplayer", subtitle: "Music player", icon: "󰎈", icon_png_path: "", exec_cmd: "${lib}/evoplayer", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_dash", name: "Dashboard", subtitle: "Shopify, AI & Monitor", icon: "󰕮", icon_png_path: "", exec_cmd: "${lib}/evodash", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_top", name: "Evotop", subtitle: "System monitor", icon: "󰍛", icon_png_path: "", exec_cmd: "${lib}/evotop", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_themes", name: "Themes", subtitle: "Switch desktop theme", icon: "󰸌", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"themes\"}'", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_walls", name: "Wallpapers", subtitle: "Choose wallpaper", icon: "󰏘", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"wallpapers\"}'", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_looks", name: "Looks & Settings", subtitle: "Gaps, rounding, opacity", icon: "󰒠", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"looks\"}'", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_clip", name: "Clipboard", subtitle: "Clipboard history", icon: "󰅍", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.clipboard '{\"view\":\"clipboard\"}'", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_emoji", name: "Emoji", subtitle: "Emoji picker", icon: "󰞅", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.clipboard '{\"view\":\"emoji\"}'", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_snap", name: "Screenshot", subtitle: "Capture screen (omasnap)", icon: "󰆴", icon_png_path: "", exec_cmd: "omasnap", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_lock", name: "Lock", subtitle: "Lock screen", icon: "󰌾", icon_png_path: "", exec_cmd: "${evo} system lock", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_restart", name: "Restart shell", subtitle: "Restart evoshell", icon: "󰑐", icon_png_path: "", exec_cmd: "${evo} system restart", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_reboot", name: "Reboot", subtitle: "Reboot system", icon: "󰜉", icon_png_path: "", exec_cmd: "${evo} system reboot", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_off", name: "Shutdown", subtitle: "Power off system", icon: "󰐥", icon_png_path: "", exec_cmd: "${evo} system shutdown", terminal: false, pinned: false, score: 0 },
     ]
 
     let ci: u64 = 0u64
@@ -509,7 +512,7 @@ pub fn build_runner_results(
                     kind: c.kind.clone(), id: c.id.clone(), name: c.name.clone(),
                     subtitle: c.subtitle.clone(), icon: c.icon.clone(),
                     icon_png_path: "",
-                    exec_cmd: c.exec_cmd.clone(), terminal: false, score: sc,
+                    exec_cmd: c.exec_cmd.clone(), terminal: false, pinned: false, score: sc,
                 })
             }
         }
@@ -521,10 +524,12 @@ pub fn build_runner_results(
         try { .Some(std.json.Value.parse(runs_json.trim())?) } catch { _ => .None }
     } else { .None }
 
-    // Installed .desktop apps
+    // Installed .desktop apps (pinned apps always stay at the top)
     let ai: u64 = 0u64
     while ai < apps.len() {
         let a = apps[ai]
+        let pin_idx = app_pin_index(pins, a.id, a.name)
+        let is_pinned = pin_idx >= 0
         let run_boost: i64 = match runs_doc_opt {
             .Some(d) => match d.get_view(a.id) {
                 .Some(v) => (v.as_i64() ?? 0) * 15,
@@ -533,14 +538,19 @@ pub fn build_runner_results(
             .None => 0,
         }
         let sc = if q.len() == 0u64 {
-            200 + run_boost
+            if is_pinned { 1500 - pin_idx } else { 200 + run_boost }
         } else {
             let s1 = fuzzy_match_score(a.name, q)
             let s2 = fuzzy_match_score(a.id, q) - 50
             let s3 = fuzzy_match_score(a.keywords, q) / 2
             let best = if s1 >= s2 { s1 } else { s2 }
             let best2 = if best >= s3 { best } else { s3 }
-            if best2 > 0 { best2 + run_boost } else { 0 }
+            if best2 > 0 {
+                let pin_boost: i64 = if is_pinned { 1000 } else { 0 }
+                best2 + run_boost + pin_boost
+            } else {
+                0
+            }
         }
         if sc > 0 {
             out.push(RunnerItem {
@@ -552,6 +562,7 @@ pub fn build_runner_results(
                 icon_png_path: a.icon_png_path.clone(),
                 exec_cmd: a.exec_cmd.clone(),
                 terminal: a.terminal,
+                pinned: is_pinned,
                 score: sc,
             })
         }
@@ -574,6 +585,7 @@ pub fn build_runner_results(
                     icon_png_path: "",
                     exec_cmd: "${lib}/evo-theme ${th.name}",
                     terminal: false,
+                    pinned: false,
                     score: sc - 40,
                 })
             }
@@ -607,7 +619,7 @@ pub fn build_runner_results(
             kind: it.kind.clone(), id: it.id.clone(), name: it.name.clone(),
             subtitle: it.subtitle.clone(), icon: it.icon.clone(),
             icon_png_path: it.icon_png_path.clone(),
-            exec_cmd: it.exec_cmd.clone(), terminal: it.terminal, score: it.score,
+            exec_cmd: it.exec_cmd.clone(), terminal: it.terminal, pinned: it.pinned, score: it.score,
         })
         picked += 1u64
     }
@@ -1049,7 +1061,12 @@ pub fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
                                         }
                                         v.text("nm", theme.truncate_utf8(it.name, 40u64), nm_st)
                                     }
-                                    v.text("sub", it.subtitle.clone(), sub_st)
+                                    v.row("rr_r", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                                        if it.pinned {
+                                            v.text("pin", "󰐃", v.style(theme.icon_style(p.accent, theme.TYPE_SUB)))
+                                        }
+                                        v.text("sub", it.subtitle.clone(), sub_st)
+                                    }
                                 }
                                 ri += 1u64
                                 shown += 1u64

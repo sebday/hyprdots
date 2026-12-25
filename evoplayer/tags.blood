@@ -38,40 +38,55 @@ priv fn elide_middle(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) 
     }
     let tail_budget = budget * 0.45
     let head_budget = budget - tail_budget
-    // Find head prefix that fits in head_budget
-    let head_end: u64 = 0
-    loop (i: u64 = 1) {
-        if i > text.len() {
-            break
-        }
-        let b = utf8_floor(text, i)
-        if b > head_end {
-            if v.measure_text(text[0..b].clone(), font) <= head_budget {
-                head_end = b
-            } else {
+    // Binary-search head prefix boundary that fits in head_budget
+    let h_lo: u64 = 0
+    let h_hi: u64 = text.len()
+    while h_lo < h_hi {
+        let mid_raw = h_lo + (h_hi - h_lo) / 2
+        let mid = text.floor_char_boundary(mid_raw)
+        if mid <= h_lo {
+            let next = h_lo + 1
+            while next < h_hi && !text.is_char_boundary(next) {
+                next += 1
+            }
+            if next >= h_hi {
                 break
             }
+            mid = next
         }
-        continue(i + 1)
+        if v.measure_text(text[0..mid].clone(), font) <= head_budget {
+            h_lo = mid
+        } else {
+            h_hi = mid
+        }
     }
-    // Find tail suffix that fits in tail_budget
-    let tail_start = text.len()
-    loop (step: u64 = 1) {
-        if step >= text.len() {
-            break
-        }
-        let cand = utf8_floor(text, text.len() - step)
-        if cand <= head_end {
-            break
-        }
-        if cand < tail_start {
-            if v.measure_text(text[cand..text.len()].clone(), font) <= tail_budget {
-                tail_start = cand
+    let head_end = h_lo
+    // Binary-search smallest tail suffix boundary in [head_end..text.len()] fitting tail_budget
+    let tail_start: u64 = if head_end < text.len() && v.measure_text(text[head_end..text.len()].clone(), font) <= tail_budget {
+        head_end
+    } else {
+        let t_lo: u64 = head_end
+        let t_hi: u64 = text.len()
+        while t_lo < t_hi {
+            let mid_raw = t_lo + (t_hi - t_lo) / 2
+            let mid = text.floor_char_boundary(mid_raw)
+            if mid <= t_lo {
+                let next = t_lo + 1
+                while next < t_hi && !text.is_char_boundary(next) {
+                    next += 1
+                }
+                if next >= t_hi {
+                    break
+                }
+                mid = next
+            }
+            if v.measure_text(text[mid..text.len()].clone(), font) <= tail_budget {
+                t_hi = mid
             } else {
-                break
+                t_lo = mid
             }
         }
-        continue(step + 1)
+        t_hi
     }
     let out = text[0..head_end].clone()
     out.push(dots)
@@ -88,7 +103,7 @@ priv fn draw_tag_field(
     value: str,
     label_style: ui.StyleId,
     input_style: ui.StyleId,
-    on_edit: |move str| -> Msg,
+    on_edit: (move str) -> Msg,
 ) {
     v.col("tf-$key", ui.Box { gap: 5.0, w: ui.Sizing.Fill }) { mut v =>
         v.text("tfl-$key", label, label_style)
@@ -104,21 +119,15 @@ priv fn draw_chip_rows(
     max_w: f32,
     chip_off: ui.StyleId,
     chip_on: ui.StyleId,
-    make_msg: |move str| -> Msg,
+    make_msg: (move str) -> Msg,
 ) {
     let font = ui_font(12.0)
     let idx: u64 = 0
     let row_i: u64 = 0
-    loop {
-        if idx >= items.len() {
-            break
-        }
+    while idx < items.len() {
         let row_items: Vec<str> = []
         let used: f32 = 0.0
-        loop {
-            if idx >= items.len() {
-                break
-            }
+        while idx < items.len() {
             let w = v.measure_text(items[idx], font) + 22.0
             if row_items.len() > 0 && used + w > max_w {
                 break
@@ -128,14 +137,10 @@ priv fn draw_chip_rows(
             idx += 1
         }
         v.row("$prefix-r-$row_i", ui.Box { gap: 6.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
-            loop (k: u64 = 0) {
-                if k >= row_items.len() {
-                    break
-                }
+            for k in 0..row_items.len() {
                 let name = row_items[k].clone()
                 let is_on = selected_lower.len() > 0 && std.text.lower(name) == selected_lower
                 v.button_styled("$prefix-$row_i-$k", name.clone(), if is_on { chip_on } else { chip_off }, make_msg(move name))
-                continue(k + 1)
             }
         }
         row_i += 1
@@ -181,6 +186,7 @@ fn draw_tag_modal(s: Model, mut v: ui.View<Msg>, vw: f32, vh: f32) {
     })
     let art_ph = v.style(ui.Style.plain().with_bg(mantle).with_radius(10.0))
     let label_st = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(12.0)))
+    let err_st = v.style(ui.Style.plain().with_color(liked).with_font(ui_font(12.0)))
     let file_st = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(11.5)))
     let heading_st = v.style(ui.Style.plain().with_color(fg).with_font(ui_font_bold(16.0)))
     let field_bg = c_solid(t.surface)
@@ -371,6 +377,10 @@ fn draw_tag_modal(s: Model, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                                 }
                             }
                         }
+                    }
+
+                    if s.tag_error.len() > 0 {
+                        v.text_box("tag-error", s.tag_error, ui.Sizing.Fill, ui.Sizing.Hug, err_st)
                     }
 
                     v.row("tag-actions", ui.Box { gap: 8.0, w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 34.0 }, align: ui.Align.Center }) { mut v =>

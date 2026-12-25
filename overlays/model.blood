@@ -756,6 +756,98 @@ pub fn strip_desktop_suffix(s: str) -> str {
     s.trim().clone()
 }
 
+pub fn app_pin_index(pins: Vec<str>, app_id: str, app_name: str) -> i64 {
+    let aid = ascii_lower(strip_desktop_suffix(app_id))
+    let aname = ascii_lower(app_name.trim())
+    for i in 0u64..pins.len() {
+        let want = ascii_lower(strip_desktop_suffix(pins[i]))
+        if want.len() > 0u64 && ((aid.len() > 0u64 && aid == want) || (aname.len() > 0u64 && aname == want)) {
+            return i.to_i64()
+        }
+    }
+    -1
+}
+
+pub fn toggle_pin_in_list(pins: Vec<str>, app_id: str, app_name: str) -> (Vec<str>, bool) {
+    let idx = app_pin_index(pins, app_id, app_name)
+    let out: Vec<str> = []
+    if idx >= 0 {
+        let skip = idx.to_u64()
+        for i in 0u64..pins.len() {
+            if i != skip {
+                out.push(pins[i].clone())
+            }
+        }
+        return (out, false)
+    }
+    for i in 0u64..pins.len() {
+        out.push(pins[i].clone())
+    }
+    let clean_id = strip_desktop_suffix(app_id)
+    let entry = if clean_id.len() > 0u64 { clean_id } else { app_name.trim().clone() }
+    if entry.len() > 0u64 {
+        out.push(entry)
+    }
+    (out, true)
+}
+
+priv fn json_escape_pin(s: str) -> str {
+    let out = ""
+    let seg_start: u64 = 0u64
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 || b == 92u8 || b < 32u8 {
+            if i > seg_start { out.push(s[seg_start..i]) }
+            if b == 34u8 { out.push("\\\"") }
+            else if b == 92u8 { out.push("\\\\") }
+            else if b == 10u8 { out.push("\\n") }
+            else if b == 13u8 { out.push("\\r") }
+            else if b == 9u8 { out.push("\\t") }
+            seg_start = i + 1u64
+        }
+    }
+    if seg_start < s.len() { out.push(s[seg_start..s.len()]) }
+    out
+}
+
+pub fn serialize_pins_json(pins: Vec<str>) -> str {
+    if pins.len() == 0u64 { return "[]\n" }
+    let out = "[\n"
+    for i in 0u64..pins.len() {
+        let esc = json_escape_pin(pins[i])
+        out.push("  \"${esc}\"")
+        if i + 1u64 < pins.len() { out.push(",") }
+        out.push("\n")
+    }
+    out.push("]\n")
+    out
+}
+
+pub fn sync_pins_order_from_dock(pins: Vec<str>, dock_apps: Vec<DesktopApp>) -> Vec<str> {
+    let out: Vec<str> = []
+    let used: Vec<bool> = []
+    for _i in 0u64..pins.len() { used.push(false) }
+    for di in 0u64..dock_apps.len() {
+        let app = dock_apps[di]
+        let pi = app_pin_index(pins, app.id, app.name)
+        if pi >= 0 && !used[pi.to_u64()] {
+            used[pi.to_u64()] = true
+            out.push(pins[pi.to_u64()].clone())
+        } else {
+            let cid = strip_desktop_suffix(app.id)
+            let entry = if cid.len() > 0u64 { cid } else { app.name.trim().clone() }
+            if entry.len() > 0u64 { out.push(entry) }
+        }
+    }
+    // Preserve any unresolved pins (e.g. apps installed on another host) at the end
+    for i in 0u64..pins.len() {
+        if !used[i] {
+            out.push(pins[i].clone())
+        }
+    }
+    out
+}
+
 pub fn resolve_dock_pins(pins: Vec<str>, apps: Vec<DesktopApp>, idx_raw: str, cache_dir: str) -> Vec<DesktopApp> {
     let out: Vec<DesktopApp> = []
     let pi: u64 = 0u64

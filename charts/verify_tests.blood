@@ -1,18 +1,37 @@
 namespace charts
 
-test "nice_ceil always bounds positive input from above and stays positive" {
+test "nice_ceil always bounds positive input from above and stays positive and finite" {
+    let zero: f64 = 0.0
+    let nan: f64 = zero / zero
+    let inf: f64 = 1.0 / zero
+    assert nice_ceil(nan, 4) == 4.0
+    assert nice_ceil(inf, 4) == 4.0
+    assert nice_ceil(-inf, 4) == 4.0
+    assert nice_ceil(0.0, 4) == 4.0
+    assert nice_ceil(-12.5, 4) == 4.0
+
     verify.property(.{ name: "nice_ceil_bounds", seed: 301u64, trials: 300u64 }) { mut t =>
         let raw = t.uint_span(0u64, 5000000u64).to_f64() / 100.0
         let ticks = t.int_span(1, 8)
         let top = nice_ceil(raw, ticks)
-        top > 0.0 && top >= raw
+        top > 0.0 && std.f64.is_finite(top) && top >= raw
     }
 }
 
-test "axis_label always produces non-empty currency and percent labels" {
+test "axis_label handles negative currency, 999950 rounding, and NaN cleanly" {
+    let zero: f64 = 0.0
+    let nan: f64 = zero / zero
     assert axis_label(.Currency, 12500.0, "£") == "£13k"
     assert axis_label(.Currency, 1250.0, "£") == "£1.3k"
+    assert axis_label(.Currency, -1500.0, "£") == "-£1.5k"
+    assert axis_label(.Currency, -0.1, "£") == "£0"
+    assert axis_label(.Currency, 999950.0, "£") == "£1M"
+    assert axis_label(.Currency, 999500.0, "£") == "£1M"
+    assert axis_label(.Currency, 999499.0, "£") == "£999k"
+    assert axis_label(.Currency, nan, "£") == "£0"
+    assert axis_label(.Count, -1500.0, "") == "-1.5k"
     assert axis_label(.Percent, 0.035, "") == "3.5%"
+    assert axis_label(.Percent, -0.0001, "") == "0%"
 
     verify.property(.{ name: "axis_label_invariants", seed: 302u64, trials: 250u64 }) { mut t =>
         let v = t.uint_span(0u64, 20000000u64).to_f64() / 100.0
@@ -22,7 +41,7 @@ test "axis_label always produces non-empty currency and percent labels" {
     }
 }
 
-test "weekday_align preserves current length and handles arbitrary dates" {
+test "weekday_align preserves current length and series_sum accepts slices" {
     let cur: Vec<ChartPoint> = [
         ChartPoint { date: "2026-12-18", value: 100.0 },
         ChartPoint { date: "2026-12-19", value: 200.0 },
@@ -33,12 +52,10 @@ test "weekday_align preserves current length and handles arbitrary dates" {
         ChartPoint { date: "2026-12-12", value: 180.0 },
         ChartPoint { date: "2026-12-13", value: 270.0 },
     ]
+    assert series_sum(cur.view_of()) == .Some(600.0)
     let aligned = weekday_align(cur, prev)
     assert aligned.len() == 3u64
-    match aligned[0].value {
-        .Some(v) => assert v == 90.0,
-        .None => assert false,
-    }
+    assert aligned[0].value == .Some(90.0)
     assert add_days_iso("2026-12-24", -7) == "2026-12-17"
     assert format_short_day("2026-12-24") == "Dec 24"
 
@@ -47,17 +64,63 @@ test "weekday_align preserves current length and handles arbitrary dates" {
         let m = t.uint_span(1u64, 14u64)
         let c_list: Vec<ChartPoint> = []
         let p_list: Vec<ChartPoint> = []
-        let i: u64 = 0u64
-        while i < n {
+        for i in 0u64..n {
             c_list.push(ChartPoint { date: add_days_iso("2026-12-18", i.to_i64()), value: i.to_f64() })
-            i += 1u64
         }
-        let j: u64 = 0u64
-        while j < m {
+        for j in 0u64..m {
             p_list.push(ChartPoint { date: add_days_iso("2026-12-10", j.to_i64()), value: j.to_f64() })
-            j += 1u64
         }
         let out = weekday_align(c_list, p_list)
         out.len() == n
+    }
+}
+
+priv struct ChartBenchState {
+    vals: Vec<f64>,
+    cmp: Vec<Option<f64>>,
+}
+
+priv fn draw_dense_charts(st: ChartBenchState, mut v: ui.View<u8>) {
+    let c1 = ui.Color.from_rgb(0xfab387u32, 1.0)
+    let c2 = ui.Color.from_rgb(0x89b4fau32, 1.0)
+    let cg = ui.Color.from_rgb(0x45475au32, 1.0)
+    v.col("charts_root", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+        v.canvas_static("combo", ui.Size { w: 400.0, h: 120.0 }) { mut c =>
+            paint_combo(mut c, 400.0, 120.0, st.vals, st.cmp, 250.0, c1, c2, cg)
+        }
+        v.canvas_static("line", ui.Size { w: 400.0, h: 60.0 }) { mut c =>
+            paint_line(mut c, 400.0, 60.0, st.vals, 250.0, c2)
+        }
+        v.canvas_static("spark", ui.Size { w: 400.0, h: 40.0 }) { mut c =>
+            paint_sparkline_slice(mut c, 400.0, 40.0, st.vals, 250.0, c1)
+        }
+        v.canvas_static("split", ui.Size { w: 400.0, h: 80.0 }) { mut c =>
+            paint_split_area(mut c, 400.0, 80.0, st.vals, st.vals, 200u64, 250.0, 250.0, c1, c2, cg, 0.5)
+        }
+        v.canvas_static("meter", ui.Size { w: 400.0, h: 12.0 }) { mut c =>
+            paint_meter_bar(mut c, 400.0, 12.0, 75.0, c1, cg, 200u32)
+        }
+    }
+}
+
+test "all chart painters stay strictly under CTX_TRIS with zero CanvasOverflow at n=200" {
+    let vals: Vec<f64> = []
+    let cmp: Vec<Option<f64>> = []
+    for i in 0u64..200u64 {
+        let fv = ((i * 17u64) % 200u64 + 10u64).to_f64()
+        vals.push(fv)
+        cmp.push(.Some(fv * 0.9))
+    }
+    let st = ChartBenchState { vals, cmp }
+    let sc = ui.Scene.open<u8>(512u64, 480.0, 400.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(st, mut sh, ui.OutlineText {}, draw_dense_charts)
+    let findings = ui.lint_layout(sc, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 480.0, 400.0),
+        check_viewport_read: false,
+        check_text_below_6pt: false,
+    })
+    for f in findings {
+        assert !(f.rule is .CanvasOverflow)
     }
 }

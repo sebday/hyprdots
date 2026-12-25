@@ -212,17 +212,38 @@ test "Step 3 parsers: clipboard list, emoji JSON, looks JSON, and runner math/fu
     assert !runner_is_start_menu(true, "brav")
     assert !runner_is_start_menu(false, "")
 
-    let rr = build_runner_results("12*12", [], [], "/home/user", "")
+    let rr = build_runner_results("12*12", [], [], "/home/user", "", [])
     assert rr.len() > 0u64 && rr[0].kind == "math" && rr[0].name == "= 144"
 
     let apps: Vec<DesktopApp> = [
         DesktopApp { id: "brave-browser", name: "Brave", exec_cmd: "brave", icon: "brave-desktop", icon_png_path: "/usr/share/icons/hicolor/48x48/apps/brave-desktop.png", terminal: false, keywords: "web;browser" },
         DesktopApp { id: "evotop", name: "Evotop", exec_cmd: "evotop", icon: "utilities-system-monitor", icon_png_path: "/usr/share/icons/AdwaitaLegacy/48x48/legacy/utilities-system-monitor.png", terminal: false, keywords: "monitor" },
+        DesktopApp { id: "btop", name: "Btop Monitor", exec_cmd: "btop", icon: "btop", icon_png_path: "", terminal: true, keywords: "monitor;top" },
     ]
-    let rr2 = build_runner_results("brav", apps, [], "/home/user", "")
+    let rr2 = build_runner_results("brav", apps, [], "/home/user", "", [])
     assert rr2.len() > 0u64 && rr2[0].id == "brave-browser" && rr2[0].icon_png_path == "/usr/share/icons/hicolor/48x48/apps/brave-desktop.png"
-    let rr3 = build_runner_results("evotop", apps, [], "/home/user", "")
+    let rr3 = build_runner_results("evotop", apps, [], "/home/user", "", [])
     assert rr3.len() == 1u64 && rr3[0].kind == "app" && rr3[0].id == "evotop"
+
+    // Pin toggle, JSON serialization round-trip, and top-of-search ranking
+    let (pins1, added) = toggle_pin_in_list([], "evotop.desktop", "Evotop")
+    assert added && pins1.len() == 1u64 && pins1[0] == "evotop"
+    let roundtrip = parse_pins_json(serialize_pins_json(pins1))
+    assert roundtrip.len() == 1u64 && roundtrip[0] == "evotop"
+    let rr_empty = build_runner_results("", apps, [], "/home/user", "", pins1)
+    assert rr_empty.len() >= 2u64 && rr_empty[0].id == "evotop" && rr_empty[0].pinned
+    let rr_search = build_runner_results("top", apps, [], "/home/user", "", pins1)
+    assert rr_search.len() >= 2u64 && rr_search[0].id == "evotop" && rr_search[0].pinned
+    let (pins2, still_pinned) = toggle_pin_in_list(pins1, "evotop", "Evotop")
+    assert !still_pinned && pins2.len() == 0u64
+
+    // Dock pin reorder preserves new visual order + unresolved pins
+    let reordered_apps: Vec<DesktopApp> = [
+        DesktopApp { id: "evotop", name: "Evotop", exec_cmd: "evotop", icon: "utilities-system-monitor", icon_png_path: "", terminal: false, keywords: "monitor" },
+        DesktopApp { id: "brave-browser", name: "Brave", exec_cmd: "brave", icon: "brave-desktop", icon_png_path: "", terminal: false, keywords: "web" },
+    ]
+    let reordered_pins = sync_pins_order_from_dock(["brave-browser", "cursor", "evotop"], reordered_apps)
+    assert reordered_pins.len() == 3u64 && reordered_pins[0] == "evotop" && reordered_pins[1] == "brave-browser" && reordered_pins[2] == "cursor"
 }
 
 test "Step 4 NotifQueue enforces max-4 bound, replacement IDs, expiration, and DND" {

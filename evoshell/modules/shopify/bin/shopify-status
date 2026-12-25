@@ -3,7 +3,7 @@
 # Fetches all stores + 7-day series in one call via GET /v1/dashboard.
 #
 # Config (evoshell shell config `shopify` block):
-#   apiUrl, timezone (default Europe/London), stores
+#   apiUrl, timezone (default UTC), stores
 #   token via pass (apps/daymarketing-data/api-token)
 set -euo pipefail
 
@@ -13,7 +13,7 @@ source "${_bin_dir}/common.sh"
 
 EMPTY_SNAPSHOT='{"stores":[],"payloads":{},"cached":false}'
 SYNC_TODAY_MIN_INTERVAL_SEC=240
-DEFAULT_TZ="Europe/London"
+DEFAULT_TZ="UTC"
 API_URL=""
 QUERY_TZ="$DEFAULT_TZ"
 CFG_STORES='[]'

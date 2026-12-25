@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared HTTP client and atomic cache helpers for monitor.day.technology.
+# Shared HTTP client and atomic cache helpers for the configured monitor API (MONITOR_URL).
 
 [[ -n "${_EVO_MONITOR_LIB_LOADED:-}" ]] && return 0
 _EVO_MONITOR_LIB_LOADED=1
@@ -10,8 +10,19 @@ source "${_evo_monitor_lib_dir}/evo-paths-lib"
 # shellcheck source=evo-secrets-lib
 source "${_evo_monitor_lib_dir}/evo-secrets-lib"
 
+_evo_env_lookup() {
+    local key="$1" f val=""
+    for f in "${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/evoshell.conf" "${EVOSHELL_CONFIG}/environment"; do
+        [[ -r "$f" ]] || continue
+        val="$(awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$f")"
+        [[ -n "$val" ]] && { printf '%s' "$val"; return 0; }
+    done
+    return 1
+}
+
 evo_monitor_url() {
-    local url="${MONITOR_URL:-https://monitor.day.technology}"
+    local url="${MONITOR_URL:-}"
+    [[ -n "$url" ]] || url="$(_evo_env_lookup MONITOR_URL 2>/dev/null || true)"
     printf '%s' "${url%/}"
 }
 

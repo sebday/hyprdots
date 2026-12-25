@@ -18,6 +18,7 @@ pub enum Msg {
     ToggleBluetooth
     ToggleBtDevice { mac: str, connected: bool }
     OpenSteam
+    OpenSecmonAgent
     LaunchSteamGame { appid: str }
     EvoSyncTogglePause { pair_id: str, paused: bool }
     EvoSyncOpenFolder { pair_id: str }
@@ -112,6 +113,7 @@ pub service BarFeed {
     fn detach_panel_into_target(slug: str, ws_id: i64, target_addr: str, split_dir: str)
     fn close_detached_panel(slug: str)
     fn open_url(url: str)
+    fn open_secmon_agent(evoshell_root: str)
     fn toggle_dashboard()
     fn toggle_player()
 }
@@ -709,6 +711,17 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
         if url.starts_with("https://") {
             proc.spawn_detached("/usr/bin/brave", ["--app=${url}"])
         }
+    }
+
+    fn open_secmon_agent(evoshell_root: str) {
+        let script = "${evoshell_root}/modules/secmon/bin/secmon-baseline-agent"
+        proc.spawn_detached("/usr/bin/ghostty", [
+            "--gtk-single-instance=false",
+            "--class=TUI.float",
+            "-e",
+            "/usr/bin/bash",
+            script,
+        ])
     }
 
     fn toggle_dashboard() {
@@ -1415,6 +1428,11 @@ pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
             let _ = s.ctrl.dismiss_popout()
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
+        Msg.OpenSecmonAgent => {
+            BarFeed.open_secmon_agent(s.paths.evoshell_root)
+            let _ = s.ctrl.dismiss_popout()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
         Msg.LaunchSteamGame { appid } => {
             BarFeed.launch_steam_game(s.paths.evoshell_root, appid)
             let _ = s.ctrl.dismiss_popout()
@@ -2051,7 +2069,7 @@ fn pump_bar(
     mut sc: ui.Scene<Msg>,
     mut s: BarState,
     wait_ms: u64,
-) -> bool needs { ui.WindowHost, BarFeed } {
+) -> (bool, bool) needs { ui.WindowHost, BarFeed } {
     let evs: Vec<ui.engine.HostEvent> = []
     let k: u64 = 0u64
     while k < 32u64 {
@@ -2059,12 +2077,18 @@ fn pump_bar(
         k += 1u64
     }
     let n = win.poll(wait_ms, mut evs)
+    let theme_dirty = false
     let i: u64 = 0u64
     while i < n {
         let ev = evs[i]
         if ev.kind == ui.engine.EV_QUIT {
             s.quit = true
-            return false
+            return (false, theme_dirty)
+        }
+        if ev.kind == 901u32 {
+            theme_dirty = true
+            i += 1u64
+            continue
         }
         let _ = ui.engine.dispatch_host_event_with(ev, mut sc, mut s, { st, mut v =>
             draw_bar(st, mut v)
@@ -2081,7 +2105,7 @@ fn pump_bar(
     }
     let cur = if !sc.hovered().is_none() { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default }
     let _ = win.set_cursor(cur)
-    true
+    (true, theme_dirty)
 }
 
 priv fn pop_last_utf8_char(s: str) -> str {
@@ -2766,6 +2790,16 @@ pub fn main() -> u8 {
         if !bar_win.is_open() { return 1u8 }
         defer bar_win.close()
 
+        let theme_watcher = sys.DirWatcher.open()
+        let _ = theme_watcher.watch_dir(s.paths.theme_dir)
+        let _ = theme_watcher.watch_dir(s.paths.state_dir)
+        let _ = theme_watcher.watch_dir(s.paths.config_dir)
+        let theme_wake = if theme_watcher.is_open() { bar_win.watch_fd(theme_watcher.raw_fd(), 901u32) } else { Option<ui.FdWake>.None }
+        defer {
+            match move theme_wake { .Some(w) => { let ww = move w; ww.close() }, .None => {} }
+            theme_watcher.close()
+        }
+
         let active_bar_out = out_name.clone()
         let active_bar_pos = pos.clone()
         let bar_scene = ui.Scene.open<Msg>(1024u64, s.bar_mon_w.to_f32(), bar_h)
@@ -2823,6 +2857,8 @@ pub fn main() -> u8 {
                     dismiss_open = false
                 }
                 let _ = s.ctrl.dismiss_popout()
+                match move theme_wake { .Some(w) => { let ww = move w; ww.close() }, .None => {} }
+                theme_wake = Option<ui.FdWake>.None
                 bar_win.close()
                 s.taskbar_tex_paths = []
                 s.taskbar_tex_ids = []
@@ -2844,6 +2880,7 @@ pub fn main() -> u8 {
                     k2 += 1u64
                 }
                 bar_win = open_bar_window(s.bar_mon_w.to_f32(), bar_h, active_bar_pos, out_idx)
+                theme_wake = if theme_watcher.is_open() { bar_win.watch_fd(theme_watcher.raw_fd(), 901u32) } else { Option<ui.FdWake>.None }
                 bar_scene = ui.Scene.open<Msg>(1024u64, s.bar_mon_w.to_f32(), bar_h)
                 if active_window_mode {
                     refresh_taskbar_windows(mut s)
@@ -3035,7 +3072,18 @@ pub fn main() -> u8 {
 
             // Poll events (4ms while streaming thumbnails, 20ms when popout open, 120ms in window mode, 250ms idle)
             let wait_ms: u64 = if s.watch_thumbs_pending { 4u64 } else if opened_popout != POPOUT_NONE { 20u64 } else if s.window_mode { 120u64 } else { 250u64 }
-            let _ = pump_bar(mut bar_win, mut bar_scene, mut s, if opened_popout != POPOUT_NONE { 0u64 } else { wait_ms })
+            let (_, bar_theme_dirty) = pump_bar(mut bar_win, mut bar_scene, mut s, if opened_popout != POPOUT_NONE { 0u64 } else { wait_ms })
+            if bar_theme_dirty {
+                let _ = theme_watcher.drain()
+                s.pal = BarFeed.load_palette(s.paths.theme_dir, s.paths.state_dir, s.paths.config_dir)
+                sync_shell_placement(mut s)
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                bar_scene.invalidate()
+                if opened_popout != POPOUT_NONE && pop_win.is_open() {
+                    pop_scene.invalidate()
+                }
+                match theme_wake { .Some(w) => { let _ = w.rearm() }, .None => {} }
+            }
             if opened_popout != POPOUT_NONE && pop_win.is_open() {
                 let _ = pump_popout(mut pop_win, mut pop_scene, mut s, wait_ms)
             }

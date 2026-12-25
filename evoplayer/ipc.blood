@@ -1,6 +1,8 @@
 namespace evoplayer
 
 pub const MAX_IPC_LINE_BYTES: u64 = 16777216
+pub const IPC_WRITE_TIMEOUT_NS: u64 = 1500000000u64
+pub const IPC_READ_TIMEOUT_NS: u64 = 3000000000u64
 
 pub struct ProtocolError {
     pub message: str,
@@ -63,13 +65,13 @@ priv fn encode_ipc_request(id: i64, method: str, params: std.json.Value) -> str 
 priv fn send_all_ipc(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
     let tx = std.bytes.Bytes.new()
     tx.push_bytes(bytes)
-    loop (at: u64 = 0) {
-        if at >= tx.len() { break }
+    let at: u64 = 0
+    while at < tx.len() {
         let n = std.sys.Net.send_from(fd, tx, at)?
         if n == 0 {
             fail std.sys.io(std.sys.IoKind.BrokenPipe, "ipc")
         }
-        continue(at + n)
+        at += n
     }
 }
 
@@ -86,14 +88,13 @@ priv fn take_ipc_line_from(mut buf: std.bytes.Bytes, start: u64) -> Option<str> 
     if nl >= buf.len() {
         return .None
     }
+    if nl >= MAX_IPC_LINE_BYTES {
+        buf.clear()
+        fail std.Malformed { at: MAX_IPC_LINE_BYTES }
+    }
     let span = std.bytes.Span { off: 0, len: nl.to_u32() }
     let line = std.bytes.to_str(buf.view_span(span))?
-    let rest = std.bytes.Bytes.with_capacity(buf.len() - nl - 1)
-    if nl + 1 < buf.len() {
-        let tail = std.bytes.Span { off: (nl + 1).to_u32(), len: (buf.len() - nl - 1).to_u32() }
-        rest.push_bytes(buf.view_span(tail))
-    }
-    buf = rest
+    buf.consume(nl + 1)
     .Some(line)
 }
 
@@ -101,7 +102,90 @@ priv fn take_ipc_line(mut buf: std.bytes.Bytes) -> Option<str> fails { std.Malfo
     take_ipc_line_from(mut buf, 0)?
 }
 
-priv fn read_ipc_line_buf(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> str needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+priv enum IoStep {
+    Moved { n: u64 }
+    Blocked
+    Ended
+    Failed { kind: std.sys.IoKind }
+}
+
+priv fn step_of_io_err(err: std.sys.IoError) -> IoStep {
+    match err.kind {
+        std.sys.IoKind.WouldBlock => IoStep.Blocked,
+        std.sys.IoKind.Other { code } => if code == std.os.EINTR { IoStep.Blocked } else { IoStep.Failed { kind: err.kind } },
+        _ => IoStep.Failed { kind: err.kind },
+    }
+}
+
+priv fn close_raw_fd(raw: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(raw)
+    std.sys.Net.close_quiet(move f)
+}
+
+priv fn close_poller_quiet(mut p: std.sys.Poller) needs { std.sys.Poll } {
+    std.sys.Poll.close(mut p) ?? ()
+}
+
+priv fn send_once_raw(raw: i32, tx: std.bytes.Bytes, from: u64) -> IoStep needs { std.sys.Net } {
+    let f = std.os.from_raw(raw)
+    let step: IoStep = try {
+        let n = std.sys.Net.send_from(f, tx, from)?
+        if n == 0u64 { IoStep.Ended } else { IoStep.Moved { n: n } }
+    } catch {
+        err => step_of_io_err(err),
+    }
+    let _ = std.os.into_raw(move f)
+    step
+}
+
+priv fn recv_once_raw(raw: i32, mut into: std.bytes.Bytes, max_bytes: u64) -> IoStep needs { std.sys.Net } {
+    let f = std.os.from_raw(raw)
+    let step: IoStep = try {
+        let n = std.sys.Net.recv_upto(f, mut into, max_bytes)?
+        if n == 0u64 { IoStep.Ended } else { IoStep.Moved { n: n } }
+    } catch {
+        err => step_of_io_err(err),
+    }
+    let _ = std.os.into_raw(move f)
+    step
+}
+
+priv fn wait_raw_ready(mut poller: std.sys.Poller, raw: i32, interest: std.sys.Interest, deadline_ns: u64) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let token = std.sys.Token { raw: 1u64 }
+    std.sys.Poll.modify(mut poller, raw, token, interest)?
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(4u64)
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline_ns {
+            fail std.sys.io(std.sys.IoKind.TimedOut, "ipc")
+        }
+        let rem = deadline_ns - now
+        ready.clear()
+        let n = std.sys.Poll.wait(mut poller, mut ready, .Some(rem))?
+        if n > 0u64 {
+            break
+        }
+    }
+}
+
+priv fn write_ipc_line_timeout(raw: i32, mut poller: std.sys.Poller, line: str, deadline_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let tx = std.bytes.Bytes.with_capacity(line.len() + 1)
+    tx.push_str(line)
+    tx.push_byte('\n')
+    let at: u64 = 0
+    while at < tx.len() {
+        match send_once_raw(raw, tx, at) {
+            IoStep.Moved { n } => { at += n },
+            IoStep.Blocked => {
+                wait_raw_ready(mut poller, raw, std.sys.Interest.of(.Writable), deadline_ns)?
+            },
+            IoStep.Ended => fail std.sys.io(std.sys.IoKind.BrokenPipe, "ipc"),
+            IoStep.Failed { kind } => fail std.sys.io(kind, "ipc"),
+        }
+    }
+}
+
+priv fn read_ipc_line_buf_timeout(raw: i32, mut poller: std.sys.Poller, mut buf: std.bytes.Bytes, deadline_ns: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let scan_from: u64 = 0
     loop {
         match take_ipc_line_from(mut buf, scan_from)? {
@@ -110,22 +194,46 @@ priv fn read_ipc_line_buf(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> str needs 
         }
         scan_from = buf.len()
         if scan_from >= MAX_IPC_LINE_BYTES {
+            buf.clear()
             fail std.sys.io(std.sys.IoKind.Invalid, "ipc line too large")
         }
-        let n = std.sys.Net.recv_upto(fd, mut buf, 65536)?
-        if n == 0 {
-            fail std.sys.io(std.sys.IoKind.UnexpectedEof, "ipc")
+        match recv_once_raw(raw, mut buf, 65536) {
+            IoStep.Moved { n: _ } => {},
+            IoStep.Blocked => {
+                wait_raw_ready(mut poller, raw, std.sys.Interest.of(.Readable), deadline_ns)?
+            },
+            IoStep.Ended => fail std.sys.io(std.sys.IoKind.UnexpectedEof, "ipc"),
+            IoStep.Failed { kind } => fail std.sys.io(kind, "ipc"),
         }
     }
 }
 
-pub fn ipc_call(path: str, id: i64, method: str, params: std.json.Value) -> IpcResponse needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, ProtocolError } {
+pub fn ipc_call(path: str, id: i64, method: str, params: std.json.Value) -> IpcResponse needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, ProtocolError } {
     let conn = std.sys.Unix.connect(path)?
-    defer std.sys.Net.close_quiet(move conn)
-    write_ipc_line(conn, encode_ipc_request(id, method, params))?
+    let nb_err: Option<std.sys.IoKind> = try {
+        std.sys.Net.set_nonblocking(conn, true)?
+        .None
+    } catch {
+        err => .Some(err.kind),
+    }
+    match nb_err {
+        .Some(kind) => {
+            std.sys.Net.close_quiet(move conn)
+            fail std.sys.io(kind, "ipc")
+        },
+        .None => {},
+    }
+    let raw = std.os.into_raw(move conn)
+    defer close_raw_fd(raw)
+    let poller = std.sys.Poll.open()?
+    defer close_poller_quiet(mut poller)
+    std.sys.Poll.register(mut poller, raw, std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Writable))?
+    let write_deadline = std.sys.Clock.now() + IPC_WRITE_TIMEOUT_NS
+    write_ipc_line_timeout(raw, mut poller, encode_ipc_request(id, method, params), write_deadline)?
+    let read_deadline = std.sys.Clock.now() + IPC_READ_TIMEOUT_NS
     let buf = std.bytes.Bytes.new()
     loop {
-        let line = read_ipc_line_buf(conn, mut buf)?
+        let line = read_ipc_line_buf_timeout(raw, mut poller, mut buf, read_deadline)?
         let v = try {
             std.json.Value.parse(line)?
         } catch {
@@ -154,10 +262,11 @@ pub fn ipc_call(path: str, id: i64, method: str, params: std.json.Value) -> IpcR
 
 priv fn coalesce_stream_events(lines: Vec<str>) -> StreamBatch {
     let batch = StreamBatch.empty(false)
-    loop (i: u64 = 0) {
-        if i >= lines.len() { break batch }
-        let line = lines[i].trim()
-        if line.len() == 0 { continue(i + 1) }
+    for raw in lines {
+        let line = raw.trim()
+        if line.len() == 0 {
+            continue
+        }
         let parsed: Option<std.json.Value> = try {
             .Some(std.json.Value.parse(line)?)
         } catch {
@@ -179,8 +288,8 @@ priv fn coalesce_stream_events(lines: Vec<str>) -> StreamBatch {
             },
             .None => {},
         }
-        continue(i + 1)
     }
+    batch
 }
 
 pub linear struct Stream {
@@ -294,8 +403,10 @@ pub fn Stream.drain(move s: Stream) -> (Stream, StreamBatch) needs { std.sys.Net
         .None => (Stream { fd: .None, buf, viz_sub: false, next_id }, StreamBatch.empty(true)),
         .Some(conn) => {
             let dead = false
-            loop (reads: u64 = 0) {
-                if reads >= 16 || buf.len() >= MAX_IPC_LINE_BYTES { break }
+            for _reads in 0..16 {
+                if buf.len() >= MAX_IPC_LINE_BYTES {
+                    break
+                }
                 let status: i64 = try {
                     let n = std.sys.Net.recv_upto(conn, mut buf, 8192)?
                     if n == 0 { -1 } else { n.to_i64() }
@@ -311,8 +422,9 @@ pub fn Stream.drain(move s: Stream) -> (Stream, StreamBatch) needs { std.sys.Net
                     dead = true
                     break
                 }
-                if status == 0 { break }
-                continue(reads + 1)
+                if status == 0 {
+                    break
+                }
             }
             let lines: Vec<str> = []
             loop {
@@ -329,6 +441,10 @@ pub fn Stream.drain(move s: Stream) -> (Stream, StreamBatch) needs { std.sys.Net
                     .None => break,
                 }
             }
+            if buf.len() >= MAX_IPC_LINE_BYTES {
+                buf.clear()
+                dead = true
+            }
             let batch = coalesce_stream_events(lines)
             if dead {
                 std.sys.Net.close_quiet(move conn)
@@ -343,11 +459,26 @@ pub fn Stream.drain(move s: Stream) -> (Stream, StreamBatch) needs { std.sys.Net
 
 pub fn evoplayer_socket_path() -> str needs { std.sys.Env } {
     match std.sys.Env.var("EVOPLAYER_SOCKET") {
-        .Some(v) => if v.len() > 0u64 { return v },
+        .Some(v) => {
+            let trimmed = v.trim()
+            if trimmed.len() > 0u64 {
+                return trimmed
+            }
+        },
         .None => {},
     }
-    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
-    std.path.join(rt, "evoplayer.sock")
+    let rt = (std.sys.Env.var("XDG_RUNTIME_DIR") ?? "").trim()
+    if rt.len() > 0u64 {
+        return std.path.join(rt, "evoplayer.sock")
+    }
+    match std.os.current_euid() {
+        .Some(uid) => {
+            let dir = "/tmp/evoplayer-"
+            std.text.push_u64(mut dir, uid.to_u64())
+            std.path.join(dir, "evoplayer.sock")
+        },
+        .None => std.path.join(evoplayer_cache_dir(), "evoplayer.sock"),
+    }
 }
 
 pub fn evoplayer_cache_dir() -> str needs { std.sys.Env } {

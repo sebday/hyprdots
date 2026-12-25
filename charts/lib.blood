@@ -17,20 +17,23 @@ pub struct ComparePoint {
     pub value: Option<f64>,
 }
 
+priv const MAX_COMBO_BUCKETS: u64 = 60u64
+priv const MAX_LINE_BUCKETS: u64 = 60u64
+priv const MAX_METER_SEGS: u32 = 60u32
+priv const MAX_SPLIT_BUCKETS: u64 = 30u64
+
 @budget(max_heap_allocs: 0)
 priv fn parse_dec_slice(s: str, lo: u64, hi: u64) -> Option<i64> {
     if lo >= hi || hi > s.len() {
         return .None
     }
     let acc: i64 = 0
-    let i = lo
-    while i < hi {
+    for i in lo..hi {
         let b = s.byte(i)
         if b < 48u8 || b > 57u8 {
             return .None
         }
         acc = acc * 10 + (b - 48u8).to_i64()
-        i += 1u64
     }
     .Some(acc)
 }
@@ -70,14 +73,8 @@ pub fn iso_weekday_sun0(iso: str) -> Option<i64> {
 }
 
 pub fn add_days_iso(iso: str, delta: i64) -> str {
-    let d = match parse_iso_date(iso) {
-        .Some(v) => v,
-        .None => return "",
-    }
-    let next = match std.time.add_days_checked(d, delta) {
-        .Some(v) => v,
-        .None => return "",
-    }
+    let .Some(d) = parse_iso_date(iso) else { return "" }
+    let .Some(next) = std.time.add_days_checked(d, delta) else { return "" }
     let y = next.year.to_i64()
     let m = next.month.to_i64()
     let day = next.day.to_i64()
@@ -87,10 +84,7 @@ pub fn add_days_iso(iso: str, delta: i64) -> str {
 }
 
 pub fn format_short_day(iso: str) -> str {
-    let d = match parse_iso_date(iso) {
-        .Some(v) => v,
-        .None => return "",
-    }
+    let .Some(d) = parse_iso_date(iso) else { return "" }
     let mon = match d.month {
         1u8 => "Jan",
         2u8 => "Feb",
@@ -114,17 +108,10 @@ pub fn weekday_align(current: Vec<ChartPoint>, previous: Vec<ChartPoint>) -> Vec
     if current.len() == 0u64 || previous.len() == 0u64 {
         return out
     }
-    let cur_w = match iso_weekday_sun0(current[0].date) {
-        .Some(w) => w,
-        .None => return out,
-    }
-    let prev_w = match iso_weekday_sun0(previous[0].date) {
-        .Some(w) => w,
-        .None => return out,
-    }
+    let .Some(cur_w) = iso_weekday_sun0(current[0].date) else { return out }
+    let .Some(prev_w) = iso_weekday_sun0(previous[0].date) else { return out }
     let shift = ((cur_w - prev_w + 7) % 7).to_u64()
-    let i: u64 = 0u64
-    while i < current.len() {
+    for i in 0u64..current.len() {
         let src_ix = i + shift
         let val: Option<f64> = if src_ix < previous.len() {
             .Some(previous[src_ix].value)
@@ -132,36 +119,39 @@ pub fn weekday_align(current: Vec<ChartPoint>, previous: Vec<ChartPoint>) -> Vec
             .None
         }
         out.push(ComparePoint { date: current[i].date.clone(), value: val })
-        i += 1u64
     }
     out
 }
 
 @budget(max_heap_allocs: 0)
-pub fn series_sum(series: Vec<ChartPoint>) -> Option<f64> {
+pub fn series_sum(series: [ChartPoint]) -> Option<f64> {
     if series.len() == 0u64 {
         return .None
     }
     let total: f64 = 0.0
-    let i: u64 = 0u64
-    while i < series.len() {
-        total = total + series[i].value
-        i += 1u64
+    for i in 0u64..series.len() {
+        let v = series[i].value
+        if std.f64.is_finite(v) {
+            total = total + v
+        }
     }
     .Some(total)
 }
 
 /// Rounds `value` up to a clean axis ceiling divisible by `ticks`.
 @budget(max_heap_allocs: 0)
-pub fn nice_ceil(value: f64, ticks: i64) -> f64 {
-    let t = if ticks <= 0 { 4 } else { ticks }
+pub fn nice_ceil(value: f64, ticks: i64) -> f64
+    ensures { r => r > 0.0 && r - r == 0.0 }
+{
+    let t = if ticks <= 0 { 4 } else if ticks > 1000 { 1000 } else { ticks }
     let tf = t.to_f64()
-    if !(value > 0.0) {
+    if !std.f64.is_finite(value) || !(value > 0.0) {
         return tf
     }
-    let raw = (value * 1.05) / tf
+    let bumped = value * 1.05
+    let raw = if std.f64.is_finite(bumped) { bumped / tf } else { value / tf }
     let scale: f64 = 1.0
-    while raw / scale >= 10.0 {
+    while raw / scale >= 10.0 && std.f64.is_finite(scale * 10.0) {
         scale = scale * 10.0
     }
     while raw / scale < 1.0 && scale > 0.000001 {
@@ -178,7 +168,8 @@ pub fn nice_ceil(value: f64, ticks: i64) -> f64 {
         else if frac <= 6.0 { 6.0 }
         else if frac <= 8.0 { 8.0 }
         else { 10.0 }
-    nice * scale * tf
+    let out = nice * scale * tf
+    if std.f64.is_finite(out) && out > 0.0 { out } else { value }
 }
 
 priv fn format_1dp_trimmed(v: f64) -> str {
@@ -195,34 +186,53 @@ priv fn format_1dp_trimmed(v: f64) -> str {
     }
 }
 
+priv fn format_1dp_trimmed_abs(a: f64) -> str {
+    let tenths = (a * 10.0 + 0.5).to_i64()
+    let whole = tenths / 10
+    let frac = tenths % 10
+    if frac == 0 {
+        "${whole}"
+    } else {
+        "${whole}.${frac}"
+    }
+}
+
 pub fn axis_label(kind: AxisKind, value: f64, symbol: str) -> str {
+    let v = if std.f64.is_finite(value) { value } else { 0.0 }
     if kind == AxisKind.Percent {
-        let pct = value * 100.0
+        let pct = v * 100.0
         if pct >= 10.0 || pct <= -10.0 {
             let r = (pct + (if pct >= 0.0 { 0.5 } else { -0.5 })).to_i64()
             return "${r}%"
         }
         return "${format_1dp_trimmed(pct)}%"
     }
-    let abs = if value < 0.0 { -value } else { value }
-    let body = if abs >= 1000000.0 {
-        "${format_1dp_trimmed(value / 1000000.0)}M"
+    let neg = v < 0.0
+    let abs = if neg { -v } else { v }
+    let nonzero = true
+    let body = if abs >= 999500.0 {
+        "${format_1dp_trimmed_abs(abs / 1000000.0)}M"
     } else if abs >= 10000.0 {
-        let k = (value / 1000.0 + (if value >= 0.0 { 0.5 } else { -0.5 })).to_i64()
+        let k = (abs / 1000.0 + 0.5).to_i64()
         "${k}k"
     } else if abs >= 1000.0 {
-        "${format_1dp_trimmed(value / 1000.0)}k"
+        "${format_1dp_trimmed_abs(abs / 1000.0)}k"
     } else {
-        let r = (value + (if value >= 0.0 { 0.5 } else { -0.5 })).to_i64()
-        "${r}"
+        let r = (abs + 0.5).to_i64()
+        if r == 0 {
+            nonzero = false
+        }
+        if r >= 1000 { "1k" } else { "${r}" }
     }
+    let sign = if neg && nonzero { "-" } else { "" }
     if kind == AxisKind.Currency {
         let sym = if symbol.len() > 0u64 { symbol } else { "£" }
-        return "${sym}${body}"
+        return "${sign}${sym}${body}"
     }
-    body
+    "${sign}${body}"
 }
 
+@budget(max_heap_allocs: 0)
 priv fn fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, col: ui.Color) {
     if w <= 0.0 || h <= 0.0 {
         return
@@ -235,7 +245,40 @@ priv fn fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, col: ui.
     c.tri_solid(p0, p2, p3, col, 0u32)
 }
 
-/// Renders a 7-day column + prior-period line combo chart onto a `ui.canvas.Ctx`.
+@budget(max_heap_allocs: 0)
+priv fn bucket_avg_f64(values: Vec<f64>, lo: u64, hi: u64) -> f64 {
+    let sum: f64 = 0.0
+    let cnt: u64 = 0u64
+    for i in lo..hi {
+        let v = values[i]
+        if std.f64.is_finite(v) {
+            sum = sum + v
+            cnt += 1u64
+        }
+    }
+    if cnt > 0u64 { sum / cnt.to_f64() } else { 0.0 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bucket_avg_opt_f64(values: Vec<Option<f64>>, lo: u64, hi: u64) -> Option<f64> {
+    let limit = if hi < values.len() { hi } else { values.len() }
+    if lo >= limit {
+        return .None
+    }
+    let sum: f64 = 0.0
+    let cnt: u64 = 0u64
+    for i in lo..limit {
+        if values[i] is .Some(v) && std.f64.is_finite(v) {
+            sum = sum + v
+            cnt += 1u64
+        }
+    }
+    if cnt > 0u64 { .Some(sum / cnt.to_f64()) } else { .None }
+}
+
+/// Renders a column + prior-period line combo chart onto a `ui.canvas.Ctx`.
+/// Automatically downsamples when `bars.len() > 60` so emitted triangles stay under `CTX_TRIS`.
+@budget(max_heap_allocs: 0)
 pub fn paint_combo(
     mut c: ui.canvas.Ctx,
     w: f32,
@@ -258,61 +301,61 @@ pub fn paint_combo(
     if plot_w <= 1.0 || plot_h <= 1.0 {
         return
     }
-    let t: i64 = 0
-    while t <= 4 {
+    let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: grid_col }
+    for t in 0i64..=4i64 {
         let frac = t.to_f32() / 4.0
         let gy = pad_top + plot_h - frac * plot_h
-        fill_rect(mut c, pad_x, gy - 0.5, plot_w, 1.0, grid_col)
-        t += 1
+        c.line(ui.canvas.Pt { x: pad_x, y: gy }, ui.canvas.Pt { x: pad_x + plot_w, y: gy }, grid_st)
     }
     let n = bars.len()
     if n == 0u64 {
         return
     }
-    let denom = if top > 0.0 { top } else { 1.0 }
-    let slot = plot_w / n.to_f32()
+    let denom = if std.f64.is_finite(top) && top > 0.0 { top } else { 1.0 }
+    let buckets = if n > MAX_COMBO_BUCKETS { MAX_COMBO_BUCKETS } else { n }
+    let slot = plot_w / buckets.to_f32()
     let col_w = slot * 0.58
-    let i: u64 = 0u64
-    while i < n {
-        let v = bars[i]
+    for bi in 0u64..buckets {
+        let lo = (bi * n) / buckets
+        let raw_hi = ((bi + 1u64) * n) / buckets
+        let hi = if raw_hi > lo { raw_hi } else { lo + 1u64 }
+        let v = bucket_avg_f64(bars, lo, hi)
         if v > 0.0 {
             let ratio = (v / denom).to_f32()
             let clamped = if ratio > 1.0 { 1.0 } else { ratio }
             let bh = clamped * plot_h
-            let cx = pad_x + (i.to_f32() + 0.5) * slot
+            let cx = pad_x + (bi.to_f32() + 0.5) * slot
             fill_rect(mut c, cx - col_w * 0.5, pad_top + plot_h - bh, col_w, bh, bar_col)
         }
-        i += 1u64
     }
     let line_st = ui.canvas.StrokeStyle { width: 2.0, ink: prior_col }
     let has_prev = false
     let prev_x: f32 = 0.0
     let prev_y: f32 = 0.0
-    let p: u64 = 0u64
-    let m = if compare.len() < n { compare.len() } else { n }
-    while p < m {
-        match compare[p] {
-            .Some(pv) => {
-                let ratio = (pv / denom).to_f32()
-                let clamped = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
-                let px = pad_x + (p.to_f32() + 0.5) * slot
-                let py = pad_top + plot_h - clamped * plot_h
-                if has_prev {
-                    c.line(ui.canvas.Pt { x: prev_x, y: prev_y }, ui.canvas.Pt { x: px, y: py }, line_st)
-                }
-                prev_x = px
-                prev_y = py
-                has_prev = true
-            },
-            .None => {
-                has_prev = false
-            },
+    for bi in 0u64..buckets {
+        let lo = (bi * n) / buckets
+        let raw_hi = ((bi + 1u64) * n) / buckets
+        let hi = if raw_hi > lo { raw_hi } else { lo + 1u64 }
+        if bucket_avg_opt_f64(compare, lo, hi) is .Some(pv) {
+            let ratio = (pv / denom).to_f32()
+            let clamped = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+            let px = pad_x + (bi.to_f32() + 0.5) * slot
+            let py = pad_top + plot_h - clamped * plot_h
+            if has_prev {
+                c.line(ui.canvas.Pt { x: prev_x, y: prev_y }, ui.canvas.Pt { x: px, y: py }, line_st)
+            }
+            prev_x = px
+            prev_y = py
+            has_prev = true
+        } else {
+            has_prev = false
         }
-        p += 1u64
     }
 }
 
 /// Renders a clean sparkline / line chart with no grid lines onto a `ui.canvas.Ctx`.
+/// Automatically downsamples when `values.len() > 60` so emitted triangles stay under `CTX_TRIS`.
+@budget(max_heap_allocs: 0)
 pub fn paint_line(
     mut c: ui.canvas.Ctx,
     w: f32,
@@ -335,21 +378,25 @@ pub fn paint_line(
     if plot_w <= 1.0 || plot_h <= 1.0 {
         return
     }
-    let denom = if top > 0.0 { top } else { 1.0 }
-    let step = plot_w / (n - 1u64).to_f32()
+    let denom = if std.f64.is_finite(top) && top > 0.0 { top } else { 1.0 }
+    let pts = if n > MAX_LINE_BUCKETS { MAX_LINE_BUCKETS } else { n }
+    let step = plot_w / (pts - 1u64).to_f32()
     let base_y = pad_y + plot_h
     let top_ink = ui.Color.with_alpha(line_col, 0.24)
     let bot_ink = ui.Color.with_alpha(line_col, 0.02)
     let line_st = ui.canvas.StrokeStyle { width: 2.0, ink: line_col }
     let prev_x: f32 = 0.0
     let prev_y: f32 = 0.0
-    let i: u64 = 0u64
-    while i < n {
-        let ratio = (values[i] / denom).to_f32()
+    for bi in 0u64..pts {
+        let lo = (bi * n) / pts
+        let raw_hi = ((bi + 1u64) * n) / pts
+        let hi = if raw_hi > lo { raw_hi } else { lo + 1u64 }
+        let v = bucket_avg_f64(values, lo, hi)
+        let ratio = (v / denom).to_f32()
         let clamped = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
-        let px = pad_x + i.to_f32() * step
+        let px = pad_x + bi.to_f32() * step
         let py = pad_y + plot_h - clamped * plot_h
-        if i > 0u64 {
+        if bi > 0u64 {
             let p0 = ui.canvas.Pt { x: prev_x, y: prev_y }
             let p1 = ui.canvas.Pt { x: px, y: py }
             let b1 = ui.canvas.Pt { x: px, y: base_y }
@@ -360,11 +407,11 @@ pub fn paint_line(
         }
         prev_x = px
         prev_y = py
-        i += 1u64
     }
 }
 
 /// Segmented block progress bar (`[■■■■■■□□□□]`) for CPU/GPU/Mem/Disk telemetry.
+@budget(max_heap_allocs: 0)
 pub fn paint_meter_bar(
     mut c: ui.canvas.Ctx,
     w: f32,
@@ -375,23 +422,25 @@ pub fn paint_meter_bar(
     segments: u32,
 ) {
     if w < 8.0 || h < 3.0 || segments == 0u32 { return }
-    let clamped = if pct < 0.0 { 0.0 } else if pct > 100.0 { 100.0 } else { pct }
-    let segs = segments.to_f32()
+    let eff_segs = if segments > MAX_METER_SEGS { MAX_METER_SEGS } else { segments }
+    let safe_pct = if std.f64.is_finite(pct) { pct } else { 0.0 }
+    let clamped = if safe_pct < 0.0 { 0.0 } else if safe_pct > 100.0 { 100.0 } else { safe_pct }
+    let segs = eff_segs.to_f32()
     let gap: f32 = if w / segs > 6.0 { 2.0 } else { 1.0 }
     let total_gap = gap * (segs - 1.0)
     let seg_w = (w - total_gap) / segs
     if seg_w <= 0.5 { return }
     let lit = ((clamped / 100.0) * segs.to_f64() + 0.5).to_i64()
-    let i: u32 = 0u32
-    while i < segments {
+    for i in 0u32..eff_segs {
         let sx = i.to_f32() * (seg_w + gap)
         let col = if i.to_i64() < lit { fill_col } else { track_col }
         fill_rect(mut c, sx, 0.0, seg_w, h, col)
-        i += 1u32
     }
 }
 
 /// Compact area + line sparkline from a chronological `Vec<f64>` slice.
+/// Automatically downsamples when `values.len() > 60` so emitted triangles stay under `CTX_TRIS`.
+@budget(max_heap_allocs: 0)
 pub fn paint_sparkline_slice(
     mut c: ui.canvas.Ctx,
     w: f32,
@@ -403,28 +452,33 @@ pub fn paint_sparkline_slice(
     if w < 10.0 || h < 6.0 { return }
     let n = values.len()
     if n < 2u64 {
-        fill_rect(mut c, 0.0, h - 1.5, w, 1.0, ui.Color.with_alpha(line_col, 0.35))
+        let base_st = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(line_col, 0.35) }
+        c.line(ui.canvas.Pt { x: 0.0, y: h - 1.0 }, ui.canvas.Pt { x: w, y: h - 1.0 }, base_st)
         return
     }
-    let denom = if max_val > 0.0 { max_val } else { 100.0 }
+    let denom = if std.f64.is_finite(max_val) && max_val > 0.0 { max_val } else { 100.0 }
     let pad_y: f32 = 1.5
     let plot_h = h - pad_y * 2.0
     if plot_h <= 1.0 { return }
     let base_y = pad_y + plot_h
-    let step = w / (n - 1u64).to_f32()
+    let pts = if n > MAX_LINE_BUCKETS { MAX_LINE_BUCKETS } else { n }
+    let step = w / (pts - 1u64).to_f32()
     let top_ink = ui.Color.with_alpha(line_col, 0.30)
     let bot_ink = ui.Color.with_alpha(line_col, 0.04)
     let stroke = ui.canvas.StrokeStyle { width: 1.5, ink: line_col }
 
     let prev_x: f32 = 0.0
     let prev_y: f32 = base_y
-    let i: u64 = 0u64
-    while i < n {
-        let ratio = (values[i] / denom).to_f32()
+    for bi in 0u64..pts {
+        let lo = (bi * n) / pts
+        let raw_hi = ((bi + 1u64) * n) / pts
+        let hi = if raw_hi > lo { raw_hi } else { lo + 1u64 }
+        let v = bucket_avg_f64(values, lo, hi)
+        let ratio = (v / denom).to_f32()
         let cl = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
-        let px = i.to_f32() * step
+        let px = bi.to_f32() * step
         let py = base_y - cl * plot_h
-        if i > 0u64 {
+        if bi > 0u64 {
             let p0 = ui.canvas.Pt { x: prev_x, y: prev_y }
             let p1 = ui.canvas.Pt { x: px, y: py }
             let b1 = ui.canvas.Pt { x: px, y: base_y }
@@ -435,11 +489,12 @@ pub fn paint_sparkline_slice(
         }
         prev_x = px
         prev_y = py
-        i += 1u64
     }
 }
 
 /// Mirrored dual-series split area chart (e.g. CPU ▲ / GPU ▼ or Download ▼ / Upload ▲).
+/// Automatically downsamples each series to `<= 30` points so combined triangles stay under `CTX_TRIS`.
+@budget(max_heap_allocs: 0)
 pub fn paint_split_area(
     mut c: ui.canvas.Ctx,
     w: f32,
@@ -466,31 +521,38 @@ pub fn paint_split_area(
     let up_h = mid_y - pad_y - 2.0
     let lo_h = (pad_y + plot_h) - mid_y - 2.0
 
-    fill_rect(mut c, pad_x, pad_y + up_h * 0.5, plot_w, 1.0, ui.Color.with_alpha(grid_col, 0.35))
-    fill_rect(mut c, pad_x, mid_y - 0.5, plot_w, 1.0, grid_col)
+    let faint_grid = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(grid_col, 0.35) }
+    let mid_grid = ui.canvas.StrokeStyle { width: 1.0, ink: grid_col }
+    c.line(ui.canvas.Pt { x: pad_x, y: pad_y + up_h * 0.5 }, ui.canvas.Pt { x: pad_x + plot_w, y: pad_y + up_h * 0.5 }, faint_grid)
+    c.line(ui.canvas.Pt { x: pad_x, y: mid_y }, ui.canvas.Pt { x: pad_x + plot_w, y: mid_y }, mid_grid)
     if lo_h > 12.0 {
-        fill_rect(mut c, pad_x, mid_y + lo_h * 0.5, plot_w, 1.0, ui.Color.with_alpha(grid_col, 0.35))
+        c.line(ui.canvas.Pt { x: pad_x, y: mid_y + lo_h * 0.5 }, ui.canvas.Pt { x: pad_x + plot_w, y: mid_y + lo_h * 0.5 }, faint_grid)
     }
 
     let un = upper.len()
     if un >= 2u64 && up_h > 2.0 {
         let slots = if cap_slots > un { cap_slots } else { un }
-        let denom = if upper_max > 0.0 { upper_max } else { 100.0 }
-        let step = plot_w / (if slots > 1u64 { (slots - 1u64).to_f32() } else { 1.0 })
-        let x_off = pad_x + (slots - un).to_f32() * step
+        let denom = if std.f64.is_finite(upper_max) && upper_max > 0.0 { upper_max } else { 100.0 }
+        let slot_span = if slots > 1u64 { (slots - 1u64).to_f32() } else { 1.0 }
+        let x_off = pad_x + ((slots - un).to_f32() / slot_span) * plot_w
+        let span_w = plot_w - (x_off - pad_x)
+        let pts = if un > MAX_SPLIT_BUCKETS { MAX_SPLIT_BUCKETS } else { un }
+        let step = span_w / (pts - 1u64).to_f32()
         let top_ink = ui.Color.with_alpha(upper_col, 0.34)
         let bot_ink = ui.Color.with_alpha(upper_col, 0.04)
         let stroke = ui.canvas.StrokeStyle { width: 1.75, ink: upper_col }
 
         let px0: f32 = x_off
         let py0: f32 = mid_y
-        let i: u64 = 0u64
-        while i < un {
-            let r = (upper[i] / denom).to_f32()
+        for bi in 0u64..pts {
+            let lo = (bi * un) / pts
+            let raw_hi = ((bi + 1u64) * un) / pts
+            let hi = if raw_hi > lo { raw_hi } else { lo + 1u64 }
+            let r = (bucket_avg_f64(upper, lo, hi) / denom).to_f32()
             let cl = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
-            let px = x_off + i.to_f32() * step
+            let px = x_off + bi.to_f32() * step
             let py = mid_y - cl * up_h
-            if i > 0u64 {
+            if bi > 0u64 {
                 let p0 = ui.canvas.Pt { x: px0, y: py0 }
                 let p1 = ui.canvas.Pt { x: px, y: py }
                 let b1 = ui.canvas.Pt { x: px, y: mid_y }
@@ -501,29 +563,33 @@ pub fn paint_split_area(
             }
             px0 = px
             py0 = py
-            i += 1u64
         }
     }
 
     let ln = lower.len()
     if ln >= 2u64 && lo_h > 2.0 {
         let slots = if cap_slots > ln { cap_slots } else { ln }
-        let denom = if lower_max > 0.0 { lower_max } else { 100.0 }
-        let step = plot_w / (if slots > 1u64 { (slots - 1u64).to_f32() } else { 1.0 })
-        let x_off = pad_x + (slots - ln).to_f32() * step
+        let denom = if std.f64.is_finite(lower_max) && lower_max > 0.0 { lower_max } else { 100.0 }
+        let slot_span = if slots > 1u64 { (slots - 1u64).to_f32() } else { 1.0 }
+        let x_off = pad_x + ((slots - ln).to_f32() / slot_span) * plot_w
+        let span_w = plot_w - (x_off - pad_x)
+        let pts = if ln > MAX_SPLIT_BUCKETS { MAX_SPLIT_BUCKETS } else { ln }
+        let step = span_w / (pts - 1u64).to_f32()
         let edge_ink = ui.Color.with_alpha(lower_col, 0.34)
         let mid_ink = ui.Color.with_alpha(lower_col, 0.04)
         let stroke = ui.canvas.StrokeStyle { width: 1.5, ink: lower_col }
 
         let px0: f32 = x_off
         let py0: f32 = mid_y
-        let i: u64 = 0u64
-        while i < ln {
-            let r = (lower[i] / denom).to_f32()
+        for bi in 0u64..pts {
+            let lo = (bi * ln) / pts
+            let raw_hi = ((bi + 1u64) * ln) / pts
+            let hi = if raw_hi > lo { raw_hi } else { lo + 1u64 }
+            let r = (bucket_avg_f64(lower, lo, hi) / denom).to_f32()
             let cl = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
-            let px = x_off + i.to_f32() * step
+            let px = x_off + bi.to_f32() * step
             let py = mid_y + cl * lo_h
-            if i > 0u64 {
+            if bi > 0u64 {
                 let b0 = ui.canvas.Pt { x: px0, y: mid_y }
                 let b1 = ui.canvas.Pt { x: px, y: mid_y }
                 let p1 = ui.canvas.Pt { x: px, y: py }
@@ -534,7 +600,6 @@ pub fn paint_split_area(
             }
             px0 = px
             py0 = py
-            i += 1u64
         }
     }
 }

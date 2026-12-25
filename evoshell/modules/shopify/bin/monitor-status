@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Apps and Scraping summary for the evo.shopify dashboard right column.
-# Fetches GET /api/summary from monitor.day.technology via evo-monitor-lib.
+# Fetches GET /api/summary from MONITOR_URL via evo-monitor-lib.
 set -euo pipefail
 
 _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

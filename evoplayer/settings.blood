@@ -13,7 +13,24 @@ priv fn vol_label(v: i64) -> str {
     out
 }
 
+pub const FADER_PAD_Y: f32 = 14.0
+
+priv fn fader_ratio_from_drag(ratio_y: f32, height: f32) -> f32 {
+    if std.f32.is_nan(ratio_y) || std.f32.is_nan(height) {
+        return 0.5
+    }
+    let h = if height > 0.0 { height } else { 148.0 }
+    let top_y = FADER_PAD_Y
+    let bot_y = fmax(top_y + 10.0, h - FADER_PAD_Y)
+    let local_y = ratio_y * h
+    let r = (local_y - top_y) / (bot_y - top_y)
+    if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+}
+
 priv fn db_from_ratio(r: f32) -> i64 {
+    if std.f32.is_nan(r) {
+        return 0
+    }
     let c = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
     let raw = 12.0 - c.to_f64() * 24.0
     let rounded = std.f64.round(raw).to_i64()
@@ -21,6 +38,9 @@ priv fn db_from_ratio(r: f32) -> i64 {
 }
 
 priv fn vol_from_ratio(r: f32) -> i64 {
+    if std.f32.is_nan(r) {
+        return 0
+    }
     let c = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
     let rounded = std.f64.round((1.0 - c.to_f64()) * 100.0).to_i64()
     if rounded < 0 { 0 } else if rounded > 100 { 100 } else { rounded }
@@ -165,16 +185,13 @@ fn draw_settings_page(s: Model, mut v: ui.View<Msg>, vw: f32) {
                         }
                     }
                     let job_lines = shown_job_lines(s.job_log.clone(), s.job.clone())
-                    loop (i: u64 = 0) {
-                        if i >= job_lines.len() { break }
+                    for i in 0..job_lines.len() {
                         v.text("joblog-$i", job_lines[i].clone(), log_style)
-                        continue(i + 1)
                     }
                 }
                 if s.incoming.len() > 0 {
                     v.text("inhead", "Incoming", sec_label)
-                    loop (i: u64 = 0) {
-                        if i >= s.incoming.len() { break }
+                    for i in 0..s.incoming.len() {
                         let row = s.incoming[i].clone()
                         let lab = if row.artist.len() > 0 {
                             let text = row.artist.clone()
@@ -196,15 +213,12 @@ fn draw_settings_page(s: Model, mut v: ui.View<Msg>, vw: f32) {
                         }
                         if s.incoming_folders.len() > 0 {
                             v.row("infrow-$i", ui.Box { gap: 6.0 }) { mut v =>
-                                loop (f: u64 = 0) {
-                                    if f >= s.incoming_folders.len() { break }
+                                for f in 0..s.incoming_folders.len() {
                                     let folder = s.incoming_folders[f].clone()
                                     v.button_styled("inf-$i-$f", folder.clone(), eq_btn_off, Msg.SetIncoming { path: row.path.clone(), folder: folder })
-                                    continue(f + 1)
                                 }
                             }
                         }
-                        continue(i + 1)
                     }
                 }
             }
@@ -234,10 +248,16 @@ fn draw_settings_page(s: Model, mut v: ui.View<Msg>, vw: f32) {
                         v.text("fval-vol", vol_label(s.volume), val_style)
                         v.col("fhit-vol", ui.Box { w: ui.Sizing.Fixed { pt: fw }, h: ui.Sizing.Fixed { pt: fh } }) { mut v =>
                             v.on_drag({ ev =>
-                                if ev.kind is ui.DragKind.Move || ev.kind is ui.DragKind.End {
-                                    .Some(Msg.SetVolume { volume: vol_from_ratio(ev.ratio_y()) })
-                                } else {
-                                    .None
+                                match ev.kind {
+                                    ui.DragKind.Cancel => .None,
+                                    ui.DragKind.End => {
+                                        let r = fader_ratio_from_drag(ev.ratio_y(), if ev.rect.h > 1.0 { ev.rect.h } else { fh })
+                                        .Some(Msg.SetVolume { volume: vol_from_ratio(r), commit: true })
+                                    },
+                                    _ => {
+                                        let r = fader_ratio_from_drag(ev.ratio_y(), if ev.rect.h > 1.0 { ev.rect.h } else { fh })
+                                        .Some(Msg.SetVolume { volume: vol_from_ratio(r), commit: false })
+                                    },
                                 }
                             })
                             v.canvas("fcan-vol", ui.Size { w: fw, h: fh }, { mut ctx, _ =>
@@ -254,10 +274,16 @@ fn draw_settings_page(s: Model, mut v: ui.View<Msg>, vw: f32) {
                         v.text("fval-pre", eq_db_label(s.eq_preamp), val_pre)
                         v.col("fhit-pre", ui.Box { w: ui.Sizing.Fixed { pt: fw }, h: ui.Sizing.Fixed { pt: fh } }) { mut v =>
                             v.on_drag({ ev =>
-                                if ev.kind is ui.DragKind.Move || ev.kind is ui.DragKind.End {
-                                    .Some(Msg.SetEqPre { value: db_from_ratio(ev.ratio_y()) })
-                                } else {
-                                    .None
+                                match ev.kind {
+                                    ui.DragKind.Cancel => .None,
+                                    ui.DragKind.End => {
+                                        let r = fader_ratio_from_drag(ev.ratio_y(), if ev.rect.h > 1.0 { ev.rect.h } else { fh })
+                                        .Some(Msg.SetEqPre { value: db_from_ratio(r), commit: true })
+                                    },
+                                    _ => {
+                                        let r = fader_ratio_from_drag(ev.ratio_y(), if ev.rect.h > 1.0 { ev.rect.h } else { fh })
+                                        .Some(Msg.SetEqPre { value: db_from_ratio(r), commit: false })
+                                    },
                                 }
                             })
                             v.canvas("fcan-pre", ui.Size { w: fw, h: fh }, { mut ctx, _ =>
@@ -268,8 +294,7 @@ fn draw_settings_page(s: Model, mut v: ui.View<Msg>, vw: f32) {
                     }
 
                     // 3) 10 EQ band faders (31Hz..16kHz)
-                    loop (b: u64 = 0) {
-                        if b >= 10u64 { break }
+                    for b in 0..10u64 {
                         let gain = if b < s.eq_gains.len() { s.eq_gains[b] } else { 0 }
                         let br = ratio_for_db(gain)
                         let band_ix = b.to_i64()
@@ -278,10 +303,16 @@ fn draw_settings_page(s: Model, mut v: ui.View<Msg>, vw: f32) {
                             v.text("fval-$b", eq_db_label(gain), val_style)
                             v.col("fhit-$b", ui.Box { w: ui.Sizing.Fixed { pt: fw }, h: ui.Sizing.Fixed { pt: fh } }) { mut v =>
                                 v.on_drag({ ev =>
-                                    if ev.kind is ui.DragKind.Move || ev.kind is ui.DragKind.End {
-                                        .Some(Msg.SetEqBand { band: band_ix, value: db_from_ratio(ev.ratio_y()) })
-                                    } else {
-                                        .None
+                                    match ev.kind {
+                                        ui.DragKind.Cancel => .None,
+                                        ui.DragKind.End => {
+                                            let r = fader_ratio_from_drag(ev.ratio_y(), if ev.rect.h > 1.0 { ev.rect.h } else { fh })
+                                            .Some(Msg.SetEqBand { band: band_ix, value: db_from_ratio(r), commit: true })
+                                        },
+                                        _ => {
+                                            let r = fader_ratio_from_drag(ev.ratio_y(), if ev.rect.h > 1.0 { ev.rect.h } else { fh })
+                                            .Some(Msg.SetEqBand { band: band_ix, value: db_from_ratio(r), commit: false })
+                                        },
                                     }
                                 })
                                 v.canvas("fcan-$b", ui.Size { w: fw, h: fh }, { mut ctx, _ =>
@@ -290,7 +321,6 @@ fn draw_settings_page(s: Model, mut v: ui.View<Msg>, vw: f32) {
                             }
                             v.text("flab-$b", lbl, lab_style)
                         }
-                        continue(b + 1)
                     }
                 }
             }

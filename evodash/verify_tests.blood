@@ -1,10 +1,11 @@
 namespace evodash
 
-// ---- 1. Model Checking: Dashboard Refresh / Focus / Throttle FSM ----
+// ---- 1. Model Checking: Dashboard Refresh / Focus / Throttle / Store-Count FSM ----
 
 @derive(Eq, Ord, Hash, Copy)
 priv enum DashAct {
     StartRefresh,
+    AttemptThrottledRefresh,
     FinishOkSameToken,
     FinishOkStaleToken,
     FinishErrSameToken,
@@ -12,6 +13,8 @@ priv enum DashAct {
     StepPrev,
     ToggleFocus0,
     ToggleFocus1,
+    ShrinkStores,
+    RestoreStores,
     ExpireCooldown,
 }
 
@@ -31,12 +34,14 @@ priv struct DashModel {
     stale_token_bug: bool,
     oob_focus_bug: bool,
     stuck_loading_bug: bool,
+    throttle_bypass_bug: bool,
 }
 
 impl verify.Named<DashAct> for DashModel {
     fn action_name(_m: Self, a: DashAct) -> str {
         match a {
             DashAct.StartRefresh => "start_refresh",
+            DashAct.AttemptThrottledRefresh => "attempt_throttled_refresh",
             DashAct.FinishOkSameToken => "finish_ok",
             DashAct.FinishOkStaleToken => "finish_ok_stale",
             DashAct.FinishErrSameToken => "finish_err",
@@ -44,6 +49,8 @@ impl verify.Named<DashAct> for DashModel {
             DashAct.StepPrev => "step_prev",
             DashAct.ToggleFocus0 => "toggle_focus_0",
             DashAct.ToggleFocus1 => "toggle_focus_1",
+            DashAct.ShrinkStores => "shrink_stores",
+            DashAct.RestoreStores => "restore_stores",
             DashAct.ExpireCooldown => "expire_cooldown",
         }
     }
@@ -55,8 +62,11 @@ impl verify.Model<DashCtrl, DashAct> for DashModel {
     }
 
     fn actions(m: Self, s: DashCtrl, mut out: Vec<DashAct>) {
-        if s.phase != 1u8 {
+        if s.phase != 1u8 && !s.sync_throttled {
             out.push(DashAct.StartRefresh)
+        }
+        if s.phase != 1u8 && s.sync_throttled {
+            out.push(DashAct.AttemptThrottledRefresh)
         }
         if s.phase == 1u8 {
             if !m.stuck_loading_bug {
@@ -69,6 +79,8 @@ impl verify.Model<DashCtrl, DashAct> for DashModel {
         out.push(DashAct.StepPrev)
         out.push(DashAct.ToggleFocus0)
         out.push(DashAct.ToggleFocus1)
+        out.push(DashAct.ShrinkStores)
+        out.push(DashAct.RestoreStores)
         if s.sync_throttled {
             out.push(DashAct.ExpireCooldown)
         }
@@ -79,6 +91,15 @@ impl verify.Model<DashCtrl, DashAct> for DashModel {
         match a {
             DashAct.StartRefresh => {
                 if !next.start_refresh() { return .None }
+                .Some(next)
+            },
+            DashAct.AttemptThrottledRefresh => {
+                if m.throttle_bypass_bug {
+                    // Planted bug: allow overlapping refresh while sync_throttled is true.
+                    next.phase = 9u8
+                    return .Some(next)
+                }
+                if next.start_refresh() { return .None }
                 .Some(next)
             },
             DashAct.FinishOkSameToken => {
@@ -120,6 +141,14 @@ impl verify.Model<DashCtrl, DashAct> for DashModel {
                 next.toggle_focus(1u8)
                 .Some(next)
             },
+            DashAct.ShrinkStores => {
+                next.set_store_count(1u8)
+                .Some(next)
+            },
+            DashAct.RestoreStores => {
+                next.set_store_count(2u8)
+                .Some(next)
+            },
             DashAct.ExpireCooldown => {
                 next.expire_sync_cooldown()
                 .Some(next)
@@ -128,8 +157,14 @@ impl verify.Model<DashCtrl, DashAct> for DashModel {
     }
 
     fn check(m: Self, s: DashCtrl, mut broken: Vec<verify.FailureId>) {
+        if m.throttle_bypass_bug && s.phase == 9u8 {
+            broken.push(verify.FailureId.invariant("throttle", verify.FailureKind.Custom("refresh-while-throttled")))
+        }
         if s.phase > 3u8 {
             broken.push(verify.FailureId.invariant("phase", verify.FailureKind.Custom("invalid-phase")))
+        }
+        if s.store_count > MAX_STORES {
+            broken.push(verify.FailureId.invariant("store_count", verify.FailureKind.Custom("store-count-oob")))
         }
         if s.store_count > 0u8 && s.store_idx >= s.store_count {
             broken.push(verify.FailureId.invariant("store_idx", verify.FailureKind.Custom("store-idx-oob")))
@@ -187,6 +222,10 @@ impl verify.Sut<DashCtrl, DashAct> for DashSut {
             DashAct.StartRefresh => {
                 if !s.ctrl.start_refresh() { fail verify.Refused {} }
             },
+            DashAct.AttemptThrottledRefresh => {
+                if s.ctrl.phase == 1u8 || !s.ctrl.sync_throttled { fail verify.Refused {} }
+                if s.ctrl.start_refresh() { fail verify.Refused {} }
+            },
             DashAct.FinishOkSameToken => {
                 if !s.ctrl.complete_ok(s.ctrl.active_token, 2u8) { fail verify.Refused {} }
             },
@@ -201,6 +240,8 @@ impl verify.Sut<DashCtrl, DashAct> for DashSut {
             DashAct.StepPrev => s.ctrl.step_store(false),
             DashAct.ToggleFocus0 => s.ctrl.toggle_focus(0u8),
             DashAct.ToggleFocus1 => s.ctrl.toggle_focus(1u8),
+            DashAct.ShrinkStores => s.ctrl.set_store_count(1u8),
+            DashAct.RestoreStores => s.ctrl.set_store_count(2u8),
             DashAct.ExpireCooldown => s.ctrl.expire_sync_cooldown(),
         }
     }
@@ -216,6 +257,7 @@ test "dashboard FSM model check: explore, liveness, refinement, and mutation gat
         stale_token_bug: false,
         oob_focus_bug: false,
         stuck_loading_bug: false,
+        throttle_bypass_bug: false,
     })
     let space = sp.explore(.{ name: "dash_fsm", deadlock: true })
     sp.liveness(space, .{ name: "dash_fsm" })
@@ -223,11 +265,27 @@ test "dashboard FSM model check: explore, liveness, refinement, and mutation gat
     let sut = DashSut { ctrl: DashCtrl.new(2u8) }
     sp.refine(space, mut sut, .{ name: "dash_fsm_refine", max_stutter: 0 }) { x: DashCtrl => x }
 
+    // Focused store stepping and store_count clamping below UNFOCUSED (254)
+    let c = DashCtrl.new(255u8)
+    assert c.store_count == MAX_STORES
+    c.set_store_count(3u8)
+    c.toggle_focus(1u8)
+    assert c.focused_idx == 1u8 && c.store_idx == 1u8
+    c.step_store(true)
+    assert c.focused_idx == 2u8 && c.store_idx == 2u8
+    c.step_store(true)
+    assert c.focused_idx == 0u8 && c.store_idx == 0u8
+    c.step_store(false)
+    assert c.focused_idx == 2u8 && c.store_idx == 2u8
+    c.set_store_count(1u8)
+    assert c.focused_idx == UNFOCUSED && c.store_idx == 0u8
+
     // Mutation gate 1: out-of-bounds focus must be caught by safety explore.
     let bad_focus = verify.spec<DashModel, DashCtrl, DashAct>(DashModel {
         stale_token_bug: false,
         oob_focus_bug: true,
         stuck_loading_bug: false,
+        throttle_bypass_bug: false,
     }).try_explore(.{ name: "dash_bad_focus", deadlock: true }).verdict
 
     // Mutation gate 2: stuck loading must be caught by liveness.
@@ -235,6 +293,7 @@ test "dashboard FSM model check: explore, liveness, refinement, and mutation gat
         stale_token_bug: false,
         oob_focus_bug: false,
         stuck_loading_bug: true,
+        throttle_bypass_bug: false,
     })
     let bad_live_space = bad_live_spec.explore(.{ name: "dash_stuck_live", deadlock: true })
     let bad_live_proof = bad_live_spec.try_liveness(bad_live_space, .{ name: "dash_stuck_live" })
@@ -244,23 +303,57 @@ test "dashboard FSM model check: explore, liveness, refinement, and mutation gat
         stale_token_bug: true,
         oob_focus_bug: false,
         stuck_loading_bug: false,
+        throttle_bypass_bug: false,
     }).try_explore(.{ name: "dash_bad_tok", deadlock: true }).verdict
+
+    // Mutation gate 4: bypassing sync_throttled must be caught.
+    let bad_throttle = verify.spec<DashModel, DashCtrl, DashAct>(DashModel {
+        stale_token_bug: false,
+        oob_focus_bug: false,
+        stuck_loading_bug: false,
+        throttle_bypass_bug: true,
+    }).try_explore(.{ name: "dash_bad_throttle", deadlock: true }).verdict
 
     verify.assert_all_break([
         verify.breaks("oob_focus_caught", bad_focus, .{ op: .Some("focus") }),
         verify.breaks("stuck_loading_caught", bad_live_proof, .{ kind: .Some(.Liveness) }),
         verify.breaks("stale_token_caught", bad_tok, .{ op: .Some("token") }),
+        verify.breaks("throttle_bypass_caught", bad_throttle, .{ op: .Some("throttle") }),
     ])
 }
 
-// ---- 2. Property-Based Testing with Shrinking ----
+// ---- 2. Property-Based Testing with Shrinking & Edge Cases ----
 
-test "formatters satisfy non-empty and sign/symbol invariants" {
+test "formatters handle negative/zero/NaN/i64::MIN/i64::MAX without overflow or -£0" {
+    let zero: f64 = 0.0
+    let nan: f64 = zero / zero
+    let inf: f64 = 1.0 / zero
+
     assert format_commas(0) == "0"
     assert format_commas(1234567) == "1,234,567"
+    assert format_commas(std.i64.MIN) == "-9,223,372,036,854,775,808"
     assert format_revenue(5181.29, "£") == "£5,181"
     assert format_revenue(6.45, "£") == "£6"
+    assert format_revenue(-0.1, "£") == "£0"
+    assert format_revenue(-0.6, "£") == "-£1"
+    assert format_revenue(nan, "£") == "£0"
+    assert format_revenue(inf, "£") == "£0"
+    assert format_usd_2dp(nan) == "$0.00"
+    assert format_usd_2dp(-0.001) == "$0.00"
     assert format_pct(0.082) == "8.2%"
+    assert format_pct(nan) == "0.0%"
+    assert format_compact_count(999499) == "999k"
+    assert format_compact_count(999500) == "1.0M"
+    assert format_compact_count(999999) == "1.0M"
+    assert format_compact_count(std.i64.MIN).starts_with("-")
+    assert format_bytes(std.i64.MAX).ends_with(" GB")
+    assert format_bytes(0) == "0 B"
+    assert format_bytes(-5) == "0 B"
+
+    // days_until_iso and reset_remain_label resist i64 overflow and stay zero-alloc
+    assert days_until_iso("2026-12-30T20:22:50.123456Z", std.i64.MIN) > 0
+    assert reset_remain_label("2026-12-30T20:22:50Z", std.i64.MIN) == ""
+    assert reset_remain_label("2026-12-24T01:05:00Z", 1798070400000000000) == "1h 5m"
 
     verify.property(.{ name: "format_commas_and_money", seed: 401u64, trials: 300u64 }) { mut t =>
         let n = t.int_span(-100000000, 100000000)
@@ -271,7 +364,23 @@ test "formatters satisfy non-empty and sign/symbol invariants" {
     }
 }
 
-test "compute_delta respects higher_is_worse sign inversion" {
+test "compute_delta handles negative prev, zero prev with negative current, and NaN" {
+    let zero: f64 = 0.0
+    let nan: f64 = zero / zero
+
+    let neg_p = compute_delta(-50.0, .Some(-100.0), false)
+    assert neg_p.0 == "+50%" && neg_p.1 == 1i8
+    let neg_p_worse = compute_delta(-150.0, .Some(-100.0), false)
+    assert neg_p_worse.0 == "-50%" && neg_p_worse.1 == -1i8
+
+    let z_neg_good = compute_delta(-5.0, .Some(0.0), false)
+    assert z_neg_good.0 == "" && z_neg_good.1 == -1i8
+    let z_neg_bad = compute_delta(-5.0, .Some(0.0), true)
+    assert z_neg_bad.0 == "" && z_neg_bad.1 == 1i8
+
+    let d_nan = compute_delta(nan, .Some(100.0), false)
+    assert d_nan.0 == "" && d_nan.1 == 0i8
+
     verify.property(.{ name: "delta_tone_symmetry", seed: 402u64, trials: 250u64 }) { mut t =>
         let cur = t.uint_span(1u64, 100000u64).to_f64()
         let prev = t.uint_span(1u64, 100000u64).to_f64()
@@ -291,11 +400,11 @@ test "JSON parsers never panic on arbitrary input and obey bounds" {
         s.stores.len() <= 16u64
             && (!m.ok || m.apps.len() == 4u64)
             && (!c.ok || c.ai_free_neurons >= 0)
-            && u.cursor_left_pct >= 0 && u.cursor_left_pct <= 100
+            && u.cursor_left_pct >= -1 && u.cursor_left_pct <= 100
     }
 }
 
-test "parsers decode realistic Shopify, Monitor, and Cloudflare snapshots" {
+test "parsers decode realistic snapshots and reject error/missing-data false positives" {
     let shop_json = "{\"stores\":[{\"key\":\"TGS\",\"title\":\"TGS\"}],\"payloads\":{\"TGS\":{\"symbol\":\"£\",\"revenue\":1200.5,\"orders\":4,\"todayDetail\":{\"date\":\"2026-12-24\",\"revenue\":1200.5,\"orders\":4,\"sessions\":120,\"cos\":\"8%\",\"spend\":96.0,\"prev\":{\"revenue\":1000.0,\"orders\":3,\"sessions\":100,\"spend\":100.0,\"cos\":0.1}},\"bars\":[{\"date\":\"2026-12-23\",\"value\":900.0},{\"date\":\"2026-12-24\",\"value\":1200.5}]}}}"
     let shop = parse_shopify_snapshot(shop_json)
     assert shop.stores.len() == 1u64
@@ -305,26 +414,48 @@ test "parsers decode realistic Shopify, Monitor, and Cloudflare snapshots" {
     assert shop.stores[0].cards[0].delta == "+20%"
     assert shop.stores[0].cards[0].tone == 1i8
 
+    // Zero revenue / missing spend must NOT produce false-green "-100%" deltas
+    let zero_rev_json = "{\"stores\":[{\"key\":\"IN\",\"title\":\"IN\"}],\"payloads\":{\"IN\":{\"symbol\":\"£\",\"revenue\":0,\"orders\":0,\"todayDetail\":{\"date\":\"2026-12-24\",\"revenue\":0,\"orders\":0,\"sessions\":10,\"cos\":\"—\",\"spend\":null,\"prev\":{\"revenue\":1000.0,\"sessions\":100,\"spend\":100.0,\"cos\":0.1}}}}}"
+    let zshop = parse_shopify_snapshot(zero_rev_json)
+    assert zshop.stores.len() == 1u64
+    assert zshop.stores[0].cards[1].delta == "" && zshop.stores[0].cards[1].tone == 0i8
+    assert zshop.stores[0].cards[3].delta == "" && zshop.stores[0].cards[3].tone == 0i8
+
     let mon_json = "{\"ok\":true,\"apps\":{\"shops\":3,\"installs\":10,\"shopsThen\":4,\"monitored\":8,\"uninstalls\":9,\"uninstallsPrev\":1,\"errors\":2,\"errorsPrev\":2},\"scraping\":{\"scraped\":390,\"failures\":2,\"failuresPrev\":2,\"ebayUsed\":0,\"ebayLimit\":5000,\"beeUsed\":2785,\"beeLimit\":100000}}"
     let mon = parse_monitor_snapshot(mon_json)
     assert mon.ok && mon.apps.len() == 4u64 && mon.scraping.len() == 3u64
     assert mon.apps_pill == "10 installs"
 
-    let cf_json = "{\"ok\":true,\"zones\":[{\"requests\":1000}],\"account\":{\"loaded\":true,\"id\":\"abc\",\"requests\":20000,\"r2Bytes\":160408944,\"d1Reads\":124705124,\"aiNeurons\":500,\"aiFreeNeurons\":10000,\"spendUsd\":0,\"workerRows\":[1,2],\"pageRows\":[1],\"bucketRows\":[1],\"databaseRows\":[],\"namespaceRows\":[1],\"queueRows\":[]}}"
+    // Negative aiFreeNeurons must be clamped to >= 0
+    let cf_json = "{\"ok\":true,\"zones\":[{\"requests\":1000}],\"account\":{\"loaded\":true,\"id\":\"abc\",\"requests\":20000,\"r2Bytes\":160408944,\"d1Reads\":124705124,\"aiNeurons\":500,\"aiFreeNeurons\":-50,\"spendUsd\":0,\"workerRows\":[1,2],\"pageRows\":[1],\"bucketRows\":[1],\"databaseRows\":[],\"namespaceRows\":[1],\"queueRows\":[]}}"
     let cf = parse_cloudflare_snapshot(cf_json)
-    assert cf.ok && cf.zone_requests == 1000 && cf.workers == 2
+    assert cf.ok && cf.zone_requests == 1000 && cf.workers == 2 && cf.ai_free_neurons == 0
+
     let usage_json = "{\"cursorPercent\":3,\"cycleDaysUsed\":23,\"cycleDaysTotal\":31,\"detail\":{\"tokensCombined\":4347689510,\"combinedDaily\":[{\"date\":\"2026-12-23\",\"tokens\":47752425},{\"date\":\"2026-12-24\",\"tokens\":163751892}],\"gemini\":[{\"group\":\"Gemini\",\"label\":\"week\",\"remaining\":57},{\"group\":\"Claude\",\"label\":\"week\",\"remaining\":50}]}}"
     let u = parse_usage_snapshot(usage_json)
     assert u.ok && u.cursor_left_pct == 97 && u.grok_days_left == 8 && u.gemini_week_pct == 57 && u.claude_week_pct == 50 && u.daily_bars.len() == 2u64
+
+    // Error JSON from cursor-usage must be rejected (`ok: false`, `-1` sentinel)
+    let err_usage = parse_usage_snapshot("{\"class\":\"error\",\"cursorPercent\":0,\"detail\":null}")
+    assert !err_usage.ok && err_usage.cursor_left_pct == -1
+
+    // Missing cursorPercent with valid detail object yields `-1` sentinel
+    let no_cursor = parse_usage_snapshot("{\"detail\":{\"tokensCombined\":5000}}")
+    assert no_cursor.ok && no_cursor.cursor_left_pct == -1 && no_cursor.tokens_total == 5000
+
+    // Null detail without cursorPercent is rejected
+    let null_detail = parse_usage_snapshot("{\"detail\":null}")
+    assert !null_detail.ok && null_detail.cursor_left_pct == -1
 }
 
-// ---- 3. Headless UI, Service Layer & Property-Based Layout Audit ----
+// ---- 3. Headless UI, Service Layer & Layout/TextOverflow Audit ----
 
 priv layer FakeFeed: DashFeed {
     fn read_optional(_path: str) -> Option<str> { .None }
     fn load_palette(_theme_dir: str, _state_dir: str) -> theme.Palette { theme.default_palette() }
     fn wall_ns() -> i64 { 1798080000000000000 }
-    fn trigger_refresh(_paths: config.Paths) {}
+    fn monitor_url() -> str { config.DEFAULT_MONITOR_URL }
+    fn trigger_refresh(_paths: config.Paths, _force: bool) {}
     fn open_url(_url: str) {}
 }
 
@@ -337,6 +468,7 @@ priv fn sample_app_for_test() -> AppState {
         ctrl: DashCtrl.new(2u8),
         paths: config.Paths { home: "/tmp", evoshell_root: "/tmp", config_dir: "/tmp", state_dir: "/tmp", cache_dir: "/tmp", theme_dir: "/tmp" },
         cfg: config.default_shopify(),
+        monitor_url: config.DEFAULT_MONITOR_URL,
         pal: theme.default_palette(),
         shopify: shop,
         monitor: mon,
@@ -383,17 +515,101 @@ test "dashboard production update and FakeShell UI work across wide and narrow v
     narrow.input_with(mut app, .Key { key: ui.KeyIn.Char { ch: 'n' }, mods: ui.Mods {} }, draw_for_scene, update_for_scene)
     assert app.ctrl.store_idx == 1u8
 
-    // Exercise hover tooltip state + refresh cooldown via production update + FakeFeed
+    // StepNext/StepPrev also work while focused
     provide { FakeFeed } {
         let cmds = ui.Cmds.new<Msg>()
+        update(mut app, Msg.FocusStore { idx: 0u8 }, mut cmds)
+        assert app.ctrl.focused_idx == 0u8
+        update(mut app, Msg.StepNext, mut cmds)
+        assert app.ctrl.focused_idx == 1u8 && app.ctrl.store_idx == 1u8
+        update(mut app, Msg.StepPrev, mut cmds)
+        assert app.ctrl.focused_idx == 0u8 && app.ctrl.store_idx == 0u8
+        update(mut app, Msg.FocusStore { idx: 0u8 }, mut cmds)
+        assert app.ctrl.focused_idx == UNFOCUSED
+
+        // Exercise hover tooltip state + refresh cooldown + manual refresh throttling + Tick
         update(mut app, Msg.HoverStoreBar { store_idx: 0u8, bar_idx: 1i16 }, mut cmds)
         assert app.hover_store_idx == 0u8 && app.hover_store_bar == 1i16
         update(mut app, Msg.HoverAiBar { bar_idx: 2i16 }, mut cmds)
         assert app.hover_ai_bar == 2i16
         update(mut app, Msg.Refresh, mut cmds)
         assert app.ctrl.phase == 1u8 && app.ctrl.sync_throttled
+        // Second refresh while throttled is rejected even after complete_ok
+        assert app.ctrl.complete_ok(app.ctrl.active_token, 2u8)
+        assert app.ctrl.sync_throttled
+        update(mut app, Msg.ManualRefresh, mut cmds)
+        assert app.ctrl.phase == 2u8
+        update(mut app, Msg.ExpireCooldown, mut cmds)
+        assert !app.ctrl.sync_throttled
+        update(mut app, Msg.ManualRefresh, mut cmds)
+        assert app.ctrl.phase == 1u8 && app.ctrl.sync_throttled
         update(mut app, Msg.ExpireCooldown, mut cmds)
         assert !app.ctrl.sync_throttled && app.ctrl.phase == 2u8
+
+        let rev_before = app.ui_rev
+        update(mut app, Msg.Tick, mut cmds)
+        assert app.ui_rev == rev_before + 1u64
+    }
+}
+
+test "dense 200-bar dashboard renders with zero CanvasOverflow and clean ui.audit_frame_panes" {
+    let app = sample_app_for_test()
+    let dense_bars: Vec<charts.ChartPoint> = []
+    let dense_prev: Vec<charts.ChartPoint> = []
+    for i in 0u64..200u64 {
+        let d = charts.add_days_iso("2026-06-01", i.to_i64())
+        let pd = charts.add_days_iso("2025-11-01", i.to_i64())
+        let v = (500.0 + ((i * 37u64) % 12000u64).to_f64())
+        dense_bars.push(charts.ChartPoint { date: d, value: v })
+        dense_prev.push(charts.ChartPoint { date: pd, value: v * 0.9 })
+    }
+    app.shopify.stores[0].bars = dense_bars
+    app.shopify.stores[0].prev_bars = dense_prev
+
+    let w: f32 = 1280.0
+    let h: f32 = 800.0
+    let sc = ui.Scene.open<Msg>(2048u64, w, h)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(app, mut sh, ui.OutlineText {}, draw_for_scene)
+
+    let findings = ui.lint_layout(sc, ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, w, h),
+        check_viewport_read: false,
+        check_text_below_6pt: true,
+    })
+    for f in findings {
+        assert !(f.rule is .CanvasOverflow | .DuplicateSiblingKey | .TextBelow6pt | .ZeroSizeInteractive)
+    }
+
+    // Encode GPU buffers and run ui.audit_frame_panes with measured text advances (TextOverflow check)
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(sc.slab.v.decl, sc.slab.shown)
+    ui.engine.encode_gpu(sc.slab.v.decl, sc.slab.shown, .Dark, mut fb)
+    let ot = ui.OutlineText {}
+    let advs: Vec<f32> = Vec.with_capacity<f32>(fb.runs.len())
+    for ri in 0u64..fb.runs.len() {
+        let tr = fb.runs[ri]
+        let m = ui.engine.TextSystem.line(ot, ui.Font { face: tr.face, size_pt: tr.size_milli.to_f32() / 16.0 }, fb.text, tr.byte_off, tr.byte_len)
+        advs.push(m.w)
+    }
+    let warns: Vec<ui.AuditWarning> = []
+    ui.audit_frame_panes(
+        fb,
+        [],
+        advs.view_of(),
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        ui.AuditConfig { viewport: ui.Rect.new(0.0, 0.0, w, h), check_all_text_runs: true },
+        mut warns,
+    )
+    for wn in warns {
+        assert !(wn.kind is ui.AuditKind.TextOverflow | ui.AuditKind.NonFiniteDraw | ui.AuditKind.ZeroSizeDraw)
     }
 }
 
@@ -405,7 +621,7 @@ test "property-based layout audit: zero canvas overflow or duplicate IDs across 
         let sc = ui.Scene.open<Msg>(2048u64, w, h)
         let sh = ui.FakeShell {}
         let _ = sc.step_with(app, mut sh, ui.OutlineText {}, draw_for_scene)
-        let findings = ui.lint_layout_frame(sc, ui.engine.FrameBuffers.new(), ui.LayoutLintConfig {
+        let findings = ui.lint_layout(sc, ui.LayoutLintConfig {
             viewport: ui.Rect.new(0.0, 0.0, w, h),
             check_viewport_read: false,
             check_text_below_6pt: true,

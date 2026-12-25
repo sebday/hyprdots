@@ -198,28 +198,11 @@ pub fn parse_theme_json(text: str, move base: Palette) -> Palette {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn eq_ascii_ci(a: str, upper_lit: str) -> bool {
-    let s = a.trim()
-    if s.len() != upper_lit.len() { return false }
-    let i: u64 = 0u64
-    while i < s.len() {
-        let b = s.byte(i)
-        let u = if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
-        if u != upper_lit.byte(i) { return false }
-        i += 1u64
-    }
-    true
-}
-
-@budget(max_heap_allocs: 0)
-pub fn store_color(key: str, index: u64, p: Palette) -> ui.Color {
-    if eq_ascii_ci(key, "TGS") { return p.blue }
-    if eq_ascii_ci(key, "IN") { return p.green }
-    if eq_ascii_ci(key, "DIY") { return p.cyan }
+pub fn store_color(_key: str, index: u64, p: Palette) -> ui.Color {
     let slot = index % 5u64
-    if slot == 0u64 { return p.cyan }
+    if slot == 0u64 { return p.blue }
     if slot == 1u64 { return p.green }
-    if slot == 2u64 { return p.blue }
+    if slot == 2u64 { return p.cyan }
     if slot == 3u64 { return p.yellow }
     p.magenta
 }

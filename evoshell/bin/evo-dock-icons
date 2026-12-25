@@ -12,7 +12,8 @@ import tomllib
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-PINS_PATH = SCRIPT_DIR.parent / "modules" / "dock" / "pins.json"
+USER_PINS_PATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "evoshell" / "pins.json"
+DEFAULT_PINS_PATH = SCRIPT_DIR.parent / "modules" / "dock" / "pins.json"
 CUSTOM_ICONS_DIR = SCRIPT_DIR.parent / "modules" / "dock" / "icons"
 OUT_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "evo-icons" / "dock"
 TOML = Path(os.environ.get("EVOSHELL_THEME_COLORS", Path.home() / ".themes" / "current" / "colors.toml"))
@@ -159,6 +160,28 @@ def duotone_channel(shadow, mid, highlight):
     )
 
 
+def is_bilevel_icon(ffmpeg, raster):
+    try:
+        raw = subprocess.check_output(
+            [ffmpeg, "-v", "error", "-i", raster, "-vf", "scale=64:64,format=rgba", "-f", "rawvideo", "-pix_fmt", "rgba", "-"],
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    opaque = 0
+    extreme = 0
+    mid = 0
+    for i in range(0, len(raw), 4):
+        if raw[i + 3] < 128:
+            continue
+        opaque += 1
+        g = (raw[i] * 299 + raw[i + 1] * 587 + raw[i + 2] * 114) // 1000
+        if g < 24 or g > 231:
+            extreme += 1
+        elif 48 <= g <= 208:
+            mid += 1
+    return opaque > 0 and (extreme / opaque) >= 0.85 and (mid / opaque) <= 0.08
+
+
 def render_duotone(source, dest, shadow, mid, highlight):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -178,9 +201,15 @@ def render_duotone(source, dest, shadow, mid, highlight):
         )
         raster = tmp_path
     try:
-        r_expr = duotone_channel(shadow[0], mid[0], highlight[0])
-        g_expr = duotone_channel(shadow[1], mid[1], highlight[1])
-        b_expr = duotone_channel(shadow[2], mid[2], highlight[2])
+        if is_bilevel_icon(ffmpeg, raster):
+            # Pure black/white icons have no midtones; map white straight to icon_highlight.
+            r_expr = f"{shadow[0]}+({mid[0]}-{shadow[0]})*val/255"
+            g_expr = f"{shadow[1]}+({mid[1]}-{shadow[1]})*val/255"
+            b_expr = f"{shadow[2]}+({mid[2]}-{shadow[2]})*val/255"
+        else:
+            r_expr = duotone_channel(shadow[0], mid[0], highlight[0])
+            g_expr = duotone_channel(shadow[1], mid[1], highlight[1])
+            b_expr = duotone_channel(shadow[2], mid[2], highlight[2])
         graph = (
             f"format=rgba,split[rgb][a];"
             f"[rgb]format=gray,format=rgb24,lutrgb=r='{r_expr}':g='{g_expr}':b='{b_expr}'[duo];"
@@ -197,7 +226,7 @@ def render_duotone(source, dest, shadow, mid, highlight):
 
 
 def stamp_for(colors, pins_text, sources):
-    lines = ["v3-ffmpeg-alpha"] + [hex_of(colors[key]) for key in ("background", "icon_highlight", "foreground")]
+    lines = ["v4-ffmpeg-alpha-bilevel"] + [hex_of(colors[key]) for key in ("background", "icon_highlight", "foreground")]
     lines.append(pins_text)
     for icon_name, source in sources:
         mtime = os.path.getmtime(source) if source else 0
@@ -208,12 +237,14 @@ def stamp_for(colors, pins_text, sources):
 def main():
     if not TOML.is_file():
         die(f"no colours at {TOML}")
-    if not PINS_PATH.is_file():
-        die(f"no pins at {PINS_PATH}")
+    pins_path = USER_PINS_PATH if USER_PINS_PATH.is_file() else DEFAULT_PINS_PATH
+    if not pins_path.is_file():
+        die(f"no pins at {pins_path}")
     colors = read_colors(TOML)
-    pins = json.loads(PINS_PATH.read_text() or "[]")
+    pins_text = pins_path.read_text()
+    pins = json.loads(pins_text or "[]")
     if not isinstance(pins, list):
-        die(f"pins are not a list: {PINS_PATH}")
+        die(f"pins are not a list: {pins_path}")
     entries = desktop_entries()
     planned = []
     missing = []
@@ -227,7 +258,7 @@ def main():
             missing.append(f"no icon file for {entry['icon']}")
         planned.append((entry["icon"], source))
 
-    digest = stamp_for(colors, PINS_PATH.read_text(), planned)
+    digest = stamp_for(colors, pins_text, planned)
     stamp_path = OUT_DIR / ".stamp"
     index_path = OUT_DIR / "index.json"
     if stamp_path.is_file() and stamp_path.read_text().strip() == digest and index_path.is_file():

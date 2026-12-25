@@ -66,9 +66,7 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
         if s.github.dirty_repos.len() == 0u64 {
             v.text("clean", "All local repositories clean", clean_txt)
         } else {
-            let lim = if s.github.dirty_repos.len() > 3u64 { 3u64 } else { s.github.dirty_repos.len() }
-            let ri: u64 = 0u64
-            while ri < lim {
+            for ri in 0u64..s.github.dirty_repos.len() {
                 let repo = s.github.dirty_repos[ri]
                 let rpath_c = repo.path.clone()
                 let both_pills = repo.dirty_count > 0 && repo.unpushed > 0
@@ -91,7 +89,6 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                         }
                     }
                 }
-                ri += 1u64
             }
         }
         theme.close_fieldset<Msg>(mut v, move g_rp, "Local repos", pal)
@@ -103,7 +100,9 @@ priv fn draw_evosync_popout(mut v: ui.View<Msg>, s: BarState) {
     let sub_st = v.style(theme.muted_style(pal, theme.TYPE_SUB))
     let st_tint = if s.evosync.paused { pal.yellow } else if s.evosync.syncing_count > 0 { pal.accent } else { pal.green }
     let name_st = v.style(theme.text_style(pal.fg, theme.TYPE_UI, true))
-    let acc_ico_st = v.style(theme.icon_style(pal.fg, theme.HEADER_ICON_PT))
+    let acc_name_st = v.style(theme.text_style(pal.fg, theme.TYPE_SUB, true))
+    let acc_sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
+    let acc_ico_st = v.style(theme.icon_style(pal.fg, theme.ICON_XL))
     let acc_n = s.evosync.accounts.len()
     let cs_sub = if acc_n == 1u64 { "1 account connected" } else { "${acc_n} accounts connected" }
     let (sz_num, sz_unit) = format_storage_parts(s.evosync.synced_bytes)
@@ -169,8 +168,8 @@ priv fn draw_evosync_popout(mut v: ui.View<Msg>, s: BarState) {
                         v.row("al", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center }) { mut v =>
                             v.text("ic", "󰕓", acc_ico_st)
                             v.col("at", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                                v.text("em", if a.email.len() > 0u64 { a.email.clone() } else { a.name.clone() }, name_st)
-                                v.text("fr", sub_txt, sub_st)
+                                v.text("em", if a.email.len() > 0u64 { a.email.clone() } else { a.name.clone() }, acc_name_st)
+                                v.text("fr", sub_txt, acc_sub_st)
                             }
                         }
                         v.row("ac", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
@@ -221,7 +220,7 @@ priv fn draw_secmon_popout(mut v: ui.View<Msg>, s: BarState) {
                 theme.panel_header_left<Msg>(mut v, "hl", "󰒃", "Security", sec_sub, pal)
             }
             v.row("hr", ui.Box { w: .Hug, h: .Hug, gap: theme.CARD_GAP, align: .Center }) { mut v =>
-                theme.action_btn<Msg>(mut v, "open_sec", "Report", Msg.OpenUrl { url: s.secmon.report_url.clone() }, pal)
+                theme.action_btn<Msg>(mut v, "open_sec", "Review", Msg.OpenSecmonAgent, pal)
                 theme.panel_header_badge<Msg>(mut v, "badge", "${open_total}", if s.secmon.severe_count > 0 { pal.urgent } else { pal.accent }, pal)
             }
         }

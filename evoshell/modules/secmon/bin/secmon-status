@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# secmon summary for the evo.secmon bar widget, fetched from monitor.day.technology.
+# secmon summary for the evo.secmon bar widget, fetched from MONITOR_URL.
 # Opening the panel publishes current engine findings over SSH, then reads the monitor API.
 # Baseline accept remains over SSH for interactive/engine baseline commits.
 set -euo pipefail
@@ -53,7 +53,8 @@ cmd_status() {
 
 # Publish current findings without a collector run, so the panel can show accepts immediately.
 cmd_publish() {
-  local host=${1:-zotac}
+  local def_host="${SECMON_HOST:-$(_evo_env_lookup SECMON_HOST 2>/dev/null || hostname)}"
+  local host=${1:-$def_host}
   [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { /usr/bin/jq -nc '{ok:false, error:"Invalid secmon host"}'; return 1; }
   if ! timeout 60 ssh -o BatchMode=yes -o ConnectTimeout=5 -- "$host" "secmon publish" >/dev/null 2>&1; then
     /usr/bin/jq -nc '{ok:false, error:"Couldn'\''t publish secmon findings"}'
@@ -64,7 +65,8 @@ cmd_publish() {
 
 # Accept the latest snapshot as the baseline for each named target.
 cmd_accept() {
-  local host=${1:-zotac} t failed=()
+  local def_host="${SECMON_HOST:-$(_evo_env_lookup SECMON_HOST 2>/dev/null || hostname)}"
+  local host=${1:-$def_host} t failed=()
   shift || true
   [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { /usr/bin/jq -nc '{ok:false, error:"Invalid secmon host"}'; return 1; }
   for t in "$@"; do

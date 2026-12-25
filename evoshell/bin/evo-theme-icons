@@ -361,9 +361,9 @@ activate_theme_icons() {
         return 1
     }
 
-    # Dock icons are a small duotone of the pinned brand art. Always refresh;
-    # the script no-ops when the colours and sources are unchanged.
-    "$SCRIPT_DIR/evo-dock-icons" || true
+    # Dock icons are a small duotone of the pinned brand art; run detached so
+    # theme switches never wait on ffmpeg/python when the icon set is cached.
+    ( "$SCRIPT_DIR/evo-dock-icons" >/dev/null 2>&1 || true ) &
 
     if ! icon_cache_ready "$slug"; then
         # Adwaita is a small set, so the theme switch can wait for the recolour.

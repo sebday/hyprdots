@@ -121,14 +121,14 @@ promote_theme() {
     mv "$NEXT_PATH" "$CURRENT_PATH"
     STAGING_DIR=""
     if [[ -d "$prev" ]]; then
-        ( rm -rf "$prev" ) &
+        setsid -f rm -rf "$prev" >/dev/null 2>&1 </dev/null
     fi
     theme_timing_step "promote_theme done"
 }
 
 activate_theme() {
     local wallpaper_path="${1:-}"
-    local theme_slug
+    local theme_name="${2:-}"
     local wallpaper
 
     if [ -n "$wallpaper_path" ]; then
@@ -136,50 +136,50 @@ activate_theme() {
     else
         wallpaper=$(themes_default_wallpaper || true)
     fi
+
+    # Launch all consumers in parallel right after promote_theme so Wallpaper, Hyprland,
+    # Evoshell, Ghostty, GTK/icons, and external apps all start updating immediately (~35ms).
+    local pids=()
     if [ -n "$wallpaper" ]; then
         local state="${EVOSHELL_STATE}/wallpaper" cur=""
         [ -f "$state" ] && cur=$(tr -d '\n' < "$state")
         if [ "$wallpaper" != "$cur" ]; then
-            theme_timing_step "activate wallpaper"
-            "$SCRIPT_DIR/_ipc" evo.sys.wallpaper set "$wallpaper" >/dev/null 2>&1 || true
-            theme_timing_step "activate wallpaper done"
+            "$SCRIPT_DIR/_ipc" evo.sys.wallpaper set "$wallpaper" >/dev/null 2>&1 &
+            pids+=($!)
         fi
     fi
 
-    theme_timing_step "activate install_manifest"
     install_theme_manifest
-    theme_timing_step "activate hypr_border"
-    themes_apply_hypr_border
-    theme_timing_step "activate hypr_border done"
-    theme_timing_step "activate hypr_titlebars"
-    themes_apply_hypr_titlebars
-    theme_timing_step "activate hypr_titlebars done"
-    theme_timing_step "activate theme.json"
-    themes_sync_evo_shell
-    theme_timing_step "activate theme.json done"
-    theme_timing_step "activate brave"
-    themes_apply_brave_chrome
-    theme_timing_step "activate brave done"
-    theme_timing_step "activate gtk_files"
-    activate_gtk_files
-    theme_timing_step "activate gtk_gsettings"
-    themes_gtk_gsettings_force_reload "current"
-    themes_sync_color_scheme
-    theme_timing_step "activate gtk_font"
-    "$SCRIPT_DIR/evo-font" apply-gtk
-    theme_timing_step "activate gtk_gsettings done"
-    theme_timing_step "activate ghostty"
-    themes_reload_ghostty
-
-    theme_timing_step "activate obsidian"
-    themes_sync_obsidian_modular
+    themes_apply_hypr_border &
+    pids+=($!)
+    themes_apply_hypr_titlebars &
+    pids+=($!)
+    themes_sync_evo_shell &
+    pids+=($!)
+    themes_reload_ghostty &
+    pids+=($!)
     pkill -SIGUSR2 btop 2>/dev/null || true
-
-    theme_timing_step "activate cursor"
-    "$SCRIPT_DIR/evo-theme-cursor" apply
-
-    theme_timing_step "activate webthemes"
-    webthemes_sync
+    (
+        if [[ -n "$theme_name" ]]; then
+            "$SCRIPT_DIR/evo-theme-icons" activate "$theme_name" || true
+        fi
+        activate_gtk_files
+        themes_gtk_gsettings_force_reload "current"
+        themes_sync_color_scheme
+        themes_refresh_thunar_location_bar
+    ) &
+    pids+=($!)
+    themes_apply_brave_chrome &
+    pids+=($!)
+    themes_sync_obsidian_modular &
+    pids+=($!)
+    ( "$SCRIPT_DIR/evo-theme-cursor" apply || true ) &
+    pids+=($!)
+    ( webthemes_sync || true ) &
+    pids+=($!)
+    ( "$SCRIPT_DIR/evo-theme-grok-bot" apply || true ) &
+    pids+=($!)
+    for _p in "${pids[@]}"; do wait "$_p" || true; done
 
     theme_timing_step "activate done"
 }
@@ -212,13 +212,7 @@ apply_theme() {
     promote_theme
     theme_timing_step "build+promote done"
 
-    # Link the new icon palette before GTK colours change, and keep the
-    # theme lock until that reload is dispatched.
-    theme_timing_step "activate icons"
-    "$SCRIPT_DIR/evo-theme-icons" activate "$theme_name"
-    theme_timing_step "activate icons done"
-
-    activate_theme "$wallpaper_path"
+    activate_theme "$wallpaper_path" "$theme_name"
     theme_timing_step "activate_theme returned"
     flock -u 9
     exec 9>&-

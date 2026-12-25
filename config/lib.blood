@@ -21,10 +21,12 @@ pub struct Paths {
     pub theme_dir: str,
 }
 
+pub const DEFAULT_MONITOR_URL: str = ""
+
 pub fn default_shopify() -> ShopifyConfig {
     ShopifyConfig {
-        api_url: "https://data.day.marketing",
-        timezone: "Europe/London",
+        api_url: "",
+        timezone: "UTC",
         poll_interval_min: 5,
         stores: [],
     }
@@ -46,8 +48,7 @@ pub fn store_key_ok(key: str) -> bool {
     if !first_ok {
         return false
     }
-    let i: u64 = 1u64
-    while i < n {
+    for i in 1u64..n {
         let b = key.byte(i)
         let ok = (b >= 48u8 && b <= 57u8)
             || (b >= 65u8 && b <= 90u8)
@@ -56,17 +57,17 @@ pub fn store_key_ok(key: str) -> bool {
         if !ok {
             return false
         }
-        i += 1u64
     }
     true
 }
 
 priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
+    let end = if hi < s.len() { hi } else { s.len() }
     let out = ""
-    let i = lo
-    while i < hi && i < s.len() {
-        out.push_byte(s.byte(i))
-        i += 1u64
+    if lo < end {
+        for i in lo..end {
+            out.push_byte(s.byte(i))
+        }
     }
     out
 }
@@ -88,13 +89,11 @@ pub fn sanitize_https_url(raw: str) -> str {
 
 pub fn strip_spaces(raw: str) -> str {
     let out = ""
-    let i: u64 = 0u64
-    while i < raw.len() {
+    for i in 0u64..raw.len() {
         let b = raw.byte(i)
         if b < 128u8 && b != 32u8 && b != 9u8 && b != 10u8 && b != 13u8 {
             out.push_byte(b)
         }
-        i += 1u64
     }
     out
 }
@@ -110,6 +109,7 @@ pub fn clamp_poll_minutes(v: i64) -> i64 {
     v
 }
 
+@budget(max_heap_allocs: 0)
 priv fn utf8_seq_len(lead: u8) -> u64 {
     if lead < 0x80u8 { return 1u64 }
     if lead >= 0xC2u8 && lead <= 0xDFu8 { return 2u64 }
@@ -118,43 +118,59 @@ priv fn utf8_seq_len(lead: u8) -> u64 {
     0u64
 }
 
+@budget(max_heap_allocs: 0)
+priv fn utf8_seq_valid(src: str, at: u64, need: u64) -> bool {
+    if need < 2u64 || at + need > src.len() {
+        return false
+    }
+    let b0 = src.byte(at)
+    let b1 = src.byte(at + 1u64)
+    if (b1 & 0xC0u8) != 0x80u8 {
+        return false
+    }
+    if need == 3u64 {
+        if b0 == 0xE0u8 && b1 < 0xA0u8 { return false }
+        if b0 == 0xEDu8 && b1 > 0x9Fu8 { return false }
+        if (src.byte(at + 2u64) & 0xC0u8) != 0x80u8 { return false }
+    } else if need == 4u64 {
+        if b0 == 0xF0u8 && b1 < 0x90u8 { return false }
+        if b0 == 0xF4u8 && b1 > 0x8Fu8 { return false }
+        if (src.byte(at + 2u64) & 0xC0u8) != 0x80u8 { return false }
+        if (src.byte(at + 3u64) & 0xC0u8) != 0x80u8 { return false }
+    }
+    true
+}
+
 pub fn plain_text(raw: str, max_len: u64) -> str {
+    if max_len == 0u64 {
+        return ""
+    }
+    let src = std.text.trim_view(raw)
     let buf: Vec<u8> = []
     let i: u64 = 0u64
-    let n = raw.len()
-    while i < n && buf.len() < max_len {
-        let b = raw.byte(i)
+    let scalars: u64 = 0u64
+    let n = src.len()
+    while i < n && scalars < max_len {
+        let b = src.byte(i)
         if b < 0x80u8 {
             if b >= 32u8 && b != 127u8 {
                 buf.push(b)
+                scalars += 1u64
             } else if b == 9u8 || b == 10u8 || b == 13u8 {
                 buf.push(32u8)
+                scalars += 1u64
             }
             i += 1u64
         } else {
             let need = utf8_seq_len(b)
-            if need >= 2u64 && i + need <= n && buf.len() + need <= max_len {
-                let valid = true
-                let k: u64 = 1u64
-                while k < need {
-                    if (raw.byte(i + k) & 0xC0u8) != 0x80u8 {
-                        valid = false
-                        break
-                    }
-                    k += 1u64
+            if utf8_seq_valid(src, i, need) {
+                for j in 0u64..need {
+                    buf.push(src.byte(i + j))
                 }
-                if valid {
-                    let j: u64 = 0u64
-                    while j < need {
-                        buf.push(raw.byte(i + j))
-                        j += 1u64
-                    }
-                    i += need
-                } else {
-                    i += 1u64
-                }
+                scalars += 1u64
+                i += need
             } else {
-                break
+                i += 1u64
             }
         }
     }
@@ -163,10 +179,7 @@ pub fn plain_text(raw: str, max_len: u64) -> str {
     } catch {
         std.Malformed { .. } => .None,
     }
-    match decoded {
-        .Some(s) => s.trim(),
-        .None => "",
-    }
+    if decoded is .Some(s) { s.trim() } else { "" }
 }
 
 pub fn parse_shopify_overlay(move base: ShopifyConfig, json_text: str) -> ShopifyConfig {
@@ -175,84 +188,57 @@ pub fn parse_shopify_overlay(move base: ShopifyConfig, json_text: str) -> Shopif
     } catch {
         std.json.Bad { .. } => return move base,
     }
-    let shop = match parsed.get_view("shopify") {
-        .Some(v) => v,
-        .None => return move base,
+    let .Some(shop) = parsed.get_view("shopify") else {
+        return move base
     }
     let api_url = base.api_url.clone()
-    match shop.get_view("apiUrl") {
-        .Some(v) => {
-            match v.as_str() {
-                .Some(s) => {
-                    let clean = sanitize_https_url(s)
-                    if clean.len() > 0u64 {
-                        api_url = clean
-                    }
-                },
-                .None => {},
+    if shop.get_view("apiUrl") is .Some(v) {
+        if v.as_str() is .Some(s) {
+            let clean = sanitize_https_url(s)
+            if clean.len() > 0u64 {
+                api_url = clean
             }
-        },
-        .None => {},
+        }
     }
     let timezone = base.timezone.clone()
-    match shop.get_view("timezone") {
-        .Some(v) => {
-            match v.as_str() {
-                .Some(s) => {
-                    let clean = strip_spaces(s)
-                    if clean.len() > 0u64 && clean.len() <= 64u64 {
-                        timezone = clean
-                    }
-                },
-                .None => {},
+    if shop.get_view("timezone") is .Some(v) {
+        if v.as_str() is .Some(s) {
+            let clean = strip_spaces(s)
+            if clean.len() > 0u64 && clean.len() <= 64u64 {
+                timezone = clean
             }
-        },
-        .None => {},
+        }
     }
     let poll_min = base.poll_interval_min
-    match shop.get_view("pollIntervalMinutes") {
-        .Some(v) => {
-            match v.as_i64() {
-                .Some(n) => {
-                    poll_min = clamp_poll_minutes(n)
-                },
-                .None => {},
-            }
-        },
-        .None => {},
+    if shop.get_view("pollIntervalMinutes") is .Some(v) {
+        if v.as_i64() is .Some(n) {
+            poll_min = clamp_poll_minutes(n)
+        }
     }
     let stores = base.stores.clone()
-    match shop.get_view("stores") {
-        .Some(arr) => {
-            if arr.is_array() {
-                let next: Vec<StoreConfig> = []
-                let n = arr.len()
-                let limit = if n > 16u64 { 16u64 } else { n }
-                let i: u64 = 0u64
-                while i < limit {
-                    match arr.at_view(i) {
-                        .Some(item) => {
-                            let k = match item.get_view("key") {
-                                .Some(kv) => plain_text(kv.as_str() ?? "", 64u64),
-                                .None => "",
-                            }
-                            if store_key_ok(k) {
-                                let t = match item.get_view("title") {
-                                    .Some(tv) => plain_text(tv.as_str() ?? "", 80u64),
-                                    .None => "",
-                                }
-                                let title = if t.len() > 0u64 { t } else { k.clone() }
-                                next.push(StoreConfig { key: k, title })
-                            }
-                        },
-                        .None => {},
-                    }
-                    i += 1u64
+    if shop.get_view("stores") is .Some(arr) && arr.is_array() {
+        let next: Vec<StoreConfig> = []
+        let n = arr.len()
+        let limit = if n > 16u64 { 16u64 } else { n }
+        for i in 0u64..limit {
+            if arr.at_view(i) is .Some(item) {
+                let k = if item.get_view("key") is .Some(kv) {
+                    plain_text(kv.as_str() ?? "", 64u64)
+                } else {
+                    ""
                 }
-                stores = next
+                if store_key_ok(k) {
+                    let t = if item.get_view("title") is .Some(tv) {
+                        plain_text(tv.as_str() ?? "", 80u64)
+                    } else {
+                        ""
+                    }
+                    let title = if t.len() > 0u64 { t } else { k.clone() }
+                    next.push(StoreConfig { key: k, title })
+                }
             }
-        },
-        .None => {},
+        }
+        stores = next
     }
     ShopifyConfig {
         api_url,
@@ -262,25 +248,43 @@ pub fn parse_shopify_overlay(move base: ShopifyConfig, json_text: str) -> Shopif
     }
 }
 
+priv fn env_nonempty(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(v) && v.len() > 0u64 {
+        .Some(v)
+    } else {
+        .None
+    }
+}
+
 pub fn load_paths() -> Paths needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "/home/seb"
-    let evoshell_root = match std.sys.Env.var("EVOSHELL_ROOT") {
-        .Some(v) => if v.len() > 0u64 { v } else { "${home}/Projects/evoshell/evoshell" },
-        .None => "${home}/Projects/evoshell/evoshell",
-    }
-    let config_dir = match std.sys.Env.var("EVOSHELL_CONFIG") {
-        .Some(v) => if v.len() > 0u64 { v } else { "${home}/.config/evoshell" },
-        .None => "${home}/.config/evoshell",
-    }
-    let state_dir = match std.sys.Env.var("EVOSHELL_STATE") {
-        .Some(v) => if v.len() > 0u64 { v } else { "${home}/.local/state/evoshell" },
-        .None => "${home}/.local/state/evoshell",
-    }
-    let cache_dir = match std.sys.Env.var("EVOSHELL_CACHE") {
-        .Some(v) => if v.len() > 0u64 { v } else { "${home}/.cache/evoshell" },
-        .None => "${home}/.cache/evoshell",
-    }
-    let theme_dir = "${home}/.themes/current"
+    let home = env_nonempty("HOME") ?? ""
+    let evoshell_root = env_nonempty("EVOSHELL_ROOT")
+        ?? (if home.len() > 0u64 { "${home}/Projects/evoshell/evoshell" } else { "" })
+    let config_dir = env_nonempty("EVOSHELL_CONFIG")
+        ?? (if env_nonempty("XDG_CONFIG_HOME") is .Some(x) {
+            "${x}/evoshell"
+        } else if home.len() > 0u64 {
+            "${home}/.config/evoshell"
+        } else {
+            ""
+        })
+    let state_dir = env_nonempty("EVOSHELL_STATE")
+        ?? (if env_nonempty("XDG_STATE_HOME") is .Some(x) {
+            "${x}/evoshell"
+        } else if home.len() > 0u64 {
+            "${home}/.local/state/evoshell"
+        } else {
+            ""
+        })
+    let cache_dir = env_nonempty("EVOSHELL_CACHE")
+        ?? (if env_nonempty("XDG_CACHE_HOME") is .Some(x) {
+            "${x}/evoshell"
+        } else if home.len() > 0u64 {
+            "${home}/.cache/evoshell"
+        } else {
+            ""
+        })
+    let theme_dir = if home.len() > 0u64 { "${home}/.themes/current" } else { "" }
     Paths {
         home,
         evoshell_root,
@@ -291,7 +295,37 @@ pub fn load_paths() -> Paths needs { std.sys.Env } {
     }
 }
 
+pub fn load_monitor_url() -> str needs { std.sys.Env, std.sys.Fs } {
+    if env_nonempty("MONITOR_URL") is .Some(raw) {
+        let clean = sanitize_https_url(raw)
+        if clean.len() > 0u64 {
+            return clean
+        }
+    }
+    let xdg = env_nonempty("XDG_CONFIG_HOME") ?? (match env_nonempty("HOME") {
+        .Some(h) => "${h}/.config",
+        .None => "",
+    })
+    if xdg.len() > 0u64 {
+        if read_optional_file("${xdg}/environment.d/evoshell.conf") is .Some(txt) {
+            for line in txt.lines() {
+                let t = line.trim()
+                if t.starts_with("MONITOR_URL=") {
+                    let clean = sanitize_https_url(t[12u64..t.len()])
+                    if clean.len() > 0u64 {
+                        return clean
+                    }
+                }
+            }
+        }
+    }
+    DEFAULT_MONITOR_URL
+}
+
 priv fn read_optional_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    if path.len() == 0u64 {
+        return .None
+    }
     try {
         .Some(std.sys.Fs.read_text(path)?)
     } catch {
@@ -299,23 +333,33 @@ priv fn read_optional_file(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
-pub fn load_shopify(p: Paths) -> ShopifyConfig needs { std.sys.Fs } {
+pub fn load_shopify(p: Paths) -> ShopifyConfig needs { std.sys.Fs, std.sys.Env } {
     let cfg = default_shopify()
-    match read_optional_file("${p.evoshell_root}/shell.json") {
-        .Some(default_txt) => {
-            if default_txt.len() > 0u64 {
-                cfg = parse_shopify_overlay(move cfg, default_txt)
-            }
-        },
-        .None => {},
+    if p.evoshell_root.len() > 0u64 {
+        if read_optional_file("${p.evoshell_root}/shell.json") is .Some(default_txt) && default_txt.len() > 0u64 {
+            cfg = parse_shopify_overlay(move cfg, default_txt)
+        }
     }
-    match read_optional_file("${p.config_dir}/shell.json") {
-        .Some(user_txt) => {
-            if user_txt.len() > 0u64 {
-                cfg = parse_shopify_overlay(move cfg, user_txt)
+    if p.config_dir.len() > 0u64 {
+        if read_optional_file("${p.config_dir}/shell.json") is .Some(user_txt) && user_txt.len() > 0u64 {
+            cfg = parse_shopify_overlay(move cfg, user_txt)
+        }
+    }
+    if cfg.api_url.len() == 0u64 {
+        if env_nonempty("ECOMMERCE_API_URL") is .Some(v) {
+            let clean = sanitize_https_url(v)
+            if clean.len() > 0u64 {
+                cfg.api_url = clean
             }
-        },
-        .None => {},
+        }
+    }
+    if cfg.api_url.len() == 0u64 {
+        if env_nonempty("CLOUD_STORE_URL") is .Some(v) {
+            let clean = sanitize_https_url(v)
+            if clean.len() > 0u64 {
+                cfg.api_url = clean
+            }
+        }
     }
     cfg
 }

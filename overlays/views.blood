@@ -6,12 +6,16 @@ pub enum Msg {
     PowerRun { idx: u64 }
     DockSelect { idx: u64 }
     DockLaunch { idx: u64 }
+    DockDragStart { id: str }
+    DockDragMove { id: str, dx: f32 }
+    DockDragEnd { id: str, launch: bool }
     ClipSetTab { tab: u8 }
     ClipCopy { id: str }
     ClipDelete { id: str }
     ClipClear
     EmojiCopy { glyph: str }
     RunnerRun { idx: u64 }
+    RunnerTogglePin { idx: u64 }
     StartAction { action: str }
     MenuSetTab { tab: u8 }
     MenuApplyTheme { name: str }
@@ -54,11 +58,15 @@ pub struct OverlayUiState {
     pub power_sel: u64,
 
     // Dock overlay
+    pub pinned_ids: Vec<str>,
     pub dock_apps: Vec<DesktopApp>,
     pub dock_filter: str,
     pub dock_sel: u64,
     pub dock_imgs: Vec<Option<ui.ImageId>>,
     pub dock_img_paths: Vec<str>,
+    pub dock_drag_id: str,
+    pub dock_drag_origin: u64,
+    pub dock_drag_moved: bool,
 
     // Clipboard & Emoji overlay
     pub clip_tab: u8,
@@ -102,6 +110,8 @@ pub struct OverlayUiState {
     // Notifications & Wallpaper
     pub notifs: NotifQueue,
     pub notif_output: str,
+    pub notif_pos: str,
+    pub notif_align: str,
     pub wallpaper_path: str,
     pub wallpaper_rev: u64,
     pub polkit: PolkitPromptState,
@@ -220,25 +230,45 @@ pub fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
                     let app_idx = shown[si]
                     let app = s.dock_apps[app_idx]
                     let hot = (si == s.dock_sel)
+                    let dragging = s.dock_drag_id.len() > 0u64 && s.dock_drag_id == app.id
                     let cell_st = v.style(ui.Style {
                         pad: ui.Insets.xy(4.0, 6.0),
                         radius: theme.RADIUS_MD,
-                        bg: if hot { .Some(ui.Color.over_srgb(p.bg, p.accent, 0.22)) } else { .None },
+                        bg: if dragging {
+                            .Some(ui.Color.over_srgb(p.bg, p.accent, 0.30))
+                        } else if hot {
+                            .Some(ui.Color.over_srgb(p.bg, p.accent, 0.22))
+                        } else {
+                            .None
+                        },
                         hover_bg: .Some(ui.Color.over_srgb(p.bg, p.fg, 0.10)),
-                        border_w: 0.0,
-                        border: .None,
+                        border_w: if dragging { 1.5 } else { 0.0 },
+                        border: if dragging { .Some(p.accent) } else { .None },
                     })
-                    let lbl_st = v.style(theme.text_style(if hot { p.accent } else { p.fg }, theme.TYPE_UI, hot))
+                    let lbl_st = v.style(theme.text_style(if hot || dragging { p.accent } else { p.fg }, theme.TYPE_UI, hot || dragging))
                     let launch_i = app_idx
-                    v.col("dk_${si}", ui.Box { style: cell_st, w: .Fixed(98.0), h: .Fixed(94.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
-                        v.on_click(Msg.DockLaunch { idx: launch_i })
+                    let drag_id = app.id.clone()
+                    let can_drag = s.dock_filter.len() == 0u64
+                    v.col("dk_${app.id}", ui.Box { style: cell_st, w: .Fixed(98.0), h: .Fixed(94.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                        if can_drag {
+                            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                                match ev.kind {
+                                    .Start => .Some(Msg.DockDragStart { id: drag_id.clone() }),
+                                    .Move => .Some(Msg.DockDragMove { id: drag_id.clone(), dx: ev.x - ev.start_x }),
+                                    .End => .Some(Msg.DockDragEnd { id: drag_id.clone(), launch: true }),
+                                    .Cancel => .Some(Msg.DockDragEnd { id: drag_id.clone(), launch: false }),
+                                }
+                            })
+                        } else {
+                            v.on_click(Msg.DockLaunch { idx: launch_i })
+                        }
                         let img_opt = if app_idx < s.dock_imgs.len() { s.dock_imgs[app_idx] } else { Option<ui.ImageId>.None }
                         match img_opt {
                             .Some(img_id) => {
                                 v.image("im", ui.Size { w: 46.0, h: 46.0 }, img_id)
                             },
                             .None => {
-                                let fb_st = v.style(theme.text_style(if hot { p.accent } else { p.fg }, 20.0, true))
+                                let fb_st = v.style(theme.text_style(if hot || dragging { p.accent } else { p.fg }, 20.0, true))
                                 let letter = if app.name.len() > 0u64 { app.name[0u64..1u64].clone() } else { "?" }
                                 v.text("fb", letter, fb_st)
                             },

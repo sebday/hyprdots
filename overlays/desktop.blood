@@ -153,7 +153,7 @@ pub fn parse_notify_toast(line: str, now_ns: u64, default_ms: u64) -> Option<Not
 
 pub fn notif_window_size(q: NotifQueue) -> (f32, f32) {
     let n = q.items.len()
-    if n == 0u64 { return (460.0, 68.0) }
+    if n == 0u64 { return (400.0, 68.0) }
     let h: f32 = 0.0
     let i: u64 = 0u64
     while i < n {
@@ -161,7 +161,7 @@ pub fn notif_window_size(q: NotifQueue) -> (f32, f32) {
         if i + 1u64 < n { h += 8.0 }
         i += 1u64
     }
-    (460.0, h + 4.0)
+    (400.0, h + 4.0)
 }
 
 pub fn draw_notifications(s: OverlayUiState, mut v: ui.View<Msg>) {
@@ -189,13 +189,13 @@ pub fn draw_notifications(s: OverlayUiState, mut v: ui.View<Msg>) {
                 }
                 v.col("ntxt", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                     v.row("nhd", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-                        v.text("sm", theme.truncate_utf8(it.summary, 32u64), v.style(theme.text_style(p.fg, theme.TYPE_TERM, true)))
+                        v.text("sm", theme.truncate_utf8(it.summary, 26u64), v.style(theme.text_style(p.fg, theme.TYPE_TERM, true)))
                         if it.app.len() > 0u64 && it.app != "evoshell" {
-                            v.text("ap", theme.truncate_utf8(it.app, 14u64), v.style(theme.muted_style(p, theme.TYPE_SUB)))
+                            v.text("ap", theme.truncate_utf8(it.app, 12u64), v.style(theme.muted_style(p, theme.TYPE_SUB)))
                         }
                     }
                     if it.body.len() > 0u64 {
-                        v.text("bd", theme.truncate_utf8(it.body, 78u64), v.style(theme.muted_style(p, theme.TYPE_UI)))
+                        v.text("bd", theme.truncate_utf8(it.body, 60u64), v.style(theme.muted_style(p, theme.TYPE_UI)))
                     }
                 }
             }

@@ -2,7 +2,11 @@
 # Open an interactive Grok session to review open secmon findings and accept intentional baseline changes.
 set -euo pipefail
 
-host=${1:-}
+host=${1:-${SECMON_HOST:-}}
+if [[ -z $host && -r "$HOME/.config/environment.d/evoshell.conf" ]]; then
+  host=$(awk -F= '/^SECMON_HOST=/ { print $2; exit }' "$HOME/.config/environment.d/evoshell.conf" | tr -d "\"'\r ")
+fi
+host=${host:-zotac}
 [[ $host =~ ^[A-Za-z0-9._-]+$ ]] || {
   printf '%s\n' "Invalid secmon host" >&2
   exit 1

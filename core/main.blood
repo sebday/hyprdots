@@ -1,7 +1,7 @@
 namespace core
 
 priv fn evoshell_bin_dir() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "/home/seb"
+    let home = std.sys.Env.var("HOME") ?? ""
     "${home}/.local/lib/evoshell/bin"
 }
 

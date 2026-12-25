@@ -2,7 +2,10 @@ namespace evodash
 
 pub enum Msg {
     Refresh
+    ManualRefresh
     FsChanged
+    Tick
+    WindowChanged
     ExpireCooldown
     StepNext
     StepPrev
@@ -13,17 +16,23 @@ pub enum Msg {
     Quit
 }
 
+priv const YAXIS_W: f32 = 48.0
+
 /// Abstract I/O capability for the dashboard so production and tests run the exact same `update`.
 pub service DashFeed {
     fn read_optional(path: str) -> Option<str>
     fn load_palette(theme_dir: str, state_dir: str) -> theme.Palette
     fn wall_ns() -> i64
-    fn trigger_refresh(paths: config.Paths)
+    fn monitor_url() -> str
+    fn trigger_refresh(paths: config.Paths, force: bool)
     fn open_url(url: str)
 }
 
-pub layer LiveFeed: DashFeed needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub layer LiveFeed: DashFeed needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
     fn read_optional(path: str) -> Option<str> {
+        if path.len() == 0u64 {
+            return .None
+        }
         try {
             .Some(std.sys.Fs.read_text(path)?)
         } catch {
@@ -39,24 +48,41 @@ pub layer LiveFeed: DashFeed needs { std.sys.Fs, std.sys.Process, std.sys.Clock 
         std.sys.Clock.wall().ns
     }
 
-    fn trigger_refresh(paths: config.Paths) {
+    fn monitor_url() -> str {
+        config.load_monitor_url()
+    }
+
+    fn trigger_refresh(paths: config.Paths, force: bool) {
+        if paths.evoshell_root.len() == 0u64 {
+            return
+        }
         let shop_script = "${paths.evoshell_root}/modules/shopify/bin/shopify-status"
         let mon_script = "${paths.evoshell_root}/modules/shopify/bin/monitor-status"
+        let cf_script = "${paths.evoshell_root}/modules/cloudflare/bin/cloudflare-status"
         let usage_script = "${paths.evoshell_root}/modules/grok/bin/cursor-usage"
+        let cf_arg = if force { "--fresh" } else { "status" }
+        let cmd = if force {
+            "bash \"$1\" refresh >/dev/null 2>&1 & bash \"$2\" refresh >/dev/null 2>&1 & bash \"$3\" \"$5\" >/dev/null 2>&1 & bash \"$4\" --force >/dev/null 2>&1 &"
+        } else {
+            "bash \"$1\" refresh >/dev/null 2>&1 & bash \"$2\" refresh >/dev/null 2>&1 & bash \"$3\" \"$5\" >/dev/null 2>&1 & bash \"$4\" >/dev/null 2>&1 &"
+        }
         proc.spawn_detached("bash", [
             "-c",
-            "bash \"$1\" refresh >/dev/null 2>&1 & bash \"$2\" refresh >/dev/null 2>&1 & bash \"$3\" >/dev/null 2>&1 &",
+            cmd,
             "_",
             shop_script,
             mon_script,
+            cf_script,
             usage_script,
+            cf_arg,
         ])
     }
 
     fn open_url(url: str) {
-        if url.starts_with("https://") {
-            proc.spawn_detached("/usr/bin/brave", ["--app=${url}"])
+        if !url.starts_with("https://") {
+            return
         }
+        proc.spawn_detached("/usr/bin/brave", ["--app=${url}"])
     }
 }
 
@@ -64,6 +90,7 @@ pub struct AppState {
     pub ctrl: DashCtrl,
     pub paths: config.Paths,
     pub cfg: config.ShopifyConfig,
+    pub monitor_url: str,
     pub pal: theme.Palette,
     pub shopify: ShopifySnapshot,
     pub monitor: MonitorSnapshot,
@@ -82,33 +109,79 @@ pub struct AppState {
     pub last_status: str,
 }
 
+@budget(max_heap_allocs: 0)
+priv fn clamp_stores_u8(len: u64) -> u8 {
+    if len > MAX_STORES.to_u64() { MAX_STORES } else { len.to_u8() }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn palette_eq(a: theme.Palette, b: theme.Palette) -> bool {
+    a.bg == b.bg
+        && a.mantle == b.mantle
+        && a.surface == b.surface
+        && a.fg == b.fg
+        && a.muted == b.muted
+        && a.accent == b.accent
+        && a.urgent == b.urgent
+        && a.green == b.green
+        && a.blue == b.blue
+        && a.yellow == b.yellow
+        && a.cyan == b.cyan
+        && a.magenta == b.magenta
+        && a.orange == b.orange
+        && a.divider == b.divider
+        && a.font_size == b.font_size
+        && a.active_opacity == b.active_opacity
+        && a.inactive_opacity == b.inactive_opacity
+        && a.corner_radius == b.corner_radius
+}
+
+@budget(max_heap_allocs: 0)
+priv fn countdown_tick_ms(s: AppState) -> i64 {
+    if !s.usage.ok {
+        return 0
+    }
+    let gem_s = if s.usage.gemini_5h_pct == 0 { reset_remain_secs(s.usage.gemini_5h_reset, s.now_ns) } else { 0 }
+    let cla_s = if s.usage.claude_5h_pct == 0 { reset_remain_secs(s.usage.claude_5h_reset, s.now_ns) } else { 0 }
+    let soonest = if gem_s > 0 && cla_s > 0 {
+        if gem_s < cla_s { gem_s } else { cla_s }
+    } else if gem_s > 0 {
+        gem_s
+    } else {
+        cla_s
+    }
+    if soonest <= 0 {
+        return 0
+    }
+    if soonest < 3600 { 1000 } else { 30000 }
+}
+
 priv fn shopify_cache_path(p: config.Paths, api_url: str) -> str {
     let slug = ""
-    let i: u64 = 0u64
-    while i < api_url.len() {
+    for i in 0u64..api_url.len() {
         let b = api_url.byte(i)
         if b == 47u8 || b == 58u8 || b == 64u8 || b == 126u8 || b == 32u8 {
             slug.push_byte(95u8)
         } else {
             slug.push_byte(b)
         }
-        i += 1u64
     }
     "${p.cache_dir}/shopify/bar/shopify-${slug}-dashboard.json"
 }
 
 pub fn load_cached_state(p: config.Paths, cfg: config.ShopifyConfig) -> AppState needs { DashFeed } {
     let pal = DashFeed.load_palette(p.theme_dir, p.state_dir)
+    let mon_url = DashFeed.monitor_url()
     let shop_raw = DashFeed.read_optional(shopify_cache_path(p, cfg.api_url)) ?? ""
     let mon_raw = DashFeed.read_optional("${p.cache_dir}/shopify/bar/monitor-status.json") ?? ""
     let cf_raw = DashFeed.read_optional("${p.cache_dir}/cloudflare/status.json") ?? ""
     let usage_raw = DashFeed.read_optional("${p.cache_dir}/cursor/panel.json") ?? ""
 
-    let shop = parse_shopify_snapshot(shop_raw)
-    let mon = parse_monitor_snapshot(mon_raw)
+    let shop = parse_shopify_snapshot_with_url(shop_raw, mon_url)
+    let mon = parse_monitor_snapshot_with_url(mon_raw, mon_url)
     let cf = parse_cloudflare_snapshot(cf_raw)
     let usage = parse_usage_snapshot(usage_raw)
-    let n = shop.stores.len().to_u8()
+    let n = clamp_stores_u8(shop.stores.len())
     let ctrl = DashCtrl.new(n)
     if n > 0u8 {
         ctrl.phase = 2u8
@@ -117,6 +190,7 @@ pub fn load_cached_state(p: config.Paths, cfg: config.ShopifyConfig) -> AppState
         ctrl,
         paths: p.clone(),
         cfg: cfg.clone(),
+        monitor_url: mon_url,
         pal,
         shopify: shop,
         monitor: mon,
@@ -141,14 +215,14 @@ priv fn reload_caches_and_theme(mut s: AppState) -> bool needs { DashFeed } {
     let changed = false
 
     let next_pal = DashFeed.load_palette(s.paths.theme_dir, s.paths.state_dir)
-    if next_pal.bg != s.pal.bg || next_pal.accent != s.pal.accent || next_pal.fg != s.pal.fg {
+    if !palette_eq(next_pal, s.pal) {
         s.pal = next_pal
         changed = true
     }
 
     let shop_raw = DashFeed.read_optional(shopify_cache_path(s.paths, s.cfg.api_url)) ?? ""
     if shop_raw.len() > 0u64 && shop_raw != s.raw_shop {
-        let parsed = parse_shopify_snapshot(shop_raw)
+        let parsed = parse_shopify_snapshot_with_url(shop_raw, s.monitor_url)
         if parsed.stores.len() > 0u64 {
             s.shopify = parsed
             s.raw_shop = shop_raw
@@ -166,7 +240,7 @@ priv fn reload_caches_and_theme(mut s: AppState) -> bool needs { DashFeed } {
 
     let mon_raw = DashFeed.read_optional("${s.paths.cache_dir}/shopify/bar/monitor-status.json") ?? ""
     if mon_raw.len() > 0u64 && mon_raw != s.raw_mon {
-        let parsed = parse_monitor_snapshot(mon_raw)
+        let parsed = parse_monitor_snapshot_with_url(mon_raw, s.monitor_url)
         if parsed.ok {
             s.monitor = parsed
             s.raw_mon = mon_raw
@@ -195,12 +269,12 @@ priv fn reload_caches_and_theme(mut s: AppState) -> bool needs { DashFeed } {
     }
 
     if changed {
-        let n = s.shopify.stores.len().to_u8()
+        let n = clamp_stores_u8(s.shopify.stores.len())
         if s.ctrl.phase == 1u8 && (n > 0u8 || s.monitor.ok) {
             let _ = s.ctrl.complete_ok(s.ctrl.active_token, n)
             s.last_status = "live"
         } else if s.ctrl.phase != 3u8 {
-            s.ctrl.store_count = n
+            s.ctrl.set_store_count(n)
         }
         s.ui_rev = s.ui_rev.wrapping_add(1u64)
     }
@@ -211,7 +285,14 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Da
     match msg {
         Msg.Refresh => {
             if s.ctrl.start_refresh() {
-                DashFeed.trigger_refresh(s.paths)
+                DashFeed.trigger_refresh(s.paths, false)
+                cmds.after(std.time.millis(15000), Msg.ExpireCooldown)
+            }
+            s.refresh_requested = false
+        },
+        Msg.ManualRefresh => {
+            if s.ctrl.start_refresh() {
+                DashFeed.trigger_refresh(s.paths, true)
                 cmds.after(std.time.millis(15000), Msg.ExpireCooldown)
             }
             s.refresh_requested = false
@@ -219,10 +300,17 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Da
         Msg.FsChanged => {
             let _ = reload_caches_and_theme(mut s)
         },
+        Msg.Tick => {
+            s.now_ns = DashFeed.wall_ns()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.WindowChanged => {
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
         Msg.ExpireCooldown => {
             s.ctrl.expire_sync_cooldown()
             if s.ctrl.phase == 1u8 {
-                let n = s.shopify.stores.len().to_u8()
+                let n = clamp_stores_u8(s.shopify.stores.len())
                 if n > 0u8 || s.monitor.ok {
                     let _ = s.ctrl.complete_ok(s.ctrl.active_token, n)
                 } else {
@@ -382,7 +470,7 @@ priv fn draw_store_section(
 
     let sec_h: ui.Sizing = if stacked { .Hug } else { .Fill }
     let chart_h: ui.Sizing = if stacked { .Hug } else { .Fill }
-    let plot_w = if pane_w - 64.0 > 140.0 { pane_w - 64.0 } else { 140.0 }
+    let plot_w = if pane_w - (YAXIS_W + 32.0) > 140.0 { pane_w - (YAXIS_W + 32.0) } else { 140.0 }
 
     v.col("store_${idx}", ui.Box { w: .Fill, h: sec_h, gap: theme.CARD_GAP }) { mut v =>
         v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP, align: .Center }) { mut v =>
@@ -399,33 +487,26 @@ priv fn draw_store_section(
             v.text("err", st.error.clone(), err_st)
         } else {
             v.row("kpis", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
-                let ci: u64 = 0u64
-                while ci < st.cards.len() {
+                for ci in 0u64..st.cards.len() {
                     draw_kpi_card(mut v, "kpi_${ci}", st.cards[ci], pal)
-                    ci += 1u64
                 }
             }
             let vals: Vec<f64> = []
             let max_v: f64 = 0.0
-            let bi: u64 = 0u64
-            while bi < st.bars.len() {
+            for bi in 0u64..st.bars.len() {
                 let bv = st.bars[bi].value
                 vals.push(bv)
                 if bv > max_v { max_v = bv }
-                bi += 1u64
             }
             let aligned = charts.weekday_align(st.bars, st.prev_bars)
             let cmp_vals: Vec<Option<f64>> = []
-            let ai: u64 = 0u64
-            while ai < aligned.len() {
-                match aligned[ai].value {
-                    .Some(pv) => {
-                        cmp_vals.push(.Some(pv))
-                        if pv > max_v { max_v = pv }
-                    },
-                    .None => cmp_vals.push(.None),
+            for ai in 0u64..aligned.len() {
+                if aligned[ai].value is .Some(pv) {
+                    cmp_vals.push(.Some(pv))
+                    if pv > max_v { max_v = pv }
+                } else {
+                    cmp_vals.push(.None)
                 }
-                ai += 1u64
             }
             let top = charts.nice_ceil(max_v, 4)
             let lbl4 = charts.axis_label(.Currency, top, st.symbol)
@@ -440,9 +521,10 @@ priv fn draw_store_section(
                 let day_s = charts.format_short_day(st.bars[hi].date)
                 let cur_s = format_revenue(st.bars[hi].value, st.symbol)
                 if hi < cmp_vals.len() {
-                    match cmp_vals[hi] {
-                        .Some(pv) => { tip_text = "${day_s}: ${cur_s} vs ${format_revenue(pv, st.symbol)}" },
-                        .None => { tip_text = "${day_s}: ${cur_s}" },
+                    if cmp_vals[hi] is .Some(pv) {
+                        tip_text = "${day_s}: ${cur_s} vs ${format_revenue(pv, st.symbol)}"
+                    } else {
+                        tip_text = "${day_s}: ${cur_s}"
                     }
                 } else {
                     tip_text = "${day_s}: ${cur_s}"
@@ -482,7 +564,7 @@ priv fn draw_store_section(
                     }
                 }
                 v.row("ch_body", ui.Box { w: .Fill, h: .Fixed(plot_h), gap: theme.SPACE_XS }) { mut v =>
-                    v.col("yaxis", ui.Box { w: .Fixed(32.0), h: .Fixed(plot_h), align: .End, justify: .SpaceBetween }) { mut v =>
+                    v.col("yaxis", ui.Box { w: .Fixed(YAXIS_W), h: .Fixed(plot_h), align: .End, justify: .SpaceBetween }) { mut v =>
                         v.text("y4", lbl4, muted_st)
                         v.text("y3", lbl3, muted_st)
                         v.text("y2", lbl2, muted_st)
@@ -516,12 +598,14 @@ priv fn draw_store_section(
                         }
                     })
                 }
-                if st.bars.len() > 0u64 {
-                    v.row("xaxis", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 36.0, top: 0.0, right: theme.SPACE_XS, bottom: 0.0, specified: true }, justify: .SpaceAround }) { mut v =>
+                let bn = st.bars.len()
+                if bn > 0u64 {
+                    let stride: u64 = if bn > 7u64 { (bn + 6u64) / 7u64 } else { 1u64 }
+                    v.row("xaxis", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: YAXIS_W + theme.SPACE_XS, top: 0.0, right: theme.SPACE_XS, bottom: 0.0, specified: true }, justify: .SpaceAround }) { mut v =>
                         let xi: u64 = 0u64
-                        while xi < st.bars.len() {
+                        while xi < bn {
                             v.text("x_${xi}", charts.format_short_day(st.bars[xi].date), muted_st)
-                            xi += 1u64
+                            xi += stride
                         }
                     }
                 }
@@ -568,7 +652,7 @@ priv fn draw_scraping_section(mut v: ui.View<Msg>, s: AppState, stacked: bool) {
             value: if s.cloudflare.ok { format_compact_count(s.cloudflare.ai_neurons) } else { "—" },
             delta: "",
             compare: if s.cloudflare.ok { "of ${format_compact_count(s.cloudflare.ai_free_neurons)} free" } else { "" },
-            tone: if s.cloudflare.ok && s.cloudflare.ai_neurons >= s.cloudflare.ai_free_neurons { -1i8 } else { 0i8 },
+            tone: if s.cloudflare.ok && s.cloudflare.ai_free_neurons > 0 && s.cloudflare.ai_neurons >= s.cloudflare.ai_free_neurons { -1i8 } else { 0i8 },
             url: if s.cloudflare.account_id.len() > 0u64 { "https://dash.cloudflare.com/${s.cloudflare.account_id}/ai/workers-ai" } else { "https://dash.cloudflare.com/" },
         }
         if s.monitor.ok && s.monitor.scraping.len() >= 3u64 {
@@ -599,6 +683,7 @@ priv fn draw_right_column(mut v: ui.View<Msg>, s: AppState, pane_w: f32, stacked
     let ch_lbl_st = v.style(theme.text_style(s.pal.fg, theme.TYPE_SUB, true))
     let tip_st = v.style(theme.muted_style(s.pal, theme.TYPE_BODY))
     let ai_w = if pane_w - 28.0 > 140.0 { pane_w - 28.0 } else { 140.0 }
+    let mon_base = if s.monitor_url.len() > 0u64 { s.monitor_url.clone() } else { config.DEFAULT_MONITOR_URL }
 
     v.col("right", ui.Box { w: .Fill, h: if stacked { .Hug } else { .Fill }, gap: theme.PANEL_PAD, justify: if stacked { .Start } else { .SpaceBetween } }) { mut v =>
         if stacked {
@@ -616,11 +701,17 @@ priv fn draw_right_column(mut v: ui.View<Msg>, s: AppState, pane_w: f32, stacked
             let ai_pill = if s.usage.ok && s.usage.tokens_total > 0 { "${format_compact_count(s.usage.tokens_total)} tokens" } else { "" }
             v.row("ai_hw", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 v.on_click(Msg.OpenUrl { url: "https://grok.com/dashboard/billing" })
-                draw_section_header(mut v, "ai_h", "AI", ai_pill, "last 7 days", s.pal)
+                draw_section_header(mut v, "ai_h", "AI", ai_pill, "this cycle", s.pal)
             }
             if s.usage.ok {
                 let grok_p_days = days_until_iso(s.usage.usage_period_end, s.now_ns)
-                let grok_days = if grok_p_days >= 0 { grok_p_days } else { s.usage.grok_days_left }
+                let grok_days = if grok_p_days > 0 {
+                    grok_p_days
+                } else if s.usage.grok_days_left > 0 {
+                    s.usage.grok_days_left
+                } else {
+                    grok_p_days
+                }
                 let grok_pill = days_left_pill(grok_days)
 
                 let gem_limit = if s.usage.gemini_5h_pct == 0 { reset_remain_label(s.usage.gemini_5h_reset, s.now_ns) } else { "" }
@@ -635,8 +726,9 @@ priv fn draw_right_column(mut v: ui.View<Msg>, s: AppState, pane_w: f32, stacked
                 let cla_pill = if cla_limit.len() > 0u64 { cla_limit.clone() } else { days_left_pill(cla_days) }
                 let cla_urg = cla_limit.len() > 0u64
 
+                let grok_val = if s.usage.cursor_left_pct >= 0 { "${s.usage.cursor_left_pct}%" } else { "—" }
                 v.row("ai_q", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
-                    draw_ai_tile(mut v, "q_grok", "Grok", "${s.usage.cursor_left_pct}%", grok_pill, false, "https://grok.com/dashboard/billing", s.pal)
+                    draw_ai_tile(mut v, "q_grok", "Grok", grok_val, grok_pill, false, "https://grok.com/dashboard/billing", s.pal)
                     draw_ai_tile(mut v, "q_gem", "Gemini", if s.usage.gemini_week_pct >= 0 { "${s.usage.gemini_week_pct}%" } else { "—" }, gem_pill, gem_urg, "", s.pal)
                     draw_ai_tile(mut v, "q_cla", "Claude", if s.usage.claude_week_pct >= 0 { "${s.usage.claude_week_pct}%" } else { "—" }, cla_pill, cla_urg, "", s.pal)
                 }
@@ -696,7 +788,7 @@ priv fn draw_right_column(mut v: ui.View<Msg>, s: AppState, pane_w: f32, stacked
         v.col("cf_box", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
             let cf_pill = if s.cloudflare.ok { "${format_commas(s.cloudflare.zone_requests)} requests" } else { "" }
             v.row("cf_hw", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                v.on_click(Msg.OpenUrl { url: "https://monitor.day.technology/cloudflare" })
+                v.on_click(Msg.OpenUrl { url: "${mon_base}/cloudflare" })
                 draw_section_header(mut v, "cf_h", "Cloudflare", cf_pill, "last 7 days", s.pal)
             }
             if s.cloudflare.ok {
@@ -705,27 +797,27 @@ priv fn draw_right_column(mut v: ui.View<Msg>, s: AppState, pane_w: f32, stacked
                 let r2_lbl = if s.cloudflare.r2_objects > 0 { "${format_commas(s.cloudflare.r2_objects)} R2 objects" } else { "R2 storage" }
                 v.row("cf_u", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
                     draw_cf_tile(mut v, "cf_sp", "Period spend", format_usd_2dp(s.cloudflare.spend_usd), spend_col, spend_url, s.pal)
-                    draw_cf_tile(mut v, "cf_r2", r2_lbl, format_bytes(s.cloudflare.r2_bytes), s.pal.yellow, "https://monitor.day.technology/cloudflare#r2", s.pal)
-                    draw_cf_tile(mut v, "cf_d1", "24h D1 reads", format_compact_count(s.cloudflare.d1_reads), s.pal.green, "https://monitor.day.technology/cloudflare#d1", s.pal)
+                    draw_cf_tile(mut v, "cf_r2", r2_lbl, format_bytes(s.cloudflare.r2_bytes), s.pal.yellow, "${mon_base}/cloudflare#r2", s.pal)
+                    draw_cf_tile(mut v, "cf_d1", "24h D1 reads", format_compact_count(s.cloudflare.d1_reads), s.pal.green, "${mon_base}/cloudflare#d1", s.pal)
                 }
                 v.row("cf_g", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
                     if s.cloudflare.workers > 0 {
-                        draw_cf_tile(mut v, "cf_w", "Workers", format_commas(s.cloudflare.workers), s.pal.magenta, "https://monitor.day.technology/cloudflare#workers", s.pal)
+                        draw_cf_tile(mut v, "cf_w", "Workers", format_commas(s.cloudflare.workers), s.pal.magenta, "${mon_base}/cloudflare#workers", s.pal)
                     }
                     if s.cloudflare.pages > 0 {
-                        draw_cf_tile(mut v, "cf_pg", "Pages", format_commas(s.cloudflare.pages), s.pal.blue, "https://monitor.day.technology/cloudflare#pages", s.pal)
+                        draw_cf_tile(mut v, "cf_pg", "Pages", format_commas(s.cloudflare.pages), s.pal.blue, "${mon_base}/cloudflare#pages", s.pal)
                     }
                     if s.cloudflare.buckets > 0 {
-                        draw_cf_tile(mut v, "cf_b", "R2 buckets", format_commas(s.cloudflare.buckets), s.pal.yellow, "https://monitor.day.technology/cloudflare#r2", s.pal)
+                        draw_cf_tile(mut v, "cf_b", "R2 buckets", format_commas(s.cloudflare.buckets), s.pal.yellow, "${mon_base}/cloudflare#r2", s.pal)
                     }
                     if s.cloudflare.databases > 0 {
-                        draw_cf_tile(mut v, "cf_db", "D1 databases", format_commas(s.cloudflare.databases), s.pal.green, "https://monitor.day.technology/cloudflare#d1", s.pal)
+                        draw_cf_tile(mut v, "cf_db", "D1 databases", format_commas(s.cloudflare.databases), s.pal.green, "${mon_base}/cloudflare#d1", s.pal)
                     }
                     if s.cloudflare.namespaces > 0 {
-                        draw_cf_tile(mut v, "cf_kv", "KV namespaces", format_commas(s.cloudflare.namespaces), s.pal.orange, "https://monitor.day.technology/cloudflare#kv", s.pal)
+                        draw_cf_tile(mut v, "cf_kv", "KV namespaces", format_commas(s.cloudflare.namespaces), s.pal.orange, "${mon_base}/cloudflare#kv", s.pal)
                     }
                     if s.cloudflare.queues > 0 {
-                        draw_cf_tile(mut v, "cf_q", "Queues", format_commas(s.cloudflare.queues), s.pal.cyan, "https://monitor.day.technology/cloudflare#queues", s.pal)
+                        draw_cf_tile(mut v, "cf_q", "Queues", format_commas(s.cloudflare.queues), s.pal.cyan, "${mon_base}/cloudflare#queues", s.pal)
                     }
                 }
             } else {
@@ -772,10 +864,9 @@ priv fn draw_stores_pane(mut v: ui.View<Msg>, s: AppState, pane_w: f32, eff_h: f
 }
 
 pub fn draw_cursor(s: AppState, mut v: ui.View<Msg>) -> ui.PointerCursor {
-    let vw = v.width()
-    let vh = v.height()
-    let eff_w = if vw > 100.0 { vw } else { 1280.0 }
-    let eff_h = if vh > 100.0 { vh } else { 800.0 }
+    let vp = v.vp()
+    let eff_w = if vp.w > 100.0 { vp.w } else { 1280.0 }
+    let eff_h = if vp.h > 100.0 { vp.h } else { 800.0 }
     let stacked = eff_w < 960.0
     let pane_w = if stacked { eff_w - 32.0 } else { (eff_w - 48.0) / 2.0 }
     let w_px = eff_w.to_i64().to_u64()
@@ -790,7 +881,7 @@ pub fn draw_cursor(s: AppState, mut v: ui.View<Msg>) -> ui.PointerCursor {
 
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
     v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
-    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods {}, Msg.Refresh)
+    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods {}, Msg.ManualRefresh)
     v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods {}, Msg.StepNext)
     v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods {}, Msg.StepPrev)
     v.key(ui.KeyIn.Tab, ui.Mods {}, Msg.StepNext)
@@ -818,16 +909,40 @@ pub fn draw_cursor(s: AppState, mut v: ui.View<Msg>) -> ui.PointerCursor {
     }
 }
 
-priv fn setup_inotify(p: config.Paths) -> sys.DirWatcher needs { sys.SysHost } {
-    let w = sys.DirWatcher.open()
-    if w.is_open() {
-        let _ = w.watch_dir("${p.cache_dir}/shopify/bar")
-        let _ = w.watch_dir("${p.cache_dir}/cloudflare")
-        let _ = w.watch_dir("${p.cache_dir}/cursor")
-        let _ = w.watch_dir("${p.home}/.themes")
-        let _ = w.watch_dir(p.state_dir)
+priv fn ensure_dir(dir: str) needs { std.sys.Fs } {
+    if dir.len() == 0u64 {
+        return
     }
-    w
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn setup_inotify(p: config.Paths) -> (sys.DirWatcher, bool) needs { sys.SysHost, std.sys.Fs } {
+    if p.cache_dir.len() > 0u64 {
+        ensure_dir("${p.cache_dir}/shopify/bar")
+        ensure_dir("${p.cache_dir}/cloudflare")
+        ensure_dir("${p.cache_dir}/cursor")
+    }
+    let w = sys.DirWatcher.open()
+    let all_ok = w.is_open()
+    if w.is_open() {
+        let shop_dir = if p.cache_dir.len() > 0u64 { "${p.cache_dir}/shopify/bar" } else { "" }
+        let cf_dir = if p.cache_dir.len() > 0u64 { "${p.cache_dir}/cloudflare" } else { "" }
+        let cur_dir = if p.cache_dir.len() > 0u64 { "${p.cache_dir}/cursor" } else { "" }
+        let themes_parent = if p.home.len() > 0u64 { "${p.home}/.themes" } else { "" }
+        if !w.watch_dir(shop_dir) { all_ok = false }
+        if !w.watch_dir(cf_dir) { all_ok = false }
+        if !w.watch_dir(cur_dir) { all_ok = false }
+        if !w.watch_dir(p.theme_dir) { all_ok = false }
+        if !w.watch_dir(themes_parent) { all_ok = false }
+        if !w.watch_dir(p.state_dir) { all_ok = false }
+        if !w.watch_dir(p.config_dir) { all_ok = false }
+    }
+    (w, all_ok)
 }
 
 pub fn main() -> u8 {
@@ -837,28 +952,37 @@ pub fn main() -> u8 {
         let cfg = config.load_shopify(p)
         let s = load_cached_state(p, cfg)
         let poll_ms = s.cfg.poll_interval_min * 60 * 1000
-        let watcher = setup_inotify(p)
+        let (watcher, all_watched) = setup_inotify(p)
         defer watcher.close()
 
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         r.font(theme.FACE_REGULAR, theme.FONT_REGULAR_PATH, 0u8)
         r.font(theme.FACE_BOLD, theme.FONT_BOLD_PATH, 3u8)
+        r.font(theme.FACE_ICON, theme.FONT_ICON_PATH, 0u8)
         defer r.close()
 
         let painted_once = false
+        let fonts_registered = false
         let want_cursor = ui.PointerCursor.Default
         while !r.should_exit() {
             if painted_once && s.refresh_requested {
-                let dummy = ui.Cmds.new<Msg>()
-                update(mut s, Msg.Refresh, mut dummy)
+                let _ = r.send(mut s, ui.app.MAIN, Msg.Refresh) { mut st, move msg, mut cmds =>
+                    update(mut st, move msg, mut cmds)
+                }
             }
             let watch_fd = watcher.raw_fd()
-            let keep = r.next(mut s, { _st, mut shell =>
+            let keep = r.next(mut s, { st, mut shell =>
                 shell.window(ui.app.MAIN, "Dashboard", 1280.0, 800.0)
+                shell.on_change { _info => Msg.WindowChanged }
                 shell.every("refresh", std.time.millis(poll_ms), Msg.Refresh)
+                let tick_ms = countdown_tick_ms(st)
+                if tick_ms > 0 {
+                    shell.every("countdown_tick", std.time.millis(tick_ms), Msg.Tick)
+                }
                 if watch_fd >= 0 {
                     shell.fd(watch_fd, Msg.FsChanged)
-                } else {
+                }
+                if !all_watched {
                     shell.every("fallback_poll", std.time.millis(5000), Msg.FsChanged)
                 }
             }, { _id, st, mut v =>
@@ -870,6 +994,10 @@ pub fn main() -> u8 {
                 update(mut st, move msg, mut cmds)
             })
             let _ = r.with_window(ui.app.MAIN) { mut win =>
+                if !fonts_registered {
+                    theme.register_window_fonts(mut win)
+                    fonts_registered = true
+                }
                 let _ = win.set_cursor(want_cursor)
             }
             painted_once = true

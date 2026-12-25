@@ -180,7 +180,7 @@ priv fn draw_cpu_summary_box(
             }
         }
 
-        // Per-core 2-column grid (C0..C7 on shed, C0..C3 on pie/zotac, C0..C11 on laptop)
+        // Per-core 2-column grid (C0..Cn across any host core count)
         let ncores = cpu.cores.len()
         let half = (ncores + 1u64) / 2u64
         let row_i: u64 = 0u64

@@ -1,0 +1,417 @@
+#!/bin/bash
+set -euo pipefail
+# Paint Grok Bot with the active Evoshell palette.
+# The official app has no theme hook, so this writes CSS from colors.toml and
+# injects it over a loopback DevTools port.
+#
+# USAGE:
+#   evo-theme-grok-bot apply
+#   evo-theme-grok-bot watch
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/evo-theme-lib"
+
+PORT="${GROK_BOT_DEBUG_PORT:-19272}"
+STATE_DIR="${EVOSHELL_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/evoshell}/grok-bot"
+CSS_PATH="$STATE_DIR/theme.css"
+LOCK_PATH="$STATE_DIR/watch.lock"
+FLAGS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/grok-bot-flags.conf"
+
+grok_bot_installed() {
+    command -v grok-bot >/dev/null 2>&1 || [[ -x "/opt/Grok Bot/grok-bot" ]]
+}
+
+ensure_flags() {
+    mkdir -p "$(dirname "$FLAGS_FILE")"
+    touch "$FLAGS_FILE"
+    grep -qxF -- "--remote-debugging-address=127.0.0.1" "$FLAGS_FILE" \
+        || printf '%s\n' "--remote-debugging-address=127.0.0.1" >>"$FLAGS_FILE"
+    grep -qxF -- "--remote-debugging-port=${PORT}" "$FLAGS_FILE" \
+        || printf '%s\n' "--remote-debugging-port=${PORT}" >>"$FLAGS_FILE"
+}
+
+write_css() {
+    local current="${CURRENT_PATH:-$THEME_DIR/current}"
+    local toml="$current/colors.toml"
+    [[ -f "$toml" ]] || return 0
+    mkdir -p "$STATE_DIR"
+    python3 - "$toml" "$CSS_PATH" <<'PY'
+import os
+import pathlib
+import sys
+import tempfile
+import tomllib
+
+toml_path, css_path = sys.argv[1:]
+raw = tomllib.loads(pathlib.Path(toml_path).read_text())
+colors = {key: value for key, value in raw.items() if isinstance(value, str)}
+
+def need(key, fallback):
+    value = colors.get(key) or fallback
+    if not str(value).startswith("#"):
+        value = "#" + str(value)
+    return value
+
+def hex_rgb(value):
+    h = value[1:]
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+def rgb_hex(rgb):
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+def mix(a, b, t):
+    aa, bb = hex_rgb(a), hex_rgb(b)
+    return rgb_hex(tuple(round(aa[i] * (1 - t) + bb[i] * t) for i in range(3)))
+
+def channel(c):
+    c = c / 255
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+def rel_lum(value):
+    r, g, b = hex_rgb(value)
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.722 * channel(b)
+
+def contrast(a, b):
+    hi, lo = max(rel_lum(a), rel_lum(b)), min(rel_lum(a), rel_lum(b))
+    return (hi + 0.05) / (lo + 0.05)
+
+bg = need("background", "#1e1e2e")
+fg = need("foreground", "#cdd6f4")
+mantle = need("mantle", mix(bg, "#000000", 0.18))
+accent = need("accent", need("color4", "#89b4fa"))
+surface = need("color0", mix(bg, fg, 0.16))
+muted = need("color8", mix(bg, fg, 0.45))
+bright = need("color15", mix(fg, bg, 0.18))
+red = need("color1", "#f38ba8")
+green = need("color2", "#a6e3a1")
+yellow = need("color3", "#f9e2af")
+blue = need("color4", accent)
+magenta = need("color5", "#f5c2e7")
+cyan = need("color6", "#94e2d5")
+on_accent = fg if contrast(fg, accent) >= 4.5 else bg
+scheme = "light" if rel_lum(bg) > 0.5 else "dark"
+hover = mix(bg, fg, 0.08)
+active = mix(bg, fg, 0.14)
+border = mix(bg, fg, 0.22)
+
+tokens = {
+    "--sand-bg-pane": bg,
+    "--sand-bg-chrome": mantle,
+    "--sand-bg-sidebar": mantle,
+    "--sand-bg-elevated": surface,
+    "--sand-bg-elevated-hover": mix(surface, fg, 0.08),
+    "--sand-bg-luminous": surface,
+    "--sand-bg-hover": hover,
+    "--sand-bg-active": active,
+    "--sand-bg-primary": accent,
+    "--sand-bg-primary-hover": mix(accent, fg, 0.12),
+    "--sand-bg-primary-disabled": mix(accent, bg, 0.55),
+    "--sand-bg-secondary": surface,
+    "--sand-bg-secondary-hover": mix(surface, fg, 0.08),
+    "--sand-bg-secondary-active": mix(surface, fg, 0.14),
+    "--sand-bg-tertiary": hover,
+    "--sand-bg-quaternary": mix(bg, fg, 0.05),
+    "--sand-fill-bubble-agent": surface,
+    "--sand-fill-bubble-user": mix(accent, bg, 0.72),
+    "--sand-transcript-bubble-agent-fill": surface,
+    "--sand-transcript-bubble-user-fill": mix(accent, bg, 0.72),
+    "--sand-transcript-bubble-user-text": fg,
+    "--sand-text-primary": fg,
+    "--sand-text-secondary": bright,
+    "--sand-text-tertiary": muted,
+    "--sand-text-quaternary": muted,
+    "--sand-text-on-primary": on_accent,
+    "--sand-text-inverted": bg,
+    "--sand-text-accent-primary": accent,
+    "--sand-icon-primary": fg,
+    "--sand-icon-secondary": bright,
+    "--sand-icon-tertiary": muted,
+    "--sand-icon-quaternary": muted,
+    "--sand-icon-official": accent,
+    "--sand-icon-accent-primary": accent,
+    "--sand-bg-accent-primary": accent,
+    "--sand-bg-accent-primary-hover": mix(accent, fg, 0.12),
+    "--sand-bg-accent-bright": accent,
+    "--sand-bg-accent-secondary": mix(accent, bg, 0.72),
+    "--sand-border-pane": border,
+    "--sand-border-chrome": border,
+    "--sand-border-elevated": border,
+    "--sand-border-primary-translucent": border,
+    "--sand-border-secondary-translucent": mix(bg, fg, 0.16),
+    "--sand-border-tertiary-translucent": mix(bg, fg, 0.12),
+    "--sand-border-focus-primary": accent,
+    "--sand-bg-danger-primary": red,
+    "--sand-text-danger-primary": red,
+    "--sand-bg-success-primary": green,
+    "--sand-text-success-primary": green,
+    "--sand-bg-warn-primary": yellow,
+    "--sand-text-warn-primary": yellow,
+    "--sand-bg-blue-primary": blue,
+    "--sand-bg-green-primary": green,
+    "--sand-bg-red-primary": red,
+    "--sand-bg-yellow-primary": yellow,
+    "--sand-bg-magenta-primary": magenta,
+    "--sand-bg-cyan-primary": cyan,
+    "--cursor-base": fg,
+    "--cursor-foreground": fg,
+    "--cursor-accent": accent,
+    "--cursor-bg-primary": bg,
+    "--cursor-bg-chrome": mantle,
+    "--cursor-bg-sidebar": mantle,
+    "--cursor-bg-elevated": surface,
+    "--cursor-bg-secondary": surface,
+    "--cursor-bg-tertiary": hover,
+    "--cursor-text-accent": accent,
+    "--cursor-icon-accent-primary": accent,
+    "--markdown-foreground": fg,
+}
+
+lines = [
+    "/* Generated from the active Evoshell colors.toml. */",
+    "html, html * {",
+    f"  color-scheme: {scheme} !important;",
+]
+for key, value in tokens.items():
+    lines.append(f"  {key}: {value} !important;")
+lines.append("}")
+lines.append("html, body, #root, #sand-boot-shell {")
+lines.append(f"  background: {bg} !important;")
+lines.append(f"  color: {fg} !important;")
+lines.append("}")
+body = "\n".join(lines) + "\n"
+dst = pathlib.Path(css_path)
+fd, tmp = tempfile.mkstemp(dir=str(dst.parent), prefix=".theme.css.")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    os.replace(tmp, dst)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+PY
+}
+
+run_cdp() {
+    local mode="$1"
+    python3 - "$mode" "$PORT" "$CSS_PATH" "$LOCK_PATH" <<'PY'
+import base64
+import fcntl
+import json
+import os
+import pathlib
+import socket
+import struct
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+mode, port_str, css_path, lock_path = sys.argv[1:]
+port = int(port_str)
+
+
+def list_pages():
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/json/list")
+    with urllib.request.urlopen(req, timeout=0.6) as resp:
+        targets = json.loads(resp.read().decode("utf-8"))
+    return [
+        (t.get("id", ""), t.get("webSocketDebuggerUrl", ""))
+        for t in targets
+        if t.get("type") == "page" and t.get("webSocketDebuggerUrl")
+    ]
+
+
+def recv_exact(sock, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("ws eof")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def ws_send_text(sock, text):
+    payload = text.encode("utf-8")
+    mask = os.urandom(4)
+    header = bytearray([0x81])
+    n = len(payload)
+    if n < 126:
+        header.append(0x80 | n)
+    elif n < 65536:
+        header.append(0x80 | 126)
+        header.extend(struct.pack("!H", n))
+    else:
+        header.append(0x80 | 127)
+        header.extend(struct.pack("!Q", n))
+    header.extend(mask)
+    masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+    sock.sendall(bytes(header) + masked)
+
+
+def ws_recv_text(sock):
+    while True:
+        b1, b2 = recv_exact(sock, 2)
+        opcode = b1 & 0x0F
+        masked = (b2 & 0x80) != 0
+        length = b2 & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", recv_exact(sock, 2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", recv_exact(sock, 8))[0]
+        mask = recv_exact(sock, 4) if masked else b""
+        data = recv_exact(sock, length)
+        if masked:
+            data = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+        if opcode == 0x8:
+            raise EOFError("ws close")
+        if opcode == 0x9:
+            # Reply to ping with pong
+            m = os.urandom(4)
+            hdr = bytearray([0x8A, 0x80 | min(len(data), 125)]) + m
+            sock.sendall(bytes(hdr) + bytes(b ^ m[i & 3] for i, b in enumerate(data[:125])))
+            continue
+        if opcode in (0x1, 0x2):
+            return data.decode("utf-8", "replace")
+
+
+def inject_page(ws_url, css_text):
+    parsed = urllib.parse.urlparse(ws_url)
+    host = parsed.hostname or "127.0.0.1"
+    if host not in ("127.0.0.1", "localhost"):
+        return False
+    ws_port = parsed.port or port
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+    key = base64.b64encode(os.urandom(16)).decode("ascii")
+    with socket.create_connection((host, ws_port), timeout=2.0) as sock:
+        sock.settimeout(3.0)
+        handshake = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{ws_port}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        sock.sendall(handshake.encode("ascii"))
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            chunk = sock.recv(4096)
+            if not chunk or len(resp) > 16384:
+                return False
+            resp += chunk
+        if b" 101 " not in resp.split(b"\r\n", 1)[0]:
+            return False
+
+        expr = (
+            "(() => {"
+            f"const css = {json.dumps(css_text)};"
+            'let el = document.getElementById("evo-grok-bot-theme");'
+            "if (!el) {"
+            '  el = document.createElement("style");'
+            '  el.id = "evo-grok-bot-theme";'
+            "  document.documentElement.appendChild(el);"
+            "}"
+            "if (el.textContent !== css) el.textContent = css;"
+            "return true;"
+            "})()"
+        )
+        ws_send_text(
+            sock,
+            json.dumps(
+                {
+                    "id": 1,
+                    "method": "Runtime.evaluate",
+                    "params": {"expression": expr, "returnByValue": True},
+                }
+            ),
+        )
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            msg = json.loads(ws_recv_text(sock))
+            if msg.get("id") == 1:
+                return "error" not in msg and not (msg.get("result") or {}).get("exceptionDetails")
+    return False
+
+
+def inject_once(css_text, pages=None):
+    if pages is None:
+        pages = list_pages()
+    ok = 0
+    for _pid, ws_url in pages:
+        try:
+            if inject_page(ws_url, css_text):
+                ok += 1
+        except Exception:
+            pass
+    return ok > 0
+
+
+if mode == "once":
+    css_file = pathlib.Path(css_path)
+    if not css_file.is_file():
+        sys.exit(1)
+    try:
+        sys.exit(0 if inject_once(css_file.read_text("utf-8")) else 1)
+    except Exception:
+        sys.exit(1)
+
+# Persistent single-instance watcher (zero child process spawning).
+pathlib.Path(lock_path).parent.mkdir(parents=True, exist_ok=True)
+lock_fh = open(lock_path, "a+")
+try:
+    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(0)
+lock_fh.seek(0)
+lock_fh.truncate()
+lock_fh.write(f"{os.getpid()}\n")
+lock_fh.flush()
+
+last_sig = None
+while True:
+    try:
+        css_file = pathlib.Path(css_path)
+        if css_file.is_file():
+            st = css_file.stat()
+            pages = list_pages()
+            sig = (st.st_mtime_ns, tuple(pid for pid, _ in pages))
+            if pages and sig != last_sig:
+                if inject_once(css_file.read_text("utf-8"), pages):
+                    last_sig = sig
+        else:
+            last_sig = None
+        time.sleep(2.0)
+    except Exception:
+        last_sig = None
+        time.sleep(3.0)
+PY
+}
+
+ensure_watcher() {
+    mkdir -p "$STATE_DIR"
+    setsid -f "$SCRIPT_DIR/evo-theme-grok-bot" watch >/dev/null 2>&1 </dev/null
+}
+
+apply_theme() {
+    grok_bot_installed || return 0
+    ensure_flags
+    write_css
+    run_cdp once || true
+    ensure_watcher
+}
+
+case "${1:-}" in
+    apply) apply_theme ;;
+    watch) run_cdp watch ;;
+    *)
+        echo "usage: evo-theme-grok-bot apply|watch" >&2
+        exit 1
+        ;;
+esac

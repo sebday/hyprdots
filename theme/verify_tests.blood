@@ -45,9 +45,9 @@ test "parse_hex_rgb rejects arbitrary malformed strings safely" {
 test "parse_colors_toml and store_color map known theme tokens" {
     let p = parse_colors_toml("background = \"#112233\"\ncolor4 = \"#89b4fa\"\ncolor10 = \"#a6e3a1\"\n", default_palette())
     assert p.bg == ui.Color.from_rgb(0x112233u32, 1.0)
-    assert store_color("TGS", 0u64, p) == p.blue
-    assert store_color("in", 0u64, p) == p.green
-    assert store_color("DIY", 0u64, p) == p.cyan
+    assert store_color("store_a", 0u64, p) == p.blue
+    assert store_color("store_b", 1u64, p) == p.green
+    assert store_color("store_c", 2u64, p) == p.cyan
 }
 
 test "design tokens maintain strictly monotonic scales and legibility floor" {

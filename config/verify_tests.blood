@@ -38,14 +38,15 @@ test "store_key_ok rejects prototype keys, slashes, and spaces" {
 }
 
 test "parse_shopify_overlay preserves base defaults on partial or corrupt JSON" {
+    assert default_shopify().api_url == ""
     let base = ShopifyConfig {
-        api_url: "https://data.day.marketing",
+        api_url: "https://shop.example.com",
         timezone: "Europe/London",
         poll_interval_min: 5,
         stores: [StoreConfig { key: "TGS", title: "TGS" }],
     }
     let partial = parse_shopify_overlay(move base, "{\"notifications\":{\"output\":\"DP-1\"}}")
-    assert partial.api_url == "https://data.day.marketing"
+    assert partial.api_url == "https://shop.example.com"
     assert partial.timezone == "Europe/London"
     assert partial.poll_interval_min == 5
     assert partial.stores.len() == 1u64
@@ -53,7 +54,7 @@ test "parse_shopify_overlay preserves base defaults on partial or corrupt JSON" 
     verify.property(.{ name: "overlay_never_loses_valid_defaults", seed: 103u64, trials: 200u64 }) { mut t =>
         let junk = t.ascii(96u64)
         let b = ShopifyConfig {
-            api_url: "https://data.day.marketing",
+            api_url: "https://shop.example.com",
             timezone: "Europe/London",
             poll_interval_min: 5,
             stores: [StoreConfig { key: "TGS", title: "TGS" }],
@@ -63,11 +64,22 @@ test "parse_shopify_overlay preserves base defaults on partial or corrupt JSON" 
     }
 }
 
-test "plain_text preserves UTF-8 symbols like pound and strips control chars" {
+priv fn scalar_count(s: str) -> u64 {
+    let n: u64 = 0u64
+    for _c in s.chars() {
+        n += 1u64
+    }
+    n
+}
+
+test "plain_text caps Unicode scalars, trims before capping, and strips control chars" {
     assert plain_text("  £120\n\t", 16u64) == "£120"
+    assert plain_text("   £120   ", 4u64) == "£120"
+    assert plain_text("£€¥¢", 3u64) == "£€¥"
+    assert plain_text("abc", 0u64) == ""
     verify.property(.{ name: "plain_text_utf8_safe", seed: 104u64, trials: 200u64 }) { mut t =>
         let raw = t.utf8(64u64)
         let out = plain_text(raw, 40u64)
-        out.len() <= 40u64
+        scalar_count(out) <= 40u64
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cloudflare ZonesView JSON for evo.cloudflare, fetched via monitor.day.technology.
+# Cloudflare ZonesView JSON for evo.cloudflare, fetched via MONITOR_URL.
 set -euo pipefail
 
 _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -81,7 +81,7 @@ blood build --release --lto thin evotop.main -o .build/evotop-panel
 In `brave://settings/` search for "fonts" and set the default to *Caskaydia*.
 In `brave://settings/appearance` set the theme to *GTK*.
 
-The [webtheme](evoshell/modules/webtheme/README.md) extension themes websites in Brave to the system colours.
+The companion `webthemes` extension themes websites in Brave to the system colours. `evo-theme` also paints Grok Bot from the same palette.
 
 ## Themed websites, X, Obsidian & more
 

@@ -1,0 +1,525 @@
+namespace evoplayer
+
+priv fn clean_ipc_ascii(raw: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b >= 32u8 && b <= 126u8 && b != '\n' && b != '\r' {
+            out.push(b)
+        }
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+priv fn make_dummy_track(idx: i64) -> TrackRow {
+    let id_s = ""
+    std.text.push_i64(mut id_s, idx)
+    TrackRow {
+        path: "/music/track-${id_s}.flac",
+        title: "Track ${id_s}",
+        artist: "Artist",
+        id: idx,
+        id_text: id_s,
+        source: "",
+        url: "",
+        thumb: "",
+        liked: false,
+        year: "2026",
+        genre: "Ambient",
+        label: "Test",
+        waveform: "",
+        album: "Album",
+        folder: "",
+        duration: "3:45",
+        duration_sec: 225.0,
+    }
+}
+
+priv struct ElideTestCase {
+    text: str,
+    max_w: f32,
+    middle: bool,
+}
+
+priv fn run_elide_case(c: ElideTestCase, mut v: ui.View<Msg>) {
+    let font = ui_font(TYPE_TERM)
+    let out = if c.middle {
+        elide_middle(mut v, c.text, font, c.max_w)
+    } else {
+        elide_line(mut v, c.text.clone(), font, c.max_w)
+    }
+    assert out.len() > 0u64 || c.text.len() == 0u64
+    let should_elide = if c.middle { c.max_w > 24.0 } else { c.max_w > 0.0 }
+    if should_elide && c.text.len() > 0u64 && v.measure_text(c.text.clone(), font) > c.max_w {
+        assert out.contains("…")
+        if c.max_w >= v.measure_text("…", font) {
+            assert v.measure_text(out.clone(), font) <= c.max_w + 0.01
+        }
+    }
+    // Verify valid UTF-8 slicing on the result (must never trap).
+    let half = out.floor_char_boundary(out.len() / 2u64)
+    assert out.is_char_boundary(half)
+}
+
+// ---- 1. Clock & Duration Formatters ----
+
+test "format_clock and long_clock handle edge cases, NaN, and bounds" {
+    assert format_clock(0.0) == ""
+    assert format_clock(-5.0) == ""
+    assert format_clock(std.f64.NAN) == ""
+    assert format_clock(5.0) == "0:05"
+    assert format_clock(65.0) == "1:05"
+    assert format_clock(3600.0) == "60:00"
+
+    assert long_clock(0.0) == "0 min"
+    assert long_clock(-120.0) == "0 min"
+    assert long_clock(std.f64.NAN) == "0 min"
+    assert long_clock(2700.0) == "45 min"
+    assert long_clock(3600.0) == "1 hr 0 min"
+    assert long_clock(5400.0) == "1 hr 30 min"
+
+    verify.property(.{ name: "clock_format_invariants", seed: 801u64, trials: 200u64 }) { mut t =>
+        let sec = t.uint_span(1u64, 86400u64).to_f64()
+        let fc = format_clock(sec)
+        let lc = long_clock(sec)
+        fc.contains(":") && fc.len() >= 4u64 && lc.ends_with(" min")
+    }
+}
+
+// ---- 2. EQ, Volume, Fader Padding, and Seek Clamping ----
+
+test "clamp_eq, db_from_ratio/ratio_for_db, and vol_from_ratio/ratio_for_vol guard NaN and bounds" {
+    assert clamp_eq(-99) == -12
+    assert clamp_eq(-12) == -12
+    assert clamp_eq(0) == 0
+    assert clamp_eq(12) == 12
+    assert clamp_eq(99) == 12
+
+    // NaN and infinities must never trap
+    assert db_from_ratio(std.f32.NAN) == 0
+    assert db_from_ratio(std.f32.NEG_INFINITY) == 12
+    assert db_from_ratio(std.f32.INFINITY) == -12
+    assert db_from_ratio(-0.5) == 12
+    assert db_from_ratio(0.0) == 12
+    assert db_from_ratio(0.5) == 0
+    assert db_from_ratio(1.0) == -12
+    assert db_from_ratio(2.5) == -12
+
+    assert vol_from_ratio(std.f32.NAN) == 0
+    assert vol_from_ratio(std.f32.NEG_INFINITY) == 100
+    assert vol_from_ratio(std.f32.INFINITY) == 0
+    assert vol_from_ratio(-0.2) == 100
+    assert vol_from_ratio(0.0) == 100
+    assert vol_from_ratio(0.5) == 50
+    assert vol_from_ratio(1.0) == 0
+    assert vol_from_ratio(1.8) == 0
+
+    // Fader padding accounts for 14px top/bottom rail margins
+    let h: f32 = 148.0
+    assert db_from_ratio(fader_ratio_from_drag(FADER_PAD_Y / h, h)) == 12
+    assert db_from_ratio(fader_ratio_from_drag(0.5, h)) == 0
+    assert db_from_ratio(fader_ratio_from_drag((h - FADER_PAD_Y) / h, h)) == -12
+    assert vol_from_ratio(fader_ratio_from_drag(FADER_PAD_Y / h, h)) == 100
+    assert vol_from_ratio(fader_ratio_from_drag((h - FADER_PAD_Y) / h, h)) == 0
+    assert fader_ratio_from_drag(std.f32.NAN, h) == 0.5
+
+    verify.property(.{ name: "eq_db_roundtrip", seed: 802u64, trials: 150u64 }) { mut t =>
+        let db = t.int_span(-12, 12)
+        let r = ratio_for_db(db)
+        r >= 0.0 && r <= 1.0 && db_from_ratio(r) == db
+    }
+
+    verify.property(.{ name: "vol_ratio_roundtrip", seed: 803u64, trials: 150u64 }) { mut t =>
+        let v = t.int_span(0, 100)
+        let r = ratio_for_vol(v)
+        r >= 0.0 && r <= 1.0 && vol_from_ratio(r) == v
+    }
+}
+
+test "seek_seconds_for_ratio and seek_seconds_delta guard NaN and clamp to [0, duration]" {
+    assert seek_seconds_for_ratio(200.0, std.f64.NAN) == 0.0
+    assert seek_seconds_for_ratio(std.f64.NAN, 0.5) == 0.0
+    assert seek_seconds_for_ratio(200.0, -0.5) == 0.0
+    assert seek_seconds_for_ratio(200.0, 0.5) == 100.0
+    assert seek_seconds_for_ratio(200.0, 1.5) == 200.0
+
+    assert seek_seconds_delta(5.0, 100.0, -10.0) == 0.0
+    assert seek_seconds_delta(95.0, 100.0, 10.0) == 100.0
+    assert seek_seconds_delta(40.0, 100.0, 10.0) == 50.0
+    assert seek_seconds_delta(std.f64.NAN, 100.0, 10.0) == 10.0
+    assert seek_seconds_delta(50.0, 100.0, std.f64.NAN) == 0.0
+
+    verify.property(.{ name: "seek_clamped_bounds", seed: 804u64, trials: 200u64 }) { mut t =>
+        let dur = t.uint_span(1u64, 7200u64).to_f64()
+        let ratio = t.int_span(-200, 300).to_f64() / 100.0
+        let pos = t.int_span(-50, 8000).to_f64()
+        let s1 = seek_seconds_for_ratio(dur, ratio)
+        let s2 = seek_seconds_delta(pos, dur, 10.0)
+        let s3 = seek_seconds_delta(pos, dur, -10.0)
+        s1 >= 0.0 && s1 <= dur && s2 >= 0.0 && s2 <= dur && s3 >= 0.0 && s3 <= dur
+    }
+}
+
+// ---- 3. Waveform & Cava Quarter-Canvas Stroke Budget (<= 256) ----
+
+test "wave_grid, paint_wave_part, and paint_cava_part stay strictly <= 256 strokes on any width" {
+    let samples: Vec<i64> = []
+    for _ in 0..256u64 {
+        samples.push(220)
+    }
+    let levels: Vec<f64> = []
+    for _ in 0..64u64 {
+        levels.push(0.95)
+    }
+    let theme = default_theme()
+
+    verify.property(.{ name: "canvas_quarter_stroke_budget", seed: 805u64, trials: 120u64 }) { mut t =>
+        let part_w = t.uint_span(16u64, 2400u64).to_f32()
+        let h: f32 = 88.0
+        let (bars, slot, bar_w) = wave_grid(part_w)
+        let ctx_w = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, part_w, h), 0u64)
+        paint_wave_part(mut ctx_w, samples, part_w, h, 0.0, 0.25, theme)
+        let ctx_c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, part_w, h), 0u64)
+        paint_cava_part(mut ctx_c, levels, samples, part_w, h, 0.75, 1.0, theme)
+        let max_expected = (bars * 2 + 1).to_u64()
+        bars >= 8 && bars <= 120 && slot > 0.0 && bar_w >= 1.5
+            && max_expected <= 256u64
+            && ctx_w.len() == max_expected
+            && ctx_c.len() == max_expected
+            && ctx_w.len() <= 256u64
+            && ctx_c.len() <= 256u64
+    }
+}
+
+test "wide 3840px window with live cava spectrum passes ui.lint_layout_frame without CanvasOverflow" {
+    let m = blank_model("")
+    m.state = "playing"
+    m.path = "/music/wide.flac"
+    m.title = "Wide Spectrum Test — 日本語 & Émoji 🎵"
+    m.artist = "Massive Attack"
+    m.album = "Mezzanine"
+    m.position = "1:23"
+    m.duration = "4:56"
+    m.position_sec = 83.0
+    m.duration_sec = 296.0
+    for _ in 0..256u64 {
+        m.wave.push(210)
+    }
+    for _ in 0..64u64 {
+        m.viz_levels.push(0.92)
+    }
+    for i in 0..8u64 {
+        m.tracks.push(make_dummy_track(i.to_i64()))
+    }
+    let sc = ui.Scene.open<Msg>(2048u64, 3840.0, 1080.0)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(m, mut sh, ui.OutlineText {}, draw)
+    let findings = ui.lint_layout_frame(sc, ui.engine.FrameBuffers.new(), ui.LayoutLintConfig {
+        viewport: ui.Rect.new(0.0, 0.0, 3840.0, 1080.0),
+        check_viewport_read: false,
+        check_text_below_6pt: true,
+    })
+    for f in findings {
+        match f.rule {
+            .CanvasOverflow | .DuplicateSiblingKey => { assert false },
+            _ => {},
+        }
+    }
+    assert sh.quads > 0u64 && sh.runs > 0u64 && sh.strokes > 0u64
+}
+
+// ---- 4. IPC Framing, Coalescing, Oversized Lines, and Socket Path ----
+
+test "take_ipc_line_from handles coalesced, partial, malformed UTF-8, and oversized lines" {
+    // Coalesced + partial
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("{\"id\":1}\n{\"id\":2}\npartial")
+    let l1 = take_ipc_line_from(mut buf, 0)? ?? ""
+    let l2 = take_ipc_line_from(mut buf, 0)? ?? ""
+    let l3 = take_ipc_line_from(mut buf, 0)?
+    assert l1 == "{\"id\":1}"
+    assert l2 == "{\"id\":2}"
+    assert l3 is .None
+    assert buf.len() == 7u64
+
+    // Malformed UTF-8 before newline fails std.Malformed
+    let bad_utf8 = std.bytes.Bytes.new()
+    bad_utf8.push_byte(0xFFu8)
+    bad_utf8.push_byte(0xFEu8)
+    bad_utf8.push_byte('\n')
+    let got_malformed = try {
+        let _ = take_ipc_line_from(mut bad_utf8, 0)?
+        false
+    } catch {
+        std.Malformed { .. } => true,
+    }
+    assert got_malformed
+
+    // Oversized terminated line fails std.Malformed and clears buf
+    let huge = std.bytes.Bytes.with_capacity(MAX_IPC_LINE_BYTES + 16u64)
+    let blk = std.bytes.Bytes.with_capacity(4096u64)
+    for _ in 0..4096u64 {
+        blk.push_byte('x')
+    }
+    while huge.len() < MAX_IPC_LINE_BYTES {
+        huge.push_bytes(blk.view_of())
+    }
+    huge.push_byte('\n')
+    let got_huge = try {
+        let _ = take_ipc_line_from(mut huge, 0)?
+        false
+    } catch {
+        std.Malformed { .. } => true,
+    }
+    assert got_huge && huge.len() == 0u64
+
+    // Property: arbitrary chunk splits reassemble exact lines using buf.consume
+    verify.property(.{ name: "ipc_take_line_chunks", seed: 806u64, trials: 120u64 }) { mut t =>
+        let count = t.uint_span(1u64, 8u64)
+        let expected: Vec<str> = []
+        let wire = std.bytes.Bytes.new()
+        for _ in 0..count {
+            let line = clean_ipc_ascii(t.ascii(28u64))
+            expected.push(line.clone())
+            wire.push_str(line)
+            wire.push_byte('\n')
+        }
+        let rx = std.bytes.Bytes.new()
+        let got: Vec<str> = []
+        let at: u64 = 0
+        let ok = true
+        while ok && at < wire.len() {
+            let rem = wire.len() - at
+            let step = t.uint_span(1u64, if rem < 10u64 { rem } else { 10u64 })
+            rx.push_bytes(wire.view_of()[at..at + step])
+            at += step
+            loop {
+                let maybe: Option<str> = try {
+                    take_ipc_line_from(mut rx, 0)?
+                } catch {
+                    std.Malformed { .. } => {
+                        ok = false
+                        .None
+                    },
+                }
+                match maybe {
+                    .Some(s) => got.push(s),
+                    .None => break,
+                }
+            }
+        }
+        if !ok || rx.len() != 0u64 || got.len() != expected.len() {
+            false
+        } else {
+            let same = true
+            for i in 0..expected.len() {
+                if got[i] != expected[i] {
+                    same = false
+                    break
+                }
+            }
+            same
+        }
+    }
+}
+
+test "Stream.drain clears buffer and disconnects on oversized unterminated line" {
+    provide { std.sys.Host } {
+        let (a, b) = std.sys.Unix.pair_nonblocking()?
+        defer std.sys.Net.close_quiet(move b)
+        let big = std.bytes.Bytes.with_capacity(MAX_IPC_LINE_BYTES)
+        let chunk = std.bytes.Bytes.with_capacity(4096u64)
+        for _ in 0..4096u64 {
+            chunk.push_byte('a')
+        }
+        while big.len() < MAX_IPC_LINE_BYTES {
+            big.push_bytes(chunk.view_of())
+        }
+        let st = Stream {
+            fd: .Some(a),
+            buf: big,
+            viz_sub: false,
+            next_id: 1,
+        }
+        let (after, batch) = Stream.drain(move st)
+        assert batch.disconnected
+        assert !Stream.is_connected(after)
+        Stream.close(move after)
+    }
+}
+
+test "coalesce_stream_events keeps latest state/viz/job and ignores garbage" {
+    verify.property(.{ name: "coalesce_events_latest", seed: 807u64, trials: 150u64 }) { mut t =>
+        let n = t.uint_span(1u64, 16u64)
+        let lines: Vec<str> = []
+        let want_state: i64 = -1
+        let want_viz: i64 = -1
+        let want_job: i64 = -1
+        let want_count: u64 = 0
+        for i in 0..n {
+            let kind = t.pick(5u64)
+            let seq = i.to_i64() + 1
+            if kind == 0u64 {
+                lines.push("{\"event\":\"state\",\"data\":{\"seq\":${seq}}}")
+                want_state = seq
+                want_count += 1
+            } else if kind == 1u64 {
+                lines.push("{\"event\":\"viz\",\"data\":{\"seq\":${seq}}}")
+                want_viz = seq
+                want_count += 1
+            } else if kind == 2u64 {
+                lines.push("{\"event\":\"job\",\"data\":{\"seq\":${seq}}}")
+                want_job = seq
+                want_count += 1
+            } else if kind == 3u64 {
+                lines.push("{\"id\":${seq},\"ok\":true}")
+            } else {
+                lines.push("not-json-garbage")
+            }
+        }
+        let batch = coalesce_stream_events(lines)
+        let st_ok = match batch.state {
+            .Some(v) => want_state >= 0 && ipc_field_i64(v, "seq") == want_state,
+            .None => want_state < 0,
+        }
+        let vz_ok = match batch.viz {
+            .Some(v) => want_viz >= 0 && ipc_field_i64(v, "seq") == want_viz,
+            .None => want_viz < 0,
+        }
+        let jb_ok = match batch.job {
+            .Some(v) => want_job >= 0 && ipc_field_i64(v, "seq") == want_job,
+            .None => want_job < 0,
+        }
+        !batch.disconnected && batch.count == want_count && st_ok && vz_ok && jb_ok
+    }
+}
+
+test "evoplayer_socket_path matches daemon per-euid fallback" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let fb = evoplayer_socket_path()
+        assert fb != "/tmp/evoplayer.sock"
+        assert fb.ends_with("/evoplayer.sock")
+        match std.os.current_euid() {
+            .Some(uid) => {
+                let want = "/tmp/evoplayer-"
+                std.text.push_u64(mut want, uid.to_u64())
+                want.push("/evoplayer.sock")
+                assert fb == want
+            },
+            .None => assert fb.contains("/evoplayer/evoplayer.sock"),
+        }
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run/user/1000")
+        assert evoplayer_socket_path() == "/run/user/1000/evoplayer.sock"
+        std.sys.Env.Test.set("EVOPLAYER_SOCKET", "/tmp/override.sock")
+        assert evoplayer_socket_path() == "/tmp/override.sock"
+    }
+}
+
+// ---- 5. UTF-8 Safety: cap_status, elide_line, and elide_middle ----
+
+test "cap_status handles ASCII and multi-byte non-ASCII UTF-8 without trapping" {
+    assert cap_status("") == ""
+    assert cap_status("running") == "Running"
+    assert cap_status("idle") == "Idle"
+    assert cap_status("a") == "A"
+    // 2-byte, 3-byte, and 4-byte leading UTF-8 codepoints must never trap
+    let accented = cap_status("élan")
+    assert accented.ends_with("lan")
+    let cjk = cap_status("日本語テスト")
+    assert cjk == "日本語テスト"
+    let emoji = cap_status("🎵playing")
+    assert emoji == "🎵playing"
+}
+
+test "elide_line and elide_middle preserve UTF-8 boundaries on multi-byte strings" {
+    let samples: Vec<str> = [
+        "éééééééééééééééééééé",
+        "日本語の長いトラックタイトルです — リミックス版",
+        "🎵🎶🎧🎸🎹🎺🎻🥁🎷🎤🎧🎶🎵",
+        "Björk — Jóga (Live in Reykjavík) [24-bit FLAC].flac",
+        "a",
+        "",
+    ]
+    let widths: Vec<f32> = [20.0, 32.0, 48.0, 64.0, 96.0, 140.0, 400.0]
+    for s in samples {
+        for w in widths {
+            let sc1 = ui.Scene.open<Msg>(64u64, 400.0, 100.0)
+            let sh1 = ui.FakeShell {}
+            let _ = sc1.step_with(ElideTestCase { text: s.clone(), max_w: w, middle: false }, mut sh1, ui.OutlineText {}, run_elide_case)
+
+            let sc2 = ui.Scene.open<Msg>(64u64, 400.0, 100.0)
+            let sh2 = ui.FakeShell {}
+            let _ = sc2.step_with(ElideTestCase { text: s.clone(), max_w: w, middle: true }, mut sh2, ui.OutlineText {}, run_elide_case)
+        }
+    }
+    assert true
+}
+
+// ---- 6. List Scroll, Clamping, Pagination, and Windowing Helpers ----
+
+test "list scroll, clamp, window, page_count, and ensure_row_visible obey invariants" {
+    assert page_count(0u64, 40) == 1
+    assert page_count(1u64, 40) == 1
+    assert page_count(40u64, 40) == 1
+    assert page_count(41u64, 40) == 2
+    assert page_count(100u64, 0) == 1
+
+    verify.property(.{ name: "list_scroll_window_bounds", seed: 808u64, trials: 180u64 }) { mut t =>
+        let n = t.uint_span(0u64, 80u64)
+        let view_h = t.uint_span(120u64, 900u64).to_f64()
+        let raw_scroll = t.int_span(-500, 10000).to_f64()
+        let m = blank_model("")
+        m.view = "playlists"
+        m.open_name = "Favorites"
+        for i in 0..n {
+            m.tracks.push(make_dummy_track(i.to_i64()))
+        }
+        m.scroll_y = raw_scroll
+        let max_s = max_list_scroll(m, view_h)
+        clamp_list_scroll(mut m, view_h)
+        let win = list_window(m, view_h)
+        let clamp_ok = m.scroll_y >= 0.0 && m.scroll_y <= max_s + 0.001
+        let win_ok = if n == 0u64 {
+            win.count == 0u64 && win.first == 0u64 && win.end == 0u64
+        } else {
+            win.count == n && win.first <= win.anchor && win.anchor < n && win.end <= n && win.first <= win.end
+        }
+        let vis_ok = if n > 0u64 {
+            let idx = t.uint_span(0u64, n - 1u64).to_i64()
+            m.list_view_h = view_h
+            ensure_row_visible(mut m, idx)
+            let row_top = idx.to_f64() * row_pitch()
+            let row_bot = row_top + row_pitch()
+            m.scroll_y >= 0.0
+                && m.scroll_y <= max_s + 0.001
+                && row_top >= m.scroll_y - 0.01
+                && row_bot <= m.scroll_y + view_h + 0.01
+        } else {
+            true
+        }
+        clamp_ok && win_ok && vis_ok
+    }
+}
+
+test "downsample_wave caps length and preserves bucket peaks" {
+    let short: Vec<i64> = [10, 40, 20]
+    let kept = downsample_wave(move short, 480u64)
+    assert kept.len() == 3u64
+    assert kept[1] == 40
+
+    let dense: Vec<i64> = []
+    for i in 0..2400u64 {
+        dense.push(if i == 1205u64 { 250 } else { (i % 60u64).to_i64() })
+    }
+    let reduced = downsample_wave(move dense, 480u64)
+    assert reduced.len() == 480u64
+    let found_peak = false
+    for i in 0..reduced.len() {
+        if reduced[i] == 250 {
+            found_peak = true
+            break
+        }
+    }
+    assert found_peak
+}

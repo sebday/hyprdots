@@ -8,9 +8,6 @@
 // @match       https://www.youtube.com/*
 // @match       https://grok.com/*
 // @match       https://gemini.google.com/*
-// @match       https://diy.day.marketing/*
-// @match       https://tgs.day.marketing/*
-// @match       https://sebday.dev/*
 // @match       https://web.telegram.org/*
 // @grant       GM_xmlhttpRequest
 // @grant       GM_getValue
@@ -33,9 +30,6 @@
         'grok.com': 'grok.css',
         'gemini.google.com': 'gemini.css',
         'web.telegram.org': 'telegram.css',
-        'diy.day.marketing': 'shoelace-hex.css',
-        'tgs.day.marketing': 'shoelace-hex.css',
-        'sebday.dev': 'shoelace-hex.css',
     };
 
     const host = window.location.hostname;

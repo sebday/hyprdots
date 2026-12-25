@@ -12,9 +12,9 @@ pub enum Msg {
     Repeat
     VolDown
     VolUp
-    SetVolume { volume: i64 }
-    SetEqPre { value: i64 }
-    SetEqBand { band: i64, value: i64 }
+    SetVolume { volume: i64, commit: bool }
+    SetEqPre { value: i64, commit: bool }
+    SetEqBand { band: i64, value: i64, commit: bool }
     Search { q: str }
     OpenPlaylist { name: str }
     PlayPath { path: str }
@@ -203,6 +203,9 @@ pub struct Model {
     blur: ui.ImageId,
     blur_path: str,
     wave: Vec<i64>,
+    wave_floor: f64,
+    wave_peak_max: f64,
+    viz_rev: u64,
     thumbs: Vec<ui.ImageId>,
     thumb_paths: Vec<str>,
     page: i64,
@@ -284,7 +287,15 @@ pub struct Model {
     tag_art_file: str,
     tag_art_img: ui.ImageId,
     tag_art_loaded: str,
+    tag_error: str,
     img_inflight: Map<str, bool>,
+    img_failed: Map<str, bool>,
+    thumb_cache_paths: Vec<str>,
+    thumb_cache_ids: Vec<ui.ImageId>,
+    vol_dirty: bool,
+    vol_last_send_ns: u64,
+    eq_dirty: bool,
+    eq_last_send_ns: u64,
     theme: ThemeColors,
     theme_raw: str,
 }
