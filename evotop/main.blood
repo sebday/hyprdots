@@ -12,6 +12,38 @@ priv fn format_hms_utc(wall_ns: i64) -> str {
     "${hs}:${ms}:${ss}"
 }
 
+priv fn bind_type_to_filter(mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.ClearFilterOrClose)
+    v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.BackspaceFilter)
+    v.key(ui.KeyIn.Space, ui.Mods {}, Msg.TypeFilterChar { ch: 32u32 })
+
+    let ch: u32 = 97u32 // 'a'..'z'
+    while ch <= 122u32 {
+        v.key(ui.KeyIn.Char { ch }, ui.Mods {}, Msg.TypeFilterChar { ch })
+        ch += 1u32
+    }
+    let uch: u32 = 65u32 // 'A'..'Z'
+    while uch <= 90u32 {
+        v.key(ui.KeyIn.Char { ch: uch }, ui.Mods { shift: true }, Msg.TypeFilterChar { ch: uch })
+        uch += 1u32
+    }
+    let d: u32 = 48u32 // '0'..'9'
+    while d <= 57u32 {
+        v.key(ui.KeyIn.Char { ch: d }, ui.Mods {}, Msg.TypeFilterChar { ch: d })
+        d += 1u32
+    }
+
+    // Common process/command punctuation: - _ . / : + @
+    let plain: Vec<u32> = [45u32, 46u32, 47u32, 58u32, 95u32, 43u32, 64u32]
+    let pi: u64 = 0u64
+    while pi < plain.len() {
+        let c = plain[pi]
+        v.key(ui.KeyIn.Char { ch: c }, ui.Mods {}, Msg.TypeFilterChar { ch: c })
+        v.key(ui.KeyIn.Char { ch: c }, ui.Mods { shift: true }, Msg.TypeFilterChar { ch: c })
+        pi += 1u64
+    }
+}
+
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) -> ui.PointerCursor {
     let vw = v.width()
     let vh = v.height()
@@ -27,53 +59,14 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) -> ui.PointerCursor {
         bg: .Some(s.pal.bg),
     })
 
-    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.ClearFilterOrClose)
-    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { ctrl: true }, Msg.Quit)
-
-    if !s.filter_focused {
-        v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
-        v.key(ui.KeyIn.Char { ch: '0' }, ui.Mods {}, Msg.ToggleViewMode)
-        v.key(ui.KeyIn.Char { ch: 'a' }, ui.Mods {}, Msg.ToggleViewMode)
-        v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods {}, Msg.SelectHost { idx: 0u64 })
-        v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods {}, Msg.SelectHost { idx: 1u64 })
-        v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods {}, Msg.SelectHost { idx: 2u64 })
-        v.key(ui.KeyIn.Char { ch: '4' }, ui.Mods {}, Msg.SelectHost { idx: 3u64 })
-        v.key(ui.KeyIn.Char { ch: '5' }, ui.Mods {}, Msg.SelectHost { idx: 4u64 })
-        v.key(ui.KeyIn.Tab, ui.Mods {}, Msg.NextHost)
-        v.key(ui.KeyIn.Tab, ui.Mods { shift: true }, Msg.PrevHost)
-        v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods {}, Msg.StepInterval { delta: 1 })
-        v.key(ui.KeyIn.Char { ch: '=' }, ui.Mods {}, Msg.StepInterval { delta: 1 })
-        v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods {}, Msg.StepInterval { delta: -1 })
-        v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods {}, Msg.FocusFilter)
-        v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, Msg.FocusFilter)
-        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.StepProc { delta: -1 })
-        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.StepProc { delta: 1 })
-        v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods {}, Msg.StepProc { delta: -1 })
-        v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods {}, Msg.StepProc { delta: 1 })
-        v.key(ui.KeyIn.PageUp, ui.Mods {}, Msg.StepProc { delta: -15 })
-        v.key(ui.KeyIn.PageDown, ui.Mods {}, Msg.StepProc { delta: 15 })
-        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.ToggleProcDetail)
-        v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods {}, Msg.ToggleTree)
-        v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods {}, Msg.ToggleReverse)
-        v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods {}, Msg.TogglePerCore)
-        v.key(ui.KeyIn.Left, ui.Mods {}, Msg.CycleSort { delta: -1 })
-        v.key(ui.KeyIn.Right, ui.Mods {}, Msg.CycleSort { delta: 1 })
-        v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods {}, Msg.SendTerm)
-        v.key(ui.KeyIn.Char { ch: 'K' }, ui.Mods { shift: true }, Msg.AskKill)
-        v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods {}, Msg.OpenSignals)
-        v.key(ui.KeyIn.Char { ch: '[' }, ui.Mods {}, Msg.StepNice { delta: -1 })
-        v.key(ui.KeyIn.Char { ch: ']' }, ui.Mods {}, Msg.StepNice { delta: 1 })
-        v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods {}, Msg.CycleNetIface { delta: -1 })
-        v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods {}, Msg.CycleNetIface { delta: 1 })
-        v.key(ui.KeyIn.Char { ch: 'R' }, ui.Mods { shift: true }, Msg.ReconnectAll)
-    }
+    bind_type_to_filter(mut v)
 
     v.col_rev("root", layout_rev, ui.Box { style: root_st, w: .Fill, h: .Fill, gap: theme.SECTION_GAP }) { mut v =>
         draw_fleet_strip(mut v, s, eff_w)
         if s.view_mode == ViewMode.All {
             draw_split_view(mut v, s, eff_w)
         } else {
-            draw_focus_view(mut v, s, eff_w)
+            draw_focus_view(mut v, s, eff_w, eff_h)
         }
     }
 
@@ -145,14 +138,6 @@ pub fn main() -> u8 {
                     other => {
                         update_state(mut st, move other, now_ns, mut cmds)
                     },
-                }
-
-                if st.want_focus_filter {
-                    st.want_focus_filter = false
-                    cmds.focus(ui.key("root").child("focus_root").child("focus_bottom").child("procs_fs").child("fwrap").child("frame").child("proc_tb").child("proc_filter"))
-                } else if st.want_blur_filter {
-                    st.want_blur_filter = false
-                    cmds.focus(ui.Id.none())
                 }
             })
 

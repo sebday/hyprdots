@@ -64,7 +64,10 @@ case "$target" in
             toggle|summon|hide)
                 case "$arg1" in
                     evo.panels.player)
-                        exec "${_ipc_dir}/evo-blood-player" "$method"
+                        exec "${_ipc_dir}/evoplayer" "$method"
+                        ;;
+                    evo.panels.top)
+                        exec "${_ipc_dir}/evotop" "$method"
                         ;;
                     evo.shopify)
                         exec "${_ipc_dir}/evodash" "$method"

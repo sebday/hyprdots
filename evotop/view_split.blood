@@ -54,9 +54,7 @@ priv fn draw_split_host_card(
     let cap_slots = hs.history.cap
     let grid_c = pal.divider
     let graph_h: f32 = if proc_limit <= 8u64 { 60.0 } else { 80.0 }
-    v.canvas_static("sgraph_${hi}", ui.Size { w: chart_w, h: graph_h }) { mut c =>
-        charts.paint_split_area(mut c, chart_w, graph_h, up_vals, lo_vals, cap_slots, 100.0, 100.0, cpu_col, lo_col, grid_c, 0.65)
-    }
+    draw_split_area_view(mut v, "sgraph_${hi}", chart_w, graph_h, up_vals, lo_vals, cap_slots, 100.0, 100.0, cpu_col, lo_col, grid_c, 0.65)
 
     if has_gpu {
         match hs.sample.gpu {
@@ -128,7 +126,7 @@ priv fn draw_split_host_card(
     }
     let cores = if hs.sample.cpu.cores.len() > 0u64 { hs.sample.cpu.cores.len().to_u32() } else { 1u32 }
     let q = ProcQuery {
-        filter: "",
+        filter: s.filter.clone(),
         sort: s.sort,
         reverse: s.reverse,
         tree: false,
@@ -166,8 +164,7 @@ priv fn draw_split_host_card(
         }
     }
 
-    let hk = hi + 1u64
-    theme.close_fieldset<Msg>(mut v, move g, "${hk} · ${hs.cfg.label} · ${hs.sample.cpu.cores.len()}c", pal)
+    theme.close_fieldset<Msg>(mut v, move g, "${hs.cfg.label} · ${hs.sample.cpu.cores.len()}c", pal)
 }
 
 pub fn draw_split_view(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {

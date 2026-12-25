@@ -132,19 +132,22 @@ for script in "${EVOSHELL_ROOT}"/bin/evo-*; do
 done
 rm -f "${LOCAL_BIN}/evo-system" "${LOCAL_BIN}/evo-ipc" "${LOCAL_BIN}/evo-nvim-open"
 
+# Remove stale legacy wrapper links in private lib bin.
+rm -f "${EVOSHELL_LIB}/evo-blood-player" "${EVOSHELL_LIB}/evo-blood-top"
+
 # Link built Blood shell binaries when present.
-BLOOD_BUILD="${repo}/evoshell-blood/.build"
+BUILD_DIR="${repo}/.build"
 for bin_name in evobar evoctl evodaemon evodash evo-overlays evo-lock evo-notify-bridge evo-polkit-bridge evo-idle-bridge evo-tray-bridge; do
-  if [[ -x "${BLOOD_BUILD}/${bin_name}" ]]; then
-    link_path "${LOCAL_BIN}/${bin_name}" "${BLOOD_BUILD}/${bin_name}"
+  if [[ -x "${BUILD_DIR}/${bin_name}" ]]; then
+    link_path "${LOCAL_BIN}/${bin_name}" "${BUILD_DIR}/${bin_name}"
   fi
 done
-if [[ -x "${BLOOD_BUILD}/evoplayer-panel" ]]; then
-  link_path "${HOME}/.local/lib/evoplayer/evoplayer-panel" "${BLOOD_BUILD}/evoplayer-panel"
+if [[ -x "${BUILD_DIR}/evoplayer-panel" ]]; then
+  link_path "${HOME}/.local/lib/evoplayer/evoplayer-panel" "${BUILD_DIR}/evoplayer-panel"
   link_path "${LOCAL_BIN}/evoplayer-panel" "${HOME}/.local/lib/evoplayer/evoplayer-panel"
 fi
-if [[ -x "${BLOOD_BUILD}/evotop-panel" ]]; then
-  link_path "${HOME}/.local/lib/evotop/evotop-panel" "${BLOOD_BUILD}/evotop-panel"
+if [[ -x "${BUILD_DIR}/evotop-panel" ]]; then
+  link_path "${HOME}/.local/lib/evotop/evotop-panel" "${BUILD_DIR}/evotop-panel"
   link_path "${LOCAL_BIN}/evotop-panel" "${HOME}/.local/lib/evotop/evotop-panel"
 fi
 

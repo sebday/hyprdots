@@ -7,7 +7,9 @@ evoshell/themes/next/
 evoshell/themes/.build-cache/
 vendor/
 .cache/
+.blood/
 .build/
+package.lock
 *.sqlite
 *.sqlite-journal
 .local/
@@ -15,3 +17,4 @@ vendor/
 *.pyc
 **/secrets.env
 modules/**/.cursor/
+.playwright-mcp/

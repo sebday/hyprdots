@@ -72,8 +72,8 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                 let repo = s.github.dirty_repos[ri]
                 let rpath_c = repo.path.clone()
                 let both_pills = repo.dirty_count > 0 && repo.unpushed > 0
-                let max_name = if both_pills { 14u64 } else { 18u64 }
-                let max_path = if both_pills { 19u64 } else { 25u64 }
+                let max_name = if both_pills { 20u64 } else { 22u64 }
+                let max_path = if both_pills { 27u64 } else { 30u64 }
                 v.row("rp_${ri}", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_SM, justify: .SpaceBetween, align: .Center }) { mut v =>
                     v.col("rpl", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                         v.text("rn", theme.truncate_utf8(repo.name, max_name), repo_st)
@@ -81,10 +81,10 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                     }
                     v.row("rpr", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
                         if repo.dirty_count > 0 {
-                            theme.pill<Msg>(mut v, "pill_d", "${repo.dirty_count} unstaged", pal.urgent, true, pal)
+                            theme.pill<Msg>(mut v, "pill_d", "${repo.dirty_count}", pal.urgent, true, pal)
                         }
                         if repo.unpushed > 0 {
-                            theme.pill<Msg>(mut v, "pill_p", "${repo.unpushed} unpushed", pal.accent, true, pal)
+                            theme.pill<Msg>(mut v, "pill_p", "${repo.unpushed}", pal.accent, true, pal)
                         }
                         if repo.dirty_count > 0 {
                             theme.icon_btn<Msg>(mut v, "bc", "󰜘", theme.ICON_BTN_SM, theme.ICON_SM, pal.urgent, pal.mantle, Msg.GithubCommitRepo { path: rpath_c })

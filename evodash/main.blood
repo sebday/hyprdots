@@ -373,7 +373,7 @@ priv fn draw_store_section(
     let title_st = v.style(theme.text_style(pal.fg, theme.TYPE_TRACK, true))
     let muted_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
     let ch_title_st = v.style(theme.text_style(pal.fg, theme.TYPE_UNIT, true))
-    let hero_st = v.style(theme.text_style(pal.fg, theme.TYPE_KPI_SM, true))
+    let hero_st = v.style(theme.text_style(pal.fg, theme.TYPE_KPI, true))
     let tip_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, true))
     let err_st = v.style(theme.text_style(pal.urgent, theme.TYPE_UNIT, false))
     let chart_box = v.style(theme.fieldset_frame_style(pal, ui.Insets.xy(theme.SPACE_MD, theme.CARD_GAP), false))

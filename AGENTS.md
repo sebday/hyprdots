@@ -1,6 +1,6 @@
 # Agent guide
 
-Desktop shell for Hyprland — 100% native Blood (`evoshell-blood/`: `evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evotop`, `evoctl`, + C desktop bridges) + `evoshell/` themes and helper scripts. Zero Quickshell. Personal dotfiles live in `~/Projects/dotfiles` (`sebday/dotfiles`).
+Desktop shell for Hyprland — 100% native Blood (workspace at repo root: `evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evotop-panel`, `evoctl`, + C desktop bridges) + `evoshell/` themes and helper scripts. Zero Quickshell. Personal dotfiles live in `~/Projects/dotfiles` (`sebday/dotfiles`).
 
 ## Paths
 
@@ -13,7 +13,7 @@ EVOSHELL_STATE="${EVOSHELL_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/evoshell
 EVOSHELL_CACHE="${EVOSHELL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/evoshell}"
 ```
 
-Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and `evoshell-blood/config/lib.blood`. Secrets go through [`evoshell/bin/evo-secrets-lib`](evoshell/bin/evo-secrets-lib) (`pass` prefix `evoshell/`). Config layout is in [README.md](README.md). Hyprland config lives in `~/Projects/dotfiles/.config/hypr`.
+Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and `config/lib.blood`. Secrets go through [`evoshell/bin/evo-secrets-lib`](evoshell/bin/evo-secrets-lib) (`pass` prefix `evoshell/`). Config layout is in [README.md](README.md). Hyprland config lives in `~/Projects/dotfiles/.config/hypr`.
 
 ## Layout
 
@@ -25,7 +25,7 @@ Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and `evos
 | `evoshell/commons/` | `Theme`, panels, charts. Colours, type, and spacing go through `Theme.*` |
 | `evoshell/vendor/evoplayer/plugin/panel/` | Evoplayer dashboard |
 
-Plugin ids use `evo.bar.*`, `evo.panels.*`, `evo.side.*`, and `evo.sys.*`. Super+Space opens Thunar. Super+Home opens the themes and wallpapers picker `evo.sys.menu`. Super+Prior opens Looks. Super+V opens `evo.sys.clipboard` (Clipboard, Emoji). Super+R opens the runner `evo.sys.runner`. IPC for `evo.sys.settings`, `evo.sys.themes`, and `evo.sys.wallpaper` is redirected to the system menu. `evo.side.clipboard` is redirected to `evo.sys.clipboard`.
+Plugin ids use `evo.bar.*`, `evo.panels.*`, `evo.side.*`, and `evo.sys.*`. Super+Space opens Thunar. Super+Home opens the themes, wallpapers, and looks picker `evo.sys.menu`. Super+V opens `evo.sys.clipboard` (Clipboard, Emoji). Super+R opens the runner `evo.sys.runner`. IPC for `evo.sys.settings`, `evo.sys.themes`, and `evo.sys.wallpaper` is redirected to the system menu. `evo.side.clipboard` is redirected to `evo.sys.clipboard`.
 
 Bar panel icons still reorder when dragged along the bar. Dragging an icon off the bar hides it on that machine. Dragging dead space on an open panel about 64px detaches that popup into a tiled window on the current workspace. Super+W, Escape, or the icon closes it. `detach` on the panel IPC target does the same handoff.
 
@@ -76,7 +76,7 @@ After a visual change: `evo system restart`, confirm `journalctl --user -t evosh
 
 ## Evoplayer
 
-The headless music daemon, CLI, DSP/EQ, library DB, and MPRIS bridge live in the separate `evoplayer` repo (`~/Projects/evoplayer`, linked via `evoshell/vendor/evoplayer`). The native Blood UI panel (`evoplayer-panel`) lives right here in `evoshell-blood/evoplayer/` and shares `evoshell-blood/theme`.
+The headless music daemon, CLI, DSP/EQ, library DB, and MPRIS bridge live in the separate `evoplayer` repo (`~/Projects/evoplayer`, linked via `evoshell/vendor/evoplayer`). The native Blood UI panel (`evoplayer-panel`) lives right here in `evoplayer/` and shares `theme/`.
 
 ## EvoSync
 
@@ -84,13 +84,13 @@ Daemon source is the separate headless Blood `evosync` repo next to evoshell (`~
 
 ## Evotop
 
-The headless multi-host telemetry daemon (`evotop serve` over `$XDG_RUNTIME_DIR/evotop.sock`) and CLI live in the separate `evotop` repo (`~/Projects/evotop`). The native Blood UI panel (`evotop-panel`) lives right here in `evoshell-blood/evotop/` and shares `evoshell-blood/theme` and `evoshell-blood/charts`.
+The headless multi-host telemetry daemon (`evotop serve` over `$XDG_RUNTIME_DIR/evotop.sock`) and CLI live in the separate `evotop` repo (`~/Projects/evotop`). The native Blood UI panel (`evotop-panel`) lives right here in `evotop/` and shares `theme/` and `charts/`.
 
 ## Testing and commits
 
 ```bash
 bash -n evoshell/bin/* scripts/*
-BLOOD_CC="$HOME/.local/libexec/blood-cc" blood test # from evoshell-blood/
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood test # from repo root
 bash scripts/polkit-test.sh
 evo ipc shell ping
 ```

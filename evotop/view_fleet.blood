@@ -3,14 +3,14 @@ namespace evotop
 pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
     let pal = s.pal
     let base_pt = pal.font_size
-    let host_pt: f32 = 17.33
+    let host_pt: f32 = theme.TYPE_TRACK
     let muted_st = v.style(theme.muted_style(pal, theme.TYPE_UNIT))
     let accent_st = v.style(theme.text_style(pal.accent, host_pt, true))
     let is_all = s.view_mode == ViewMode.All
     let narrow = eff_w < 1020.0
 
-    let card_h: f32 = 52.0
-    let spark_h: f32 = 40.0
+    let card_h: f32 = theme.COMPACT_STAT_H
+    let spark_h: f32 = card_h - 20.0
 
     if narrow {
         v.col("fleet_narrow", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_XS }) { mut v =>
@@ -30,7 +30,7 @@ pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
                             .Offline { .. } => pal.urgent,
                         }
                         let card_st = v.style(ui.Style {
-                            pad: ui.Insets.xy(theme.SPACE_SM, theme.SPACE_XS),
+                            pad: ui.Insets.xy(theme.SPACE_MD, theme.SPACE_SM),
                             ..theme.row_card_style(pal, true, is_active)
                         })
                         let dot_st = v.style(ui.Style { radius: 4.0, bg: .Some(status_col) })
@@ -42,12 +42,11 @@ pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
                         let disk_warn = max_disk >= s.disk_warn_pct.to_f64() && hs.sample.disks.len() > 0u64
                         let hk = i + 1u64
 
-                        v.col("nhc_${i}", ui.Box { style: card_st, w: .Fill, h: .Fixed(card_h), gap: 1.0, justify: .Center }) { mut v =>
+                        v.col("nhc_${i}", ui.Box { style: card_st, w: .Fill, h: .Fixed(card_h), gap: 6.0, justify: .Center }) { mut v =>
                             v.on_click(Msg.SelectHost { idx: host_idx })
                             v.row("nhct_${i}", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
                                 v.row("nhcl_${i}", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
                                     v.rect("ndot_${i}", ui.Box { style: dot_st, w: .Fixed(6.0), h: .Fixed(6.0) })
-                                    v.text("nhk_${i}", "${hk}", accent_st)
                                     v.text("nhn_${i}", hs.cfg.label.clone(), name_st)
                                 }
                                 if disk_warn {
@@ -99,7 +98,8 @@ pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
                         .Offline { .. } => pal.urgent,
                     }
                     let card_st = v.style(ui.Style {
-                        pad: ui.Insets.xy(theme.SPACE_MD, theme.SPACE_XS),
+                        pad: ui.Insets.xy(14.0, 10.0),
+                        clip_children: true,
                         ..theme.row_card_style(pal, true, is_active)
                     })
                     let dot_st = v.style(ui.Style { radius: 4.0, bg: .Some(status_col) })
@@ -110,24 +110,17 @@ pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
                     let mem_st = v.style(theme.text_style(theme.pct_color(mem_pct, pal), base_pt, false))
                     let max_disk = max_disk_used_pct(hs.sample.disks.view_of())
                     let disk_warn = max_disk >= s.disk_warn_pct.to_f64() && hs.sample.disks.len() > 0u64
-                    let nidx = select_net_index(hs.sample.nets.view_of(), hs.net_iface)
-                    let net_txt = if nidx < hs.sample.nets.len() {
-                        let ns = hs.sample.nets[nidx]
-                        "▼${format_rate_compact(ns.rx_bps)} ▲${format_rate_compact(ns.tx_bps)}"
-                    } else {
-                        ""
-                    }
-                    let hk = i + 1u64
-                    let compact = eff_w < 1380.0
-                    let base_spark_w: f32 = if compact { 88.0 } else { 118.0 }
-                    let spark_w: f32 = if disk_warn && base_spark_w > 54.0 { base_spark_w - 32.0 } else { base_spark_w }
+                    let n_hosts_f = if s.hosts.len() > 0u64 { s.hosts.len().to_f32() } else { 1.0 }
+                    let per_card_w = (eff_w - 130.0) / n_hosts_f
+                    let left_reserve: f32 = if disk_warn { 148.0 } else { 112.0 }
+                    let spark_raw = per_card_w - left_reserve - 108.0
+                    let spark_w: f32 = if spark_raw < 40.0 { 40.0 } else if spark_raw > 124.0 { 124.0 } else { spark_raw }
 
-                    v.row("hcard_${i}", ui.Box { style: card_st, w: .Fill, h: .Fixed(card_h), gap: theme.SPACE_SM, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.row("hcard_${i}", ui.Box { style: card_st, w: .Fill, h: .Fixed(card_h), gap: theme.SPACE_MD, align: .Center, justify: .SpaceBetween }) { mut v =>
                         v.on_click(Msg.SelectHost { idx: host_idx })
-                        v.col("hl_${i}", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
-                            v.row("hlt_${i}", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
+                        v.col("hl_${i}", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                            v.row("hlt_${i}", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_SM, align: .Center }) { mut v =>
                                 v.rect("dot_${i}", ui.Box { style: dot_st, w: .Fixed(7.0), h: .Fixed(7.0) })
-                                v.text("hk_${i}", "${hk}", accent_st)
                                 v.text("hn_${i}", hs.cfg.label.clone(), name_st)
                                 if disk_warn {
                                     theme.pill<Msg>(mut v, "dw_${i}", "DISK ${format_pct_int(max_disk)}", pal.urgent, true, pal)
@@ -139,17 +132,23 @@ pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
                                 let sub = if temp_s.len() > 0u64 { "${arch_s} · ${temp_s}" } else { arch_s }
                                 v.text("hs_${i}", sub, muted_st)
                             } else {
-                                v.text("hs_${i}", hs.status.label(), muted_st)
+                                let st_short = match hs.status {
+                                    .Connecting => "connecting",
+                                    .Reconnecting { .. } => "reconnecting",
+                                    .Offline { .. } => "offline",
+                                    .Online => "online",
+                                }
+                                v.text("hs_${i}", st_short, muted_st)
                             }
                         }
 
-                        v.row("hr_${i}", ui.Box { w: .Hug, h: .Fill, gap: theme.SPACE_SM, align: .Center }) { mut v =>
-                            let vals = hs.history.cpu_total.to_vec()
+                        v.row("hr_${i}", ui.Box { w: .Hug, h: .Fill, gap: theme.SPACE_MD, align: .Center }) { mut v =>
+                            let vals = downsample_peak(hs.history.cpu_total.to_vec(), 64u64)
                             let scol = if hs.status.is_online() { cpu_col } else { pal.muted }
                             v.canvas_static("hsp_${i}", ui.Size { w: spark_w, h: spark_h }) { mut c =>
                                 charts.paint_sparkline_slice(mut c, spark_w, spark_h, vals, 100.0, scol)
                             }
-                            v.col("hm_${i}", ui.Box { w: .Hug, h: .Hug, gap: 1.0, align: .End }) { mut v =>
+                            v.col("hm_${i}", ui.Box { w: .Fixed(56.0), h: .Hug, gap: 6.0, align: .End }) { mut v =>
                                 v.text("hcpu_${i}", "C ${format_pct_int(hs.sample.cpu.total_pct)}", cpu_st)
                                 v.text("hmem_${i}", "M ${format_pct_int(mem_pct)}", mem_st)
                             }

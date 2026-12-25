@@ -23,7 +23,7 @@ Thank you to [Bjarne](https://github.com/bjarneo) for some gorgeous themes.
 ## Layout
 
 ```
-evoshell-blood/     Native Blood v0.0.21 desktop workspace (13 packages)
+workspace.blood     Native Blood v0.0.21 desktop workspace at repo root (13 packages)
   bar/              Wayland layer-shell status bar & 14 popouts (evobar)
   overlays/         Single-process overlays, launchers, 4-output wallpaper, OSD, notifications & polkit (evo-overlays)
   lock/             Native ext-session-lock-v1 + libpam + blurred-wallpaper lock screen (evo-lock)
@@ -60,20 +60,20 @@ From a checkout at `$HOME/Projects/evoshell`:
 bash scripts/install
 ```
 
-`scripts/install` links `evoshell/` runtime helpers, built `evoshell-blood/.build/*` binaries (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evodaemon`, `evoctl`, and C desktop bridges), `~/.themes`, systemd units, and companion repos (`evoplayer`, `evosync`, `evotop`, `trading`).
+`scripts/install` links `evoshell/` runtime helpers, built `.build/*` binaries (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evotop-panel`, `evodaemon`, `evoctl`, and C desktop bridges), `~/.themes`, systemd units, and companion repos (`evoplayer`, `evosync`, `evotop`, `trading`).
 
 The previous Quickshell/QML implementation is preserved on the [`quickshell`](https://github.com/sebday/evoshell/tree/quickshell) branch.
 
 To build and test the Blood workspace:
 
 ```bash
-cd evoshell-blood
 export BLOOD_CC="$HOME/.local/libexec/blood-cc"
 blood check
 blood test
 blood build --release --lto thin bar.main -o .build/evobar
 blood build --release --lto thin evodash.main -o .build/evodash
 blood build --release --lto thin evoplayer.main -o .build/evoplayer-panel
+blood build --release --lto thin evotop.main -o .build/evotop-panel
 ```
 
 ## Brave
@@ -110,9 +110,6 @@ The [webtheme](evoshell/modules/webtheme/README.md) extension themes websites in
 ### Matte Black
 [![screenshot](evoshell/themes/matte-black/preview.png)](evoshell/themes/matte-black/preview.png)
 
-### Miasma
-[![screenshot](evoshell/themes/miasma/preview.png)](evoshell/themes/miasma/preview.png)
-
 ### Nord
 [![screenshot](evoshell/themes/nord/preview.png)](evoshell/themes/nord/preview.png)
 
@@ -147,7 +144,7 @@ The [webtheme](evoshell/modules/webtheme/README.md) extension themes websites in
 
 ```bash
 bash -n scripts/* evoshell/bin/*
-(cd evoshell-blood && BLOOD_CC="$HOME/.local/libexec/blood-cc" blood test)
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood test
 evo system restart
 journalctl --user -t evoshell -f
 ```

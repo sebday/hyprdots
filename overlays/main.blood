@@ -230,16 +230,139 @@ priv fn scan_desktop_dir(dir: str, mut apps: Vec<DesktopApp>) needs { std.sys.Fs
     }
 }
 
-priv fn load_all_desktop_apps(home: str) -> Vec<DesktopApp> needs { std.sys.Fs } {
+priv fn safe_icon_cache_name(name: str) -> str {
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(name.len() + 4u64)
+    let i: u64 = 0u64
+    while i < name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 46u8 || b == 95u8
+        bytes.push(if ok { b } else { 95u8 })
+        i += 1u64
+    }
+    let s = try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "icon" }
+    if s.len() == 0u64 { "icon" } else { s }
+}
+
+priv fn rasterize_svg_cached(svg_path: str, icon_name: str, cache_dir: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let out = "${cache_dir}/${safe_icon_cache_name(icon_name)}.png"
+    if std.sys.Fs.exists(out) ?? false {
+        return out
+    }
+    let _ = try { std.sys.Fs.make_dir_all(cache_dir)?; true } catch { _ => false }
+    let _ = capture_quick("rsvg-convert", ["-w", "48", "-h", "48", "-o", out.clone(), svg_path.clone()], 256u64, 1500u64)
+    if std.sys.Fs.exists(out) ?? false { out } else { "" }
+}
+
+priv fn resolve_app_icon_png(home: str, icon_name: str, dock_idx_raw: str, dock_cache: str, runner_cache: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let nm = icon_name.trim()
+    if nm.len() == 0u64 { return "" }
+    // 1. Absolute path
+    if nm.starts_with("/") {
+        if std.sys.Fs.exists(nm) ?? false {
+            let lo = ascii_lower(nm)
+            if lo.ends_with(".svg") {
+                return rasterize_svg_cached(nm.clone(), nm.clone(), runner_cache)
+            }
+            if lo.ends_with(".png") || lo.ends_with(".jpg") || lo.ends_with(".jpeg") || lo.ends_with(".webp") {
+                return nm.clone()
+            }
+        }
+        return ""
+    }
+
+    // 2. Native PNG icons in hicolor / Adwaita / AdwaitaLegacy
+    let names: Vec<str> = [nm.clone()]
+    if nm == "text-editor" { names.push("accessories-text-editor") }
+    let roots: Vec<str> = [
+        "${home}/.local/share/icons/hicolor",
+        "/usr/share/icons/hicolor",
+        "/usr/share/icons/AdwaitaLegacy",
+        "/usr/share/icons/Adwaita",
+    ]
+    let sizes: Vec<str> = ["48x48", "64x64", "128x128", "256x256", "32x32", "96x96", "512x512", "24x24", "16x16"]
+    let cats: Vec<str> = ["apps", "devices", "legacy", "categories", "places", "actions"]
+    let ni: u64 = 0u64
+    while ni < names.len() {
+        let cand = names[ni]
+        let ri: u64 = 0u64
+        while ri < roots.len() {
+            let si: u64 = 0u64
+            while si < sizes.len() {
+                let ci: u64 = 0u64
+                while ci < cats.len() {
+                    let p = "${roots[ri]}/${sizes[si]}/${cats[ci]}/${cand}.png"
+                    if std.sys.Fs.exists(p) ?? false { return p }
+                    ci += 1u64
+                }
+                si += 1u64
+            }
+            ri += 1u64
+        }
+        // 3. Pixmaps PNG
+        let px1 = "/usr/share/pixmaps/${cand}.png"
+        if std.sys.Fs.exists(px1) ?? false { return px1 }
+        let px2 = "${home}/.local/share/pixmaps/${cand}.png"
+        if std.sys.Fs.exists(px2) ?? false { return px2 }
+        ni += 1u64
+    }
+
+    // 4. Dock icon cache fallback
+    let from_dock = lookup_icon_in_index(dock_idx_raw, dock_cache, nm.clone())
+    if from_dock.len() > 0u64 && (std.sys.Fs.exists(from_dock) ?? false) {
+        return from_dock
+    }
+
+    // 5. Scalable SVG fallback (cached once to 48x48 PNG)
+    let svg_roots: Vec<str> = [
+        "${home}/.local/share/icons/hicolor/scalable",
+        "/usr/share/icons/hicolor/scalable",
+        "/usr/share/icons/Adwaita/scalable",
+        "${home}/.cache/evo-icons/evo-current/scalable",
+    ]
+    let sni: u64 = 0u64
+    while sni < names.len() {
+        let cand = names[sni]
+        let sri: u64 = 0u64
+        while sri < svg_roots.len() {
+            let sci: u64 = 0u64
+            while sci < cats.len() {
+                let sp = "${svg_roots[sri]}/${cats[sci]}/${cand}.svg"
+                if std.sys.Fs.exists(sp) ?? false {
+                    return rasterize_svg_cached(sp, cand.clone(), runner_cache)
+                }
+                sci += 1u64
+            }
+            sri += 1u64
+        }
+        let spx = "/usr/share/pixmaps/${cand}.svg"
+        if std.sys.Fs.exists(spx) ?? false {
+            return rasterize_svg_cached(spx, cand.clone(), runner_cache)
+        }
+        sni += 1u64
+    }
+    ""
+}
+
+priv fn load_all_desktop_apps(home: str) -> Vec<DesktopApp> needs { std.sys.Fs, std.sys.Process } {
     let apps: Vec<DesktopApp> = []
     scan_desktop_dir("${home}/.local/share/applications", mut apps)
     scan_desktop_dir("/usr/share/applications", mut apps)
     scan_desktop_dir("${home}/.local/share/flatpak/exports/share/applications", mut apps)
     scan_desktop_dir("/var/lib/flatpak/exports/share/applications", mut apps)
+    let dock_cache = "${home}/.cache/evo-icons/dock"
+    let dock_idx_raw = try { std.sys.Fs.read_text("${dock_cache}/index.json")? } catch { _ => "" }
+    let runner_cache = "${home}/.cache/evo-icons/runner"
+    let i: u64 = 0u64
+    while i < apps.len() {
+        if apps[i].icon.len() > 0u64 && apps[i].icon_png_path.len() == 0u64 {
+            apps[i].icon_png_path = resolve_app_icon_png(home, apps[i].icon, dock_idx_raw, dock_cache, runner_cache)
+        }
+        i += 1u64
+    }
     apps
 }
 
-priv fn load_dock_apps(home: str, evoshell_root: str) -> Vec<DesktopApp> needs { std.sys.Fs } {
+priv fn load_dock_apps(home: str, evoshell_root: str) -> Vec<DesktopApp> needs { std.sys.Fs, std.sys.Process } {
     let apps = load_all_desktop_apps(home)
     let pins_raw = try { std.sys.Fs.read_text("${evoshell_root}/modules/dock/pins.json")? } catch { _ => "" }
     let pins = parse_pins_json(pins_raw)
@@ -294,8 +417,24 @@ priv fn load_themes_disk(home: str) -> Vec<ThemeItem> needs { std.sys.Fs } {
     while k < names.len() {
         let nm = names[k].clone()
         let pal = theme.load_live("${themes_dir}/${nm}", "/nonexistent")
+        let prev_path = "${themes_dir}/${nm}/preview.png"
+        if !(std.sys.Fs.exists(prev_path) ?? false) {
+            prev_path = ""
+            let wp_dir = "${themes_dir}/${nm}/wallpapers"
+            let wfiles: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(wp_dir)? } catch { _ => [] }
+            let wfi: u64 = 0u64
+            while wfi < wfiles.len() {
+                let wn = wfiles[wfi].name.clone()
+                if is_wallpaper_ext(wn) {
+                    prev_path = "${wp_dir}/${wn}"
+                    break
+                }
+                wfi += 1u64
+            }
+        }
         out.push(ThemeItem {
             name: nm.clone(),
+            preview_path: prev_path,
             bg: pal.bg,
             fg: pal.fg,
             accent: pal.accent,
@@ -386,6 +525,220 @@ priv fn sync_dock_textures(mut win: ui.Window, mut s: OverlayUiState) needs { st
             }
         }
         i += 1u64
+    }
+}
+
+priv fn sync_runner_textures(mut win: ui.Window, mut s: OverlayUiState) needs { std.sys.Fs, ui.WindowHost } {
+    if !win.is_open() { return }
+    let start: u64 = if s.runner_sel >= 9u64 { s.runner_sel - 8u64 } else { 0u64 }
+    let shown: u64 = 0u64
+    let ri = start
+    while ri < s.runner_results.len() && shown < 12u64 {
+        let p = s.runner_results[ri].icon_png_path.clone()
+        if p.len() > 0u64 {
+            let have = false
+            let k: u64 = 0u64
+            while k < s.runner_icon_paths.len() {
+                if s.runner_icon_paths[k] == p { have = true; break }
+                k += 1u64
+            }
+            if !have {
+                let bytes_opt: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(p)?) } catch { _ => .None }
+                match bytes_opt {
+                    .Some(raw) => {
+                        let dec: Option<image.Image> = try { .Some(image.decode(raw.view_of(), image.Caps.default())?) } catch { _ => .None }
+                        match move dec {
+                            .Some(img0) => {
+                                let img = if img0.w > 64u32 || img0.h > 64u32 {
+                                    let rsz: Option<image.Image> = try { .Some(image.resize(img0, 48u32, 48u32)?) } catch { _ => .None }
+                                    match move rsz {
+                                        .Some(r) => move r,
+                                        .None => move img0,
+                                    }
+                                } else {
+                                    move img0
+                                }
+                                let id = win.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+                                s.runner_icon_paths.push(p)
+                                s.runner_icon_imgs.push(id)
+                                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                            },
+                            .None => {},
+                        }
+                    },
+                    .None => {},
+                }
+            }
+        }
+        ri += 1u64
+        shown += 1u64
+    }
+}
+
+priv fn sync_clip_thumbs(mut win: ui.Window, mut s: OverlayUiState, evoshell_root: str, state_dir: str) needs { std.sys.Fs, std.sys.Process, ui.WindowHost } {
+    if !win.is_open() || s.clip_tab != 0u8 { return }
+    let idxs = filter_clip_indices(s.clip_items, s.clip_query)
+    if idxs.len() == 0u64 { return }
+    let start: u64 = if s.clip_sel >= 5u64 { s.clip_sel - 4u64 } else { 0u64 }
+    let shown: u64 = 0u64
+    let row_i = start
+    let loaded_this_tick: u64 = 0u64
+    while row_i < idxs.len() && shown < 6u64 && loaded_this_tick < 3u64 {
+        let it = s.clip_items[idxs[row_i]]
+        if it.is_image {
+            let have = false
+            let k: u64 = 0u64
+            while k < s.clip_thumb_ids.len() {
+                if s.clip_thumb_ids[k] == it.id { have = true; break }
+                k += 1u64
+            }
+            if !have {
+                loaded_this_tick += 1u64
+                let p = "${state_dir}/clipboard-previews/${it.id}.${it.image_ext}"
+                if !(std.sys.Fs.exists(p) ?? false) {
+                    let got = capture_quick("${evoshell_root}/bin/evo-clipboard", ["preview", it.id.clone()], 512u64, 1500u64).trim().clone()
+                    if got.len() > 0u64 { p = got }
+                }
+                let ok_img: Option<ui.ImageId> = .None
+                let dw: f32 = 0.0
+                let dh: f32 = 0.0
+                if std.sys.Fs.exists(p) ?? false {
+                    let raw_opt: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(p)?) } catch { _ => .None }
+                    match raw_opt {
+                        .Some(raw) => {
+                            let dec_opt: Option<image.Image> = try { .Some(image.decode(raw.view_of(), image.Caps.default())?) } catch { _ => .None }
+                            match move dec_opt {
+                                .Some(img0) => {
+                                    if img0.w > 0u32 && img0.h > 0u32 {
+                                        let max_w: f32 = 340.0
+                                        let max_h: f32 = 68.0
+                                        let iw = img0.w.to_f32()
+                                        let ih = img0.h.to_f32()
+                                        let sc_w = max_w / iw
+                                        let sc_h = max_h / ih
+                                        let sc = if sc_w < sc_h { sc_w } else { sc_h }
+                                        let sc2 = if sc > 1.0 { 1.0 } else { sc }
+                                        dw = if iw * sc2 < 16.0 { 16.0 } else { iw * sc2 }
+                                        dh = if ih * sc2 < 16.0 { 16.0 } else { ih * sc2 }
+                                        let img = if img0.w > 360u32 || img0.h > 84u32 {
+                                            let rw = if (dw + 0.5).to_i64() < 16 { 16u32 } else { (dw + 0.5).to_i64().to_u32() }
+                                            let rh = if (dh + 0.5).to_i64() < 16 { 16u32 } else { (dh + 0.5).to_i64().to_u32() }
+                                            let rsz: Option<image.Image> = try { .Some(image.resize(img0, rw, rh)?) } catch { _ => .None }
+                                            match move rsz { .Some(r) => move r, .None => move img0 }
+                                        } else {
+                                            move img0
+                                        }
+                                        let id = win.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+                                        ok_img = .Some(id)
+                                    }
+                                },
+                                .None => {},
+                            }
+                        },
+                        .None => {},
+                    }
+                }
+                s.clip_thumb_ids.push(it.id.clone())
+                s.clip_thumb_imgs.push(ok_img)
+                s.clip_thumb_w.push(dw)
+                s.clip_thumb_h.push(dh)
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        }
+        row_i += 1u64
+        shown += 1u64
+    }
+}
+
+priv fn load_or_cache_thumb(src_path: str, home: str) -> Option<image.Image> needs { std.sys.Fs } {
+    if src_path.len() == 0u64 { return .None }
+    let cache_dir = "${home}/.cache/evo-icons/thumbs"
+    let cached = "${cache_dir}/${safe_icon_cache_name(src_path)}.png"
+    if std.sys.Fs.exists(cached) ?? false {
+        let cr: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(cached)?) } catch { _ => .None }
+        match cr {
+            .Some(b) => {
+                let dec: Option<image.Image> = try { .Some(image.decode(b.view_of(), image.Caps.default())?) } catch { _ => .None }
+                match move dec {
+                    .Some(img) => return .Some(move img),
+                    .None => {},
+                }
+            },
+            .None => {},
+        }
+    }
+    let raw: Vec<u8> = try { std.sys.Fs.read(src_path)? } catch { _ => return .None }
+    let img0 = try { image.decode(raw.view_of(), image.Caps.default())? } catch { _ => return .None }
+    let thumb = try { image.resize(img0, 240u32, 118u32)? } catch { _ => return .Some(move img0) }
+    let _ = try { std.sys.Fs.make_dir_all(cache_dir)?; true } catch { _ => false }
+    let enc: Option<Vec<u8>> = try { .Some(image.png_encode(thumb)?) } catch { _ => .None }
+    match enc {
+        .Some(png_bytes) => {
+            let _ = try { std.sys.Fs.write(cached, png_bytes)?; true } catch { _ => false }
+        },
+        .None => {},
+    }
+    // Re-read cached or return freshly decoded thumb (png_encode moved thumb)
+    if std.sys.Fs.exists(cached) ?? false {
+        let cr2: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(cached)?) } catch { _ => .None }
+        match cr2 {
+            .Some(b2) => {
+                let dec2: Option<image.Image> = try { .Some(image.decode(b2.view_of(), image.Caps.default())?) } catch { _ => .None }
+                return move dec2
+            },
+            .None => {},
+        }
+    }
+    .None
+}
+
+priv fn sync_menu_thumbs(mut win: ui.Window, mut s: OverlayUiState, home: str) needs { std.sys.Fs, ui.WindowHost } {
+    if !win.is_open() { return }
+    let paths: Vec<str> = []
+    let cols: u64 = 3u64
+    let sel_row = s.menu_sel / cols
+    let start_row: u64 = if sel_row >= 3u64 { sel_row - 2u64 } else { 0u64 }
+    let start = start_row * cols
+    if s.menu_tab == 0u8 {
+        let i = start
+        while i < s.menu_themes.len() && i < start + 9u64 {
+            if s.menu_themes[i].preview_path.len() > 0u64 {
+                paths.push(s.menu_themes[i].preview_path.clone())
+            }
+            i += 1u64
+        }
+    } else if s.menu_tab == 1u8 {
+        let i = start
+        while i < s.menu_wallpapers.len() && i < start + 9u64 {
+            if s.menu_wallpapers[i].path.len() > 0u64 {
+                paths.push(s.menu_wallpapers[i].path.clone())
+            }
+            i += 1u64
+        }
+    } else {
+        return
+    }
+    let pi: u64 = 0u64
+    while pi < paths.len() {
+        let p = paths[pi]
+        let have = false
+        let k: u64 = 0u64
+        while k < s.menu_thumb_paths.len() {
+            if s.menu_thumb_paths[k] == p { have = true; break }
+            k += 1u64
+        }
+        if !have {
+            match load_or_cache_thumb(p, home) {
+                .Some(img) => {
+                    let id = win.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+                    s.menu_thumb_paths.push(p.clone())
+                    s.menu_thumb_imgs.push(id)
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                },
+                .None => {},
+            }
+        }
+        pi += 1u64
     }
 }
 
@@ -690,6 +1043,55 @@ priv fn append_codepoint(mut out: str, cp: i32) {
     out.push(ch)
 }
 
+priv fn kp_keysym_to_str(code: i32) -> str {
+    if code == 65450 { return "*" }
+    if code == 65451 { return "+" }
+    if code == 65453 { return "-" }
+    if code == 65454 { return "." }
+    if code == 65455 { return "/" }
+    if code >= 65456 && code <= 65465 {
+        let d = code - 65456
+        return "${d}"
+    }
+    ""
+}
+
+priv fn append_overlay_text(mut s: OverlayUiState, chunk: str, home: str) {
+    if chunk.len() == 0u64 { return }
+    if s.ctrl.active == OV_CALC {
+        let next = s.calc_input.clone()
+        next.push(chunk)
+        s.calc_input = clean_calc_input(next)
+        s.calc_err = false
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    } else if s.ctrl.active == OV_DOCK {
+        let next = s.dock_filter.clone()
+        next.push(chunk)
+        s.dock_filter = next
+        s.dock_sel = 0u64
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    } else if s.ctrl.active == OV_CLIPBOARD {
+        let next = s.clip_query.clone()
+        next.push(chunk)
+        s.clip_query = next
+        s.clip_sel = 0u64
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    } else if s.ctrl.active == OV_RUNNER {
+        let next = s.runner_query.clone()
+        next.push(chunk)
+        s.runner_query = next
+        s.runner_results = build_runner_results(s.runner_query, s.all_apps, s.menu_themes, home, s.runner_runs_json)
+        s.runner_sel = 0u64
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    } else if s.ctrl.active == OV_POLKIT {
+        let next = s.polkit.password.clone()
+        next.push(chunk)
+        s.polkit.password = next
+        s.polkit.error = ""
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    }
+}
+
 priv fn pump_overlay(
     mut win: ui.Window,
     mut scene: ui.Scene<Msg>,
@@ -715,222 +1117,309 @@ priv fn pump_overlay(
             apply_msg(mut s, Msg.Dismiss, home, evoshell_root, state_dir, config_dir, now_ns)
             return
         }
-        if ev.kind == ui.engine.EV_KEY {
-            if ev.a == ui.engine.HOST_KEY_ESCAPE {
-                apply_msg(mut s, Msg.Dismiss, home, evoshell_root, state_dir, config_dir, now_ns)
-                return
-            }
-            if s.ctrl.active == OV_POWER {
-                if ev.a == ui.engine.HOST_KEY_LEFT {
-                    s.power_sel = if s.power_sel == 0u64 { 4u64 } else { s.power_sel - 1u64 }
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if ev.a == ui.engine.HOST_KEY_RIGHT || ev.a == ui.engine.HOST_KEY_TAB {
-                    s.power_sel = (s.power_sel + 1u64) % 5u64
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if ev.a == ui.engine.HOST_KEY_ENTER || ev.a == ui.engine.HOST_KEY_SPACE {
-                    apply_msg(mut s, Msg.PowerRun { idx: s.power_sel }, home, evoshell_root, state_dir, config_dir, now_ns)
-                    return
-                }
-            } else if s.ctrl.active == OV_CALC {
-                if ev.a == ui.engine.HOST_KEY_ENTER {
-                    apply_msg(mut s, Msg.CalcSubmit, home, evoshell_root, state_dir, config_dir, now_ns)
-                } else if ev.a == ui.engine.HOST_KEY_BACKSPACE {
-                    s.calc_input = pop_last_utf8_char(mut s.calc_input)
-                    s.calc_err = false
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if ev.a == ui.engine.HOST_KEY_UP {
-                    let hlen = s.calc_history.len().to_i64()
-                    if hlen > 0 {
-                        if s.calc_recall_idx < 0 { s.calc_recall_idx = hlen - 1 }
-                        else if s.calc_recall_idx > 0 { s.calc_recall_idx -= 1 }
-                        s.calc_input = s.calc_history[s.calc_recall_idx.to_u64()].expr.clone()
-                        s.calc_err = false
-                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                    }
-                } else if ev.a == ui.engine.HOST_KEY_DOWN {
-                    let hlen = s.calc_history.len().to_i64()
-                    if hlen > 0 && s.calc_recall_idx >= 0 {
-                        s.calc_recall_idx += 1
-                        if s.calc_recall_idx >= hlen {
-                            s.calc_recall_idx = -1
-                            s.calc_input = ""
-                        } else {
-                            s.calc_input = s.calc_history[s.calc_recall_idx.to_u64()].expr.clone()
+        if ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_TEXT {
+            match win.event_input(ev, 0.0, 0.0) {
+                .Some(inp) => match inp {
+                    ui.Input.Commit { text, .. } => {
+                        append_overlay_text(mut s, text, home)
+                    },
+                    ui.Input.Key { key, mods } => {
+                        match key {
+                            ui.KeyIn.Escape => {
+                                apply_msg(mut s, Msg.Dismiss, home, evoshell_root, state_dir, config_dir, now_ns)
+                                return
+                            },
+                            ui.KeyIn.Char { ch } => {
+                                if mods.ctrl && (ch == 117u32 || ch == 85u32) {
+                                    if s.ctrl.active == OV_CALC {
+                                        s.calc_input = ""
+                                        s.calc_err = false
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    } else if s.ctrl.active == OV_CLIPBOARD {
+                                        s.clip_query = ""
+                                        s.clip_sel = 0u64
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    } else if s.ctrl.active == OV_RUNNER {
+                                        s.runner_query = ""
+                                        s.runner_results = build_runner_results(s.runner_query, s.all_apps, s.menu_themes, home, s.runner_runs_json)
+                                        s.runner_sel = 0u64
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    } else if s.ctrl.active == OV_POLKIT {
+                                        s.polkit.password = ""
+                                        s.polkit.error = ""
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                } else if !mods.ctrl && !mods.cmd && !mods.opt && ch >= 32u32 {
+                                    let kp = kp_keysym_to_str(ch.to_i32())
+                                    if kp.len() > 0u64 {
+                                        append_overlay_text(mut s, kp, home)
+                                    } else if ch == 65421u32 {
+                                        // XKB KP_Enter
+                                        if s.ctrl.active == OV_CALC {
+                                            apply_msg(mut s, Msg.CalcSubmit, home, evoshell_root, state_dir, config_dir, now_ns)
+                                        }
+                                    } else {
+                                        let buf = ""
+                                        append_codepoint(mut buf, ch.to_i32())
+                                        append_overlay_text(mut s, buf, home)
+                                    }
+                                }
+                            },
+                            ui.KeyIn.Space => {
+                                if s.ctrl.active == OV_POWER {
+                                    apply_msg(mut s, Msg.PowerRun { idx: s.power_sel }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                    return
+                                } else if !mods.ctrl && !mods.cmd && !mods.opt {
+                                    append_overlay_text(mut s, " ", home)
+                                }
+                            },
+                            ui.KeyIn.Backspace => {
+                                if s.ctrl.active == OV_CALC {
+                                    s.calc_input = pop_last_utf8_char(mut s.calc_input)
+                                    s.calc_err = false
+                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_DOCK {
+                                    s.dock_filter = pop_last_utf8_char(mut s.dock_filter)
+                                    s.dock_sel = 0u64
+                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_CLIPBOARD {
+                                    s.clip_query = pop_last_utf8_char(mut s.clip_query)
+                                    s.clip_sel = 0u64
+                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_RUNNER {
+                                    s.runner_query = pop_last_utf8_char(mut s.runner_query)
+                                    s.runner_results = build_runner_results(s.runner_query, s.all_apps, s.menu_themes, home, s.runner_runs_json)
+                                    s.runner_sel = 0u64
+                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_POLKIT {
+                                    s.polkit.password = pop_last_utf8_char(mut s.polkit.password)
+                                    s.polkit.error = ""
+                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                }
+                            },
+                            ui.KeyIn.Enter => {
+                                if s.ctrl.active == OV_POWER {
+                                    apply_msg(mut s, Msg.PowerRun { idx: s.power_sel }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                    return
+                                } else if s.ctrl.active == OV_CALC {
+                                    apply_msg(mut s, Msg.CalcSubmit, home, evoshell_root, state_dir, config_dir, now_ns)
+                                } else if s.ctrl.active == OV_DOCK {
+                                    let shown = filtered_dock_indices(s)
+                                    if shown.len() > 0u64 {
+                                        let safe = if s.dock_sel < shown.len() { s.dock_sel } else { 0u64 }
+                                        apply_msg(mut s, Msg.DockLaunch { idx: shown[safe] }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                        return
+                                    }
+                                } else if s.ctrl.active == OV_CLIPBOARD {
+                                    if s.clip_tab == 0u8 {
+                                        let idxs = filter_clip_indices(s.clip_items, s.clip_query)
+                                        if idxs.len() > 0u64 {
+                                            let safe = if s.clip_sel < idxs.len() { s.clip_sel } else { 0u64 }
+                                            let cid = s.clip_items[idxs[safe]].id.clone()
+                                            apply_msg(mut s, Msg.ClipCopy { id: cid }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                            return
+                                        }
+                                    } else {
+                                        let idxs = filter_emoji_indices(s.emoji_items, s.clip_query, 160u64)
+                                        if idxs.len() > 0u64 {
+                                            let safe = if s.clip_sel < idxs.len() { s.clip_sel } else { 0u64 }
+                                            let g = s.emoji_items[idxs[safe]].glyph.clone()
+                                            apply_msg(mut s, Msg.EmojiCopy { glyph: g }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                            return
+                                        }
+                                    }
+                                } else if s.ctrl.active == OV_RUNNER {
+                                    if s.runner_results.len() > 0u64 {
+                                        let safe = if s.runner_sel < s.runner_results.len() { s.runner_sel } else { 0u64 }
+                                        apply_msg(mut s, Msg.RunnerRun { idx: safe }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                        return
+                                    }
+                                } else if s.ctrl.active == OV_MENU {
+                                    if s.menu_tab == 0u8 && s.menu_themes.len() > 0u64 {
+                                        let safe = if s.menu_sel < s.menu_themes.len() { s.menu_sel } else { 0u64 }
+                                        let nm = s.menu_themes[safe].name.clone()
+                                        apply_msg(mut s, Msg.MenuApplyTheme { name: nm }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                        return
+                                    } else if s.menu_tab == 1u8 && s.menu_wallpapers.len() > 0u64 {
+                                        let safe = if s.menu_sel < s.menu_wallpapers.len() { s.menu_sel } else { 0u64 }
+                                        let wp = s.menu_wallpapers[safe].path.clone()
+                                        apply_msg(mut s, Msg.MenuApplyWallpaper { path: wp }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                        return
+                                    }
+                                } else if s.ctrl.active == OV_POLKIT {
+                                    apply_msg(mut s, Msg.PolkitSubmit, home, evoshell_root, state_dir, config_dir, now_ns)
+                                }
+                            },
+                            ui.KeyIn.Tab => {
+                                if s.ctrl.active == OV_POWER {
+                                    s.power_sel = (s.power_sel + 1u64) % 5u64
+                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_DOCK {
+                                    let shown = filtered_dock_indices(s)
+                                    if shown.len() > 0u64 {
+                                        s.dock_sel = (s.dock_sel + 1u64) % shown.len()
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                } else if s.ctrl.active == OV_CLIPBOARD {
+                                    let next_tab: u8 = if s.clip_tab == 0u8 { 1u8 } else { 0u8 }
+                                    apply_msg(mut s, Msg.ClipSetTab { tab: next_tab }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                } else if s.ctrl.active == OV_RUNNER && s.runner_results.len() > 0u64 {
+                                    s.runner_sel = (s.runner_sel + 1u64) % s.runner_results.len()
+                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_MENU {
+                                    let next_tab: u8 = (s.menu_tab + 1u8) % 3u8
+                                    apply_msg(mut s, Msg.MenuSetTab { tab: next_tab }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                }
+                            },
+                            ui.KeyIn.Up => {
+                                if s.ctrl.active == OV_CALC {
+                                    let hlen = s.calc_history.len().to_i64()
+                                    if hlen > 0 {
+                                        if s.calc_recall_idx < 0 { s.calc_recall_idx = hlen - 1 }
+                                        else if s.calc_recall_idx > 0 { s.calc_recall_idx -= 1 }
+                                        s.calc_input = s.calc_history[s.calc_recall_idx.to_u64()].expr.clone()
+                                        s.calc_err = false
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                } else if s.ctrl.active == OV_CLIPBOARD {
+                                    if s.clip_tab == 0u8 {
+                                        let idxs = filter_clip_indices(s.clip_items, s.clip_query)
+                                        if idxs.len() > 0u64 {
+                                            s.clip_sel = if s.clip_sel == 0u64 { idxs.len() - 1u64 } else { s.clip_sel - 1u64 }
+                                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                        }
+                                    } else {
+                                        let idxs = filter_emoji_indices(s.emoji_items, s.clip_query, 160u64)
+                                        if idxs.len() > 0u64 {
+                                            s.clip_sel = if s.clip_sel >= 8u64 { s.clip_sel - 8u64 } else { 0u64 }
+                                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                        }
+                                    }
+                                } else if s.ctrl.active == OV_RUNNER && s.runner_results.len() > 0u64 {
+                                    s.runner_sel = if s.runner_sel == 0u64 { s.runner_results.len() - 1u64 } else { s.runner_sel - 1u64 }
+                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_MENU {
+                                    if s.menu_tab == 0u8 && s.menu_themes.len() > 0u64 {
+                                        s.menu_sel = if s.menu_sel >= 3u64 { s.menu_sel - 3u64 } else { 0u64 }
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    } else if s.menu_tab == 1u8 && s.menu_wallpapers.len() > 0u64 {
+                                        s.menu_sel = if s.menu_sel >= 3u64 { s.menu_sel - 3u64 } else { 0u64 }
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                }
+                            },
+                            ui.KeyIn.Down => {
+                                if s.ctrl.active == OV_CALC {
+                                    let hlen = s.calc_history.len().to_i64()
+                                    if hlen > 0 && s.calc_recall_idx >= 0 {
+                                        s.calc_recall_idx += 1
+                                        if s.calc_recall_idx >= hlen {
+                                            s.calc_recall_idx = -1
+                                            s.calc_input = ""
+                                        } else {
+                                            s.calc_input = s.calc_history[s.calc_recall_idx.to_u64()].expr.clone()
+                                        }
+                                        s.calc_err = false
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                } else if s.ctrl.active == OV_CLIPBOARD {
+                                    if s.clip_tab == 0u8 {
+                                        let idxs = filter_clip_indices(s.clip_items, s.clip_query)
+                                        if idxs.len() > 0u64 {
+                                            s.clip_sel = (s.clip_sel + 1u64) % idxs.len()
+                                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                        }
+                                    } else {
+                                        let idxs = filter_emoji_indices(s.emoji_items, s.clip_query, 160u64)
+                                        if idxs.len() > 0u64 {
+                                            s.clip_sel = if s.clip_sel + 8u64 < idxs.len() { s.clip_sel + 8u64 } else { idxs.len() - 1u64 }
+                                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                        }
+                                    }
+                                } else if s.ctrl.active == OV_RUNNER && s.runner_results.len() > 0u64 {
+                                    s.runner_sel = (s.runner_sel + 1u64) % s.runner_results.len()
+                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_MENU {
+                                    if s.menu_tab == 0u8 && s.menu_themes.len() > 0u64 {
+                                        s.menu_sel = if s.menu_sel + 3u64 < s.menu_themes.len() { s.menu_sel + 3u64 } else { s.menu_themes.len() - 1u64 }
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    } else if s.menu_tab == 1u8 && s.menu_wallpapers.len() > 0u64 {
+                                        s.menu_sel = if s.menu_sel + 3u64 < s.menu_wallpapers.len() { s.menu_sel + 3u64 } else { s.menu_wallpapers.len() - 1u64 }
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                }
+                            },
+                            ui.KeyIn.Left => {
+                                if s.ctrl.active == OV_POWER {
+                                    s.power_sel = if s.power_sel == 0u64 { 4u64 } else { s.power_sel - 1u64 }
+                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_DOCK {
+                                    let shown = filtered_dock_indices(s)
+                                    if shown.len() > 0u64 {
+                                        s.dock_sel = if s.dock_sel == 0u64 { shown.len() - 1u64 } else { s.dock_sel - 1u64 }
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                } else if s.ctrl.active == OV_CLIPBOARD && s.clip_tab == 1u8 {
+                                    let idxs = filter_emoji_indices(s.emoji_items, s.clip_query, 160u64)
+                                    if idxs.len() > 0u64 {
+                                        s.clip_sel = if s.clip_sel == 0u64 { idxs.len() - 1u64 } else { s.clip_sel - 1u64 }
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                } else if s.ctrl.active == OV_MENU {
+                                    if s.menu_tab == 0u8 && s.menu_themes.len() > 0u64 {
+                                        s.menu_sel = if s.menu_sel == 0u64 { s.menu_themes.len() - 1u64 } else { s.menu_sel - 1u64 }
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    } else if s.menu_tab == 1u8 && s.menu_wallpapers.len() > 0u64 {
+                                        s.menu_sel = if s.menu_sel == 0u64 { s.menu_wallpapers.len() - 1u64 } else { s.menu_sel - 1u64 }
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                }
+                            },
+                            ui.KeyIn.Right => {
+                                if s.ctrl.active == OV_POWER {
+                                    s.power_sel = (s.power_sel + 1u64) % 5u64
+                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_DOCK {
+                                    let shown = filtered_dock_indices(s)
+                                    if shown.len() > 0u64 {
+                                        s.dock_sel = (s.dock_sel + 1u64) % shown.len()
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                } else if s.ctrl.active == OV_CLIPBOARD && s.clip_tab == 1u8 {
+                                    let idxs = filter_emoji_indices(s.emoji_items, s.clip_query, 160u64)
+                                    if idxs.len() > 0u64 {
+                                        s.clip_sel = (s.clip_sel + 1u64) % idxs.len()
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                } else if s.ctrl.active == OV_MENU {
+                                    if s.menu_tab == 0u8 && s.menu_themes.len() > 0u64 {
+                                        s.menu_sel = (s.menu_sel + 1u64) % s.menu_themes.len()
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    } else if s.menu_tab == 1u8 && s.menu_wallpapers.len() > 0u64 {
+                                        s.menu_sel = (s.menu_sel + 1u64) % s.menu_wallpapers.len()
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                }
+                            },
+                            _ => {},
                         }
-                        s.calc_err = false
-                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                    }
-                } else if (ev.mods & 1u32) != 0u32 && (ev.a == 117 || ev.a == 85) {
-                    s.calc_input = ""
-                    s.calc_err = false
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                }
-            } else if s.ctrl.active == OV_DOCK {
-                let shown = filtered_dock_indices(s)
-                if ev.a == ui.engine.HOST_KEY_LEFT && shown.len() > 0u64 {
-                    s.dock_sel = if s.dock_sel == 0u64 { shown.len() - 1u64 } else { s.dock_sel - 1u64 }
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if (ev.a == ui.engine.HOST_KEY_RIGHT || ev.a == ui.engine.HOST_KEY_TAB) && shown.len() > 0u64 {
-                    s.dock_sel = (s.dock_sel + 1u64) % shown.len()
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if ev.a == ui.engine.HOST_KEY_BACKSPACE {
-                    s.dock_filter = pop_last_utf8_char(mut s.dock_filter)
-                    s.dock_sel = 0u64
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if ev.a == ui.engine.HOST_KEY_ENTER && shown.len() > 0u64 {
-                    let safe = if s.dock_sel < shown.len() { s.dock_sel } else { 0u64 }
-                    apply_msg(mut s, Msg.DockLaunch { idx: shown[safe] }, home, evoshell_root, state_dir, config_dir, now_ns)
-                    return
-                }
-            } else if s.ctrl.active == OV_CLIPBOARD {
-                if ev.a == ui.engine.HOST_KEY_TAB {
-                    let next_tab: u8 = if s.clip_tab == 0u8 { 1u8 } else { 0u8 }
-                    apply_msg(mut s, Msg.ClipSetTab { tab: next_tab }, home, evoshell_root, state_dir, config_dir, now_ns)
-                } else if ev.a == ui.engine.HOST_KEY_BACKSPACE {
-                    s.clip_query = pop_last_utf8_char(mut s.clip_query)
-                    s.clip_sel = 0u64
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if (ev.mods & 1u32) != 0u32 && (ev.a == 117 || ev.a == 85) {
-                    s.clip_query = ""
-                    s.clip_sel = 0u64
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if s.clip_tab == 0u8 {
-                    let idxs = filter_clip_indices(s.clip_items, s.clip_query)
-                    if ev.a == ui.engine.HOST_KEY_UP && idxs.len() > 0u64 {
-                        s.clip_sel = if s.clip_sel == 0u64 { idxs.len() - 1u64 } else { s.clip_sel - 1u64 }
-                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                    } else if ev.a == ui.engine.HOST_KEY_DOWN && idxs.len() > 0u64 {
-                        s.clip_sel = (s.clip_sel + 1u64) % idxs.len()
-                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                    } else if ev.a == ui.engine.HOST_KEY_ENTER && idxs.len() > 0u64 {
-                        let safe = if s.clip_sel < idxs.len() { s.clip_sel } else { 0u64 }
-                        let cid = s.clip_items[idxs[safe]].id.clone()
-                        apply_msg(mut s, Msg.ClipCopy { id: cid }, home, evoshell_root, state_dir, config_dir, now_ns)
-                        return
-                    }
-                } else {
-                    let idxs = filter_emoji_indices(s.emoji_items, s.clip_query, 160u64)
-                    if idxs.len() > 0u64 {
-                        if ev.a == ui.engine.HOST_KEY_LEFT {
-                            s.clip_sel = if s.clip_sel == 0u64 { idxs.len() - 1u64 } else { s.clip_sel - 1u64 }
-                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                        } else if ev.a == ui.engine.HOST_KEY_RIGHT {
-                            s.clip_sel = (s.clip_sel + 1u64) % idxs.len()
-                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                        } else if ev.a == ui.engine.HOST_KEY_UP {
-                            s.clip_sel = if s.clip_sel >= 8u64 { s.clip_sel - 8u64 } else { 0u64 }
-                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                        } else if ev.a == ui.engine.HOST_KEY_DOWN {
-                            s.clip_sel = if s.clip_sel + 8u64 < idxs.len() { s.clip_sel + 8u64 } else { idxs.len() - 1u64 }
-                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                        } else if ev.a == ui.engine.HOST_KEY_ENTER {
-                            let safe = if s.clip_sel < idxs.len() { s.clip_sel } else { 0u64 }
-                            let g = s.emoji_items[idxs[safe]].glyph.clone()
-                            apply_msg(mut s, Msg.EmojiCopy { glyph: g }, home, evoshell_root, state_dir, config_dir, now_ns)
-                            return
+                    },
+                    _ => {},
+                },
+                .None => {
+                    if ev.kind == ui.engine.EV_KEY {
+                        let kp = kp_keysym_to_str(ev.a)
+                        if kp.len() > 0u64 {
+                            append_overlay_text(mut s, kp, home)
+                        } else if ev.a == 65421 && s.ctrl.active == OV_CALC {
+                            apply_msg(mut s, Msg.CalcSubmit, home, evoshell_root, state_dir, config_dir, now_ns)
                         }
+                    } else if ev.kind == ui.engine.EV_TEXT && ev.a >= 32 {
+                        let buf = ""
+                        append_codepoint(mut buf, ev.a)
+                        append_overlay_text(mut s, buf, home)
                     }
-                }
-            } else if s.ctrl.active == OV_RUNNER {
-                if ev.a == ui.engine.HOST_KEY_UP && s.runner_results.len() > 0u64 {
-                    s.runner_sel = if s.runner_sel == 0u64 { s.runner_results.len() - 1u64 } else { s.runner_sel - 1u64 }
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if (ev.a == ui.engine.HOST_KEY_DOWN || ev.a == ui.engine.HOST_KEY_TAB) && s.runner_results.len() > 0u64 {
-                    s.runner_sel = (s.runner_sel + 1u64) % s.runner_results.len()
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if ev.a == ui.engine.HOST_KEY_BACKSPACE {
-                    s.runner_query = pop_last_utf8_char(mut s.runner_query)
-                    s.runner_results = build_runner_results(s.runner_query, s.all_apps, s.menu_themes, home, s.runner_runs_json)
-                    s.runner_sel = 0u64
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if (ev.mods & 1u32) != 0u32 && (ev.a == 117 || ev.a == 85) {
-                    s.runner_query = ""
-                    s.runner_results = build_runner_results(s.runner_query, s.all_apps, s.menu_themes, home, s.runner_runs_json)
-                    s.runner_sel = 0u64
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if ev.a == ui.engine.HOST_KEY_ENTER && s.runner_results.len() > 0u64 {
-                    let safe = if s.runner_sel < s.runner_results.len() { s.runner_sel } else { 0u64 }
-                    apply_msg(mut s, Msg.RunnerRun { idx: safe }, home, evoshell_root, state_dir, config_dir, now_ns)
-                    return
-                }
-            } else if s.ctrl.active == OV_MENU {
-                if ev.a == ui.engine.HOST_KEY_TAB {
-                    let next_tab: u8 = (s.menu_tab + 1u8) % 3u8
-                    apply_msg(mut s, Msg.MenuSetTab { tab: next_tab }, home, evoshell_root, state_dir, config_dir, now_ns)
-                } else if s.menu_tab == 0u8 && s.menu_themes.len() > 0u64 {
-                    if ev.a == ui.engine.HOST_KEY_UP {
-                        s.menu_sel = if s.menu_sel == 0u64 { s.menu_themes.len() - 1u64 } else { s.menu_sel - 1u64 }
-                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                    } else if ev.a == ui.engine.HOST_KEY_DOWN {
-                        s.menu_sel = (s.menu_sel + 1u64) % s.menu_themes.len()
-                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                    } else if ev.a == ui.engine.HOST_KEY_ENTER {
-                        let safe = if s.menu_sel < s.menu_themes.len() { s.menu_sel } else { 0u64 }
-                        let nm = s.menu_themes[safe].name.clone()
-                        apply_msg(mut s, Msg.MenuApplyTheme { name: nm }, home, evoshell_root, state_dir, config_dir, now_ns)
-                        return
-                    }
-                } else if s.menu_tab == 1u8 && s.menu_wallpapers.len() > 0u64 {
-                    if ev.a == ui.engine.HOST_KEY_UP {
-                        s.menu_sel = if s.menu_sel == 0u64 { s.menu_wallpapers.len() - 1u64 } else { s.menu_sel - 1u64 }
-                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                    } else if ev.a == ui.engine.HOST_KEY_DOWN {
-                        s.menu_sel = (s.menu_sel + 1u64) % s.menu_wallpapers.len()
-                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                    } else if ev.a == ui.engine.HOST_KEY_ENTER {
-                        let safe = if s.menu_sel < s.menu_wallpapers.len() { s.menu_sel } else { 0u64 }
-                        let wp = s.menu_wallpapers[safe].path.clone()
-                        apply_msg(mut s, Msg.MenuApplyWallpaper { path: wp }, home, evoshell_root, state_dir, config_dir, now_ns)
-                        return
-                    }
-                }
-            } else if s.ctrl.active == OV_POLKIT {
-                if ev.a == ui.engine.HOST_KEY_ENTER {
-                    apply_msg(mut s, Msg.PolkitSubmit, home, evoshell_root, state_dir, config_dir, now_ns)
-                } else if ev.a == ui.engine.HOST_KEY_BACKSPACE {
-                    s.polkit.password = pop_last_utf8_char(mut s.polkit.password)
-                    s.polkit.error = ""
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if (ev.mods & 1u32) != 0u32 && (ev.a == 117 || ev.a == 85) {
-                    s.polkit.password = ""
-                    s.polkit.error = ""
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                }
-            }
-        } else if ev.kind == ui.engine.EV_TEXT {
-            if (ev.mods & 1u32) == 0u32 && ev.a >= 32 {
-                if s.ctrl.active == OV_CALC {
-                    let next = s.calc_input.clone()
-                    append_codepoint(mut next, ev.a)
-                    s.calc_input = clean_calc_input(next)
-                    s.calc_err = false
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if s.ctrl.active == OV_DOCK {
-                    let next = s.dock_filter.clone()
-                    append_codepoint(mut next, ev.a)
-                    s.dock_filter = next
-                    s.dock_sel = 0u64
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if s.ctrl.active == OV_CLIPBOARD {
-                    let next = s.clip_query.clone()
-                    append_codepoint(mut next, ev.a)
-                    s.clip_query = next
-                    s.clip_sel = 0u64
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if s.ctrl.active == OV_RUNNER {
-                    let next = s.runner_query.clone()
-                    append_codepoint(mut next, ev.a)
-                    s.runner_query = next
-                    s.runner_results = build_runner_results(s.runner_query, s.all_apps, s.menu_themes, home, s.runner_runs_json)
-                    s.runner_sel = 0u64
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                } else if s.ctrl.active == OV_POLKIT {
-                    let next = s.polkit.password.clone()
-                    append_codepoint(mut next, ev.a)
-                    s.polkit.password = next
-                    s.polkit.error = ""
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                }
+                },
             }
         } else {
             let _ = ui.engine.dispatch_host_event_with(ev, mut scene, mut s, { st, mut v =>
@@ -990,7 +1479,7 @@ priv fn open_centered_overlay(w: f32, h: f32, title: str, out_idx: Option<u32>) 
         keyboard: .Exclusive,
         output: out_idx,
     }
-    let win = ui.Window.open_layer(w, h, title, .Dark, .FloatingPanel {}, opts)
+    let win = ui.Window.open_layer(w, h, title, .Dark, .FloatingPanel { focus: ui.PanelFocus.Activating }, opts)
     if win.is_open() { theme.register_window_fonts(mut win) }
     win
 }
@@ -1005,6 +1494,8 @@ priv fn open_bottom_overlay(w: f32, h: f32, margin_b: i32, title: str, exclusive
     }
     let win = if ignores_mouse {
         ui.Window.open_layer(w, h, title, .Dark, .OverlayHud { ignores_mouse: true }, opts)
+    } else if exclusive_kbd {
+        ui.Window.open_layer(w, h, title, .Dark, .FloatingPanel { focus: ui.PanelFocus.Activating }, opts)
     } else {
         ui.Window.open_layer(w, h, title, .Dark, .FloatingPanel {}, opts)
     }
@@ -1047,8 +1538,13 @@ priv fn prepare_overlay_open(mut s: OverlayUiState, id: u8, payload: str, home: 
         s.clip_tab = if v == "emoji" { 1u8 } else { 0u8 }
         s.clip_query = ""
         s.clip_sel = 0u64
+        s.clip_thumb_ids = []
+        s.clip_thumb_imgs = []
+        s.clip_thumb_w = []
+        s.clip_thumb_h = []
         if s.clip_tab == 0u8 {
             s.clip_items = load_clip_items_live(evoshell_root)
+            proc.spawn_detached("${evoshell_root}/bin/evo-clipboard", ["cache-previews", "30"])
         } else if !s.emoji_loaded {
             let raw = try { std.sys.Fs.read_text("${evoshell_root}/modules/clipboard-menu/emoji.json")? } catch { _ => "" }
             s.emoji_items = parse_emoji_json(raw)
@@ -1359,6 +1855,10 @@ pub fn main() -> u8 {
             clip_query: "",
             clip_sel: 0u64,
             clip_items: [],
+            clip_thumb_ids: [],
+            clip_thumb_imgs: [],
+            clip_thumb_w: [],
+            clip_thumb_h: [],
             emoji_items: [],
             emoji_loaded: false,
             all_apps: [],
@@ -1366,10 +1866,14 @@ pub fn main() -> u8 {
             runner_sel: 0u64,
             runner_results: [],
             runner_runs_json: "",
+            runner_icon_paths: [],
+            runner_icon_imgs: [],
             menu_tab: 0u8,
             menu_sel: 0u64,
             menu_themes: [],
             menu_wallpapers: [],
+            menu_thumb_paths: [],
+            menu_thumb_imgs: [],
             looks: LooksState.default(),
             osd: OsdData.empty(),
             notifs: NotifQueue.new(),
@@ -1419,8 +1923,9 @@ pub fn main() -> u8 {
         while sk < 8u64 { scrim_evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }); sk += 1u64 }
 
         let ov_win = ui.Window.headless(.Dark)
-        let ov_scene = ui.Scene.open<Msg>(1024u64, 520.0, 356.0)
+        let ov_scene = ui.Scene.open<Msg>(1024u64, 310.0, 280.0)
         let opened_ov: u8 = OV_NONE
+        let calc_open_hist_len: u64 = 0u64
         let last_ov_rev: u64 = 0u64
 
         let osd_win = ui.Window.headless(.Dark)
@@ -1498,29 +2003,41 @@ pub fn main() -> u8 {
             }
 
             // Reconcile interactive overlay window + dismiss scrim
-            if opened_ov != s.ctrl.active {
+            let calc_resized = (opened_ov == OV_CALC && s.ctrl.active == OV_CALC && calc_open_hist_len != s.calc_history.len())
+            if opened_ov != s.ctrl.active || calc_resized {
                 if opened_ov != OV_NONE && ov_win.is_open() { ov_win.close() }
-                if scrim_open && scrim_win.is_open() { scrim_win.close(); scrim_open = false }
+                if !calc_resized && scrim_open && scrim_win.is_open() { scrim_win.close(); scrim_open = false }
                 opened_ov = s.ctrl.active
                 s.dock_imgs = []
                 s.dock_img_paths = []
+                s.runner_icon_paths = []
+                s.runner_icon_imgs = []
+                s.clip_thumb_ids = []
+                s.clip_thumb_imgs = []
+                s.clip_thumb_w = []
+                s.clip_thumb_h = []
+                s.menu_thumb_paths = []
+                s.menu_thumb_imgs = []
                 last_ov_rev = 0u64
                 if opened_ov != OV_NONE {
                     let out_idx = sys.wl_output_index(s.mon_name)
-                    scrim_win = open_dismiss_scrim(s.mon_w.to_f32(), s.mon_h.to_f32(), out_idx)
-                    scrim_scene = ui.Scene.open<Msg>(32u64, s.mon_w.to_f32(), s.mon_h.to_f32())
-                    scrim_open = scrim_win.is_open()
+                    if !scrim_open {
+                        scrim_win = open_dismiss_scrim(s.mon_w.to_f32(), s.mon_h.to_f32(), out_idx)
+                        scrim_scene = ui.Scene.open<Msg>(32u64, s.mon_w.to_f32(), s.mon_h.to_f32())
+                        scrim_open = scrim_win.is_open()
+                    }
                     if opened_ov == OV_POWER {
                         let (pw, ph) = power_window_size()
                         ov_win = open_centered_overlay(pw, ph, "evo-panels-power", out_idx)
                         ov_scene = ui.Scene.open<Msg>(512u64, pw, ph)
                     } else if opened_ov == OV_CALC {
-                        let (cw, ch) = calc_window_size()
+                        let (cw, ch) = calc_window_size(s)
+                        calc_open_hist_len = s.calc_history.len()
                         ov_win = open_centered_overlay(cw, ch, "evo-calculator", out_idx)
                         ov_scene = ui.Scene.open<Msg>(1024u64, cw, ch)
                     } else if opened_ov == OV_DOCK {
                         let (dw, dh) = dock_window_size(s)
-                        ov_win = open_bottom_overlay(dw, dh, 40, "evo-dock", true, false, out_idx)
+                        ov_win = open_centered_overlay(dw, dh, "evo-dock", out_idx)
                         ov_scene = ui.Scene.open<Msg>(1024u64, dw, dh)
                     } else if opened_ov == OV_CLIPBOARD {
                         let (cw, ch) = clipboard_window_size()
@@ -1543,6 +2060,12 @@ pub fn main() -> u8 {
             }
             if opened_ov == OV_DOCK && ov_win.is_open() {
                 sync_dock_textures(mut ov_win, mut s)
+            } else if opened_ov == OV_RUNNER && ov_win.is_open() {
+                sync_runner_textures(mut ov_win, mut s)
+            } else if opened_ov == OV_CLIPBOARD && ov_win.is_open() {
+                sync_clip_thumbs(mut ov_win, mut s, evoshell_root, state_dir)
+            } else if opened_ov == OV_MENU && ov_win.is_open() {
+                sync_menu_thumbs(mut ov_win, mut s, home)
             }
 
             // Reconcile OSD window
@@ -1678,6 +2201,7 @@ pub fn main() -> u8 {
                     if anchor_evs[ai].kind == 901u32 {
                         let _ = theme_watcher.drain()
                         s.pal = theme.load_live_with_looks(theme_dir, state_dir, config_dir)
+                        s.dock_apps = load_dock_apps(home, evoshell_root)
                         let next_wp = resolve_wallpaper_path(home, state_dir)
                         if next_wp != s.wallpaper_path {
                             s.wallpaper_path = next_wp
@@ -1697,6 +2221,7 @@ pub fn main() -> u8 {
                     if anchor_evs[ai].kind == 901u32 {
                         let _ = theme_watcher.drain()
                         s.pal = theme.load_live_with_looks(theme_dir, state_dir, config_dir)
+                        s.dock_apps = load_dock_apps(home, evoshell_root)
                         let next_wp = resolve_wallpaper_path(home, state_dir)
                         if next_wp != s.wallpaper_path {
                             s.wallpaper_path = next_wp

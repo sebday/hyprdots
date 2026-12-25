@@ -15,7 +15,7 @@ pub fn popout_size(id: u8) -> (f32, f32) {
     if id == POPOUT_SECMON { return (theme.POPOUT_W_MD, 390.0) }
     if id == POPOUT_NETWORK { return (theme.POPOUT_W_MD, 255.0) }
     if id == POPOUT_BLUETOOTH { return (theme.POPOUT_W_MD, 130.0) }
-    if id == POPOUT_DISPLAY { return (theme.POPOUT_W_MD, 232.0) }
+    if id == POPOUT_DISPLAY { return (theme.POPOUT_W_LG, 298.0) }
     if id == POPOUT_AUDIO { return (theme.POPOUT_W_MD, 122.0) }
     if id == POPOUT_WEATHER { return (theme.POPOUT_W_LG, 540.0) }
     if id == POPOUT_NOWPLAYING { return (theme.POPOUT_W_LG, 445.0) }
@@ -73,6 +73,7 @@ pub fn popout_size_for(id: u8, s: BarState) -> (f32, f32) {
         let min_y: i64 = 1000000
         let max_x: i64 = -1000000
         let max_y: i64 = -1000000
+        let min_mh: i64 = 1000000
         let i: u64 = 0u64
         while i < s.monitors.len() {
             let mx = s.monitors[i].x
@@ -83,15 +84,19 @@ pub fn popout_size_for(id: u8, s: BarState) -> (f32, f32) {
             if my < min_y { min_y = my }
             if mx + mw > max_x { max_x = mx + mw }
             if my + mh > max_y { max_y = my + mh }
+            if mh > 0 && mh < min_mh { min_mh = mh }
             i += 1u64
         }
         let sw = if max_x > min_x { (max_x - min_x).to_f32() } else { 2560.0 }
         let sh = if max_y > min_y { (max_y - min_y).to_f32() } else { 1440.0 }
-        let pw: f32 = theme.POPOUT_W_MD
+        let min_mhf = if min_mh < 1000000 { min_mh.to_f32() } else { sh }
+        let pw: f32 = theme.POPOUT_W_LG
         let inner_w = pw - (theme.PANEL_PAD * 2.0) - (theme.SPACE_MD * 2.0) - 8.0
-        let diag_h = inner_w * (sh / sw)
-        let ph_raw = diag_h + (theme.PANEL_PAD * 2.0) + theme.HEADER_ICON_BOX + theme.SECTION_GAP + 38.0
-        let ph = if ph_raw < 210.0 { 210.0 } else if ph_raw > 320.0 { 320.0 } else { ph_raw }
+        let aspect_h = inner_w * (sh / sw)
+        let min_diag_h = (sh / min_mhf) * 96.0
+        let diag_h = if aspect_h > min_diag_h { aspect_h } else { min_diag_h }
+        let ph_raw = diag_h + (theme.PANEL_PAD * 2.0) + theme.HEADER_ICON_BOX + theme.SECTION_GAP + 42.0
+        let ph = if ph_raw < 220.0 { 220.0 } else if ph_raw > 420.0 { 420.0 } else { ph_raw }
         return (pw, ph)
     }
     popout_size(id)

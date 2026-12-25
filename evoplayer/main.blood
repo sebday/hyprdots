@@ -513,7 +513,7 @@ priv fn playlist_rows_from(data: std.json.Value) -> Vec<IndexRow> needs { std.sy
                     .Some(v) => v.as_str() ?? "",
                     .None => "",
                 }
-                if name.len() > 0 {
+                if name.len() > 0 && name != "current" {
                     let count = match item.get_view("count") {
                         .Some(v) => v.as_i64() ?? 0,
                         .None => 0,
@@ -4273,8 +4273,8 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                                                 let meta_st = if filled { row_meta_on } else if selected || picked { row_meta_sel } else { row_meta }
                                                 v.text_box("qart-$i", elide_line(mut v, upper, meta_font, text_w), ui.Sizing.Fill, ui.Sizing.Fixed { pt: 15.0 }, meta_st)
                                             }
-                                            let title_font = if filled { ui_font_bold(15.0) } else { ui_font(15.0) }
-                                            v.text_box("qtit-$i", elide_line(mut v, row.title.clone(), title_font, text_w), ui.Sizing.Fill, ui.Sizing.Fixed { pt: 20.0 }, if filled { row_title_on } else { row_title })
+                                            let title_font = if filled { ui_font_bold(TYPE_TRACK) } else { ui_font(TYPE_TRACK) }
+                                            v.text_box("qtit-$i", elide_line(mut v, row.title.clone(), title_font, text_w), ui.Sizing.Fill, ui.Sizing.Fixed { pt: 23.0 }, if filled { row_title_on } else { row_title })
                                         }
                                         v.row("qright-$i", ui.Box { gap: 7.0, w: ui.Sizing.Hug, align: ui.Align.Center }) { mut v =>
                                             if show_genre {

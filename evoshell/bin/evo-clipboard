@@ -385,7 +385,7 @@ preview_file() {
     local id="${1:-}"
     [[ "$id" =~ ^[0-9]+$ ]] || return 1
     local line text format
-    line=$(cliphist list 2>/dev/null | awk -F '\t' -v id="$id" '$1 == id { print; exit }')
+    line=$( (cliphist list 2>/dev/null || true) | awk -F '\t' -v id="$id" '$1 == id && !seen { print; seen = 1 }')
     [[ -n "$line" ]] || return 1
     text="${line#*$'\t'}"
     format=$(image_format_from_text "$text") || return 1

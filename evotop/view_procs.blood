@@ -56,7 +56,7 @@ priv fn draw_proc_detail_card(
                     theme.action_btn<Msg>(mut v, "act_nm", "nice-", Msg.StepNice { delta: -1 }, pal)
                     theme.action_btn<Msg>(mut v, "act_np", "nice+", Msg.StepNice { delta: 1 }, pal)
                 }
-                theme.action_btn<Msg>(mut v, "act_hide", "hide ↵", Msg.CloseProcDetail, pal)
+                theme.action_btn<Msg>(mut v, "act_hide", "hide", Msg.CloseProcDetail, pal)
             }
         }
 
@@ -123,7 +123,7 @@ priv fn draw_signal_bar(mut v: ui.View<Msg>, s: AppState, dp_opt: Option<Display
                     v.on_click(Msg.ConfirmKill)
                     v.text("cky_t", "Confirm SIGKILL", danger_txt)
                 }
-                theme.action_btn<Msg>(mut v, "ck_no", "Cancel (Esc)", Msg.CancelModal, pal)
+                theme.action_btn<Msg>(mut v, "ck_no", "Cancel", Msg.CancelModal, pal)
             }
         }
     } else if s.modal == ModalKind.Signals {
@@ -151,14 +151,13 @@ pub fn draw_procs_panel(mut v: ui.View<Msg>, s: AppState, hs: HostSlot, pane_w: 
     let accent_st = v.style(theme.text_style(pal.accent, base_pt, true))
     let muted_st = v.style(theme.muted_style(pal, theme.TYPE_UNIT))
     let col_hdr_st = v.style(theme.text_style(pal.fg, base_pt, true))
-    let filter_st = v.style(ui.Style {
-        pad: ui.Insets.xy(theme.SPACE_SM, 4.0),
-        radius: theme.RADIUS_XS,
-        bg: .Some(pal.bg),
+    let filter_chip_st = v.style(ui.Style {
+        pad: ui.Insets.xy(theme.SPACE_SM, 3.0),
+        radius: theme.RADIUS_SM,
+        bg: .Some(ui.Color.over_srgb(pal.bg, pal.accent, 0.16)),
+        hover_bg: .Some(ui.Color.over_srgb(pal.bg, pal.accent, 0.28)),
         border_w: theme.BORDER_THIN,
-        border: .Some(if s.filter_focused || s.filter.len() > 0u64 { pal.accent } else { pal.divider }),
-        color: .Some(pal.fg),
-        font: ui.Font { face: theme.FACE_REGULAR, size_pt: base_pt },
+        border: .Some(pal.accent),
     })
 
     let rows = active_proc_rows(s)
@@ -173,14 +172,29 @@ pub fn draw_procs_panel(mut v: ui.View<Msg>, s: AppState, hs: HostSlot, pane_w: 
         border: .Some(pal.accent),
     })
     let row_norm_st = v.style(theme.list_row_style(pal, true))
-    let prog_pt: f32 = 17.33
+    let prog_pt: f32 = theme.TYPE_TRACK
     let prog_fg = v.style(theme.text_style(pal.fg, prog_pt, false))
     let prog_bold = v.style(theme.text_style(pal.fg, prog_pt, true))
     let cell_fg = v.style(theme.text_style(pal.fg, base_pt, false))
     let cell_bold = v.style(theme.text_style(pal.fg, base_pt, true))
     let cell_muted = v.style(theme.muted_style(pal, theme.TYPE_UNIT))
 
-    let g = theme.open_fieldset<Msg>(mut v, "procs_fs", theme.SPACE_SM, true, pal)
+    let frame_pad = ui.Insets { left: theme.SPACE_MD, top: 12.0, right: theme.SPACE_MD, bottom: 12.0, specified: true }
+    let frame_st = v.style(theme.fieldset_frame_style(pal, frame_pad, false))
+    let chip_st = v.style(theme.fieldset_chip_style(pal))
+    let chip_btn_st = v.style(ui.Style {
+        pad: ui.Insets.xy(5.0, 0.0),
+        bg: .Some(pal.bg),
+        hover_bg: .Some(ui.Color.over_srgb(pal.bg, pal.accent, 0.18)),
+        radius: 3.0,
+    })
+    let lbl_st = v.style(theme.fieldset_label_style(pal))
+    let chip_on_st = v.style(theme.text_style(pal.accent, theme.TYPE_LABEL, true))
+    let chip_fg_st = v.style(theme.text_style(pal.fg, theme.TYPE_LABEL, true))
+
+    v.stack("procs_fs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: theme.SPACE_SM, right: 0.0, bottom: theme.SPACE_SM, specified: true } }) { mut v =>
+            v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, gap: theme.SPACE_SM }) { mut v =>
 
     if s.show_proc_detail {
         match sel_opt.clone() {
@@ -190,24 +204,6 @@ pub fn draw_procs_panel(mut v: ui.View<Msg>, s: AppState, hs: HostSlot, pane_w: 
     }
     if s.modal != ModalKind.None {
         draw_signal_bar(mut v, s, sel_opt.clone())
-    }
-
-    // Toolbar: filter + per-core / reverse / tree / sort
-    v.row("proc_tb", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: theme.SPACE_SM }) { mut v =>
-        v.field("proc_filter", "filter (/)", s.filter.clone(), ui.FieldSpec {
-            w: .Fixed(if pane_w > 640.0 { 180.0 } else { 126.0 }),
-            h: .Fixed(32.0),
-            style: filter_st,
-        }, { move q => Msg.SetFilter { q } })
-
-        v.row("ptb_r", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
-            theme.tab_btn<Msg>(mut v, "tg_pc", "per-core", s.per_core, Msg.TogglePerCore, pal)
-            theme.tab_btn<Msg>(mut v, "tg_rev", "reverse", s.reverse, Msg.ToggleReverse, pal)
-            theme.tab_btn<Msg>(mut v, "tg_tree", "tree", s.tree, Msg.ToggleTree, pal)
-            theme.action_btn<Msg>(mut v, "sr_p", "←", Msg.CycleSort { delta: -1 }, pal)
-            v.text("sr_lbl", sort_field_label(s.sort), col_hdr_st)
-            theme.action_btn<Msg>(mut v, "sr_n", "→", Msg.CycleSort { delta: 1 }, pal)
-        }
     }
 
     // Column headers
@@ -311,18 +307,61 @@ pub fn draw_procs_panel(mut v: ui.View<Msg>, s: AppState, hs: HostSlot, pane_w: 
             }
         }
     }
-
-    // Footer: hints / toast + count
-    v.row("proc_foot", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
-        if s.toast_text.len() > 0u64 {
-            let tst = v.style(theme.text_style(if s.toast_ok { pal.green } else { pal.urgent }, base_pt, true))
-            v.text("toast", s.toast_text.clone(), tst)
-        } else {
-            v.text("hints", "↑↓ select · ↵ info · t term · K kill · s signals · [/] nice · R reconnect", muted_st)
+            }
         }
-        let sel_num = if rows.len() > 0u64 { s.selected_idx + 1 } else { 0 }
-        v.text("pcnt", "${sel_num}/${rows.len()} (${hs.sample.total_procs})", accent_st)
-    }
 
-    theme.close_fieldset<Msg>(mut v, move g, "proc · ${hs.cfg.label}", pal)
+        // Bottom border legend chip: live toast or interaction help
+        v.row("lwrap_bot", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .SpaceBetween, pad: ui.Insets.xy(theme.SPACE_MD, 0.0) }) { mut v =>
+            if s.toast_text.len() > 0u64 {
+                let tst = v.style(theme.text_style(if s.toast_ok { pal.green } else { pal.urgent }, theme.TYPE_LABEL, true))
+                v.row("lchip_bl", ui.Box { style: chip_st, w: .Hug, h: .Hug }) { mut v =>
+                    v.text("toast", s.toast_text.clone(), tst)
+                }
+            } else {
+                v.row("lchip_bl", ui.Box { style: chip_st, w: .Hug, h: .Hug }) { mut v =>
+                    v.text("hints", "type to filter · click row for actions · esc clear", lbl_st)
+                }
+            }
+        }
+
+        // Top border legend chips: left = section + active filter, right = clickable toggles & sort
+        v.row("lwrap_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(theme.SPACE_MD, 0.0) }) { mut v =>
+            v.row("lwrap_tl", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_SM, align: .Center }) { mut v =>
+                v.row("lchip_tl", ui.Box { style: chip_st, w: .Hug, h: .Hug }) { mut v =>
+                    v.text("lbl_tl", "proc · ${hs.cfg.label}", lbl_st)
+                }
+                if s.filter.len() > 0u64 {
+                    v.row("pf_chip", ui.Box { style: chip_btn_st, w: .Hug, h: .Hug }) { mut v =>
+                        v.on_click(Msg.ClearFilter)
+                        v.text("pfc_t", "${s.filter} ✕", chip_on_st)
+                    }
+                }
+            }
+            v.row("lwrap_tr", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
+                v.row("tg_pc", ui.Box { style: chip_btn_st, w: .Hug, h: .Hug }) { mut v =>
+                    v.on_click(Msg.TogglePerCore)
+                    v.text("t", "per-core", if s.per_core { chip_on_st } else { lbl_st })
+                }
+                v.row("tg_rev", ui.Box { style: chip_btn_st, w: .Hug, h: .Hug }) { mut v =>
+                    v.on_click(Msg.ToggleReverse)
+                    v.text("t", "reverse", if s.reverse { chip_on_st } else { lbl_st })
+                }
+                v.row("tg_tree", ui.Box { style: chip_btn_st, w: .Hug, h: .Hug }) { mut v =>
+                    v.on_click(Msg.ToggleTree)
+                    v.text("t", "tree", if s.tree { chip_on_st } else { lbl_st })
+                }
+                v.row("sr_grp", ui.Box { style: chip_st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    v.row("sr_p", ui.Box { style: chip_btn_st, w: .Hug, h: .Hug }) { mut v =>
+                        v.on_click(Msg.CycleSort { delta: -1 })
+                        v.text("t", "←", lbl_st)
+                    }
+                    v.text("sr_lbl", sort_field_label(s.sort), chip_fg_st)
+                    v.row("sr_n", ui.Box { style: chip_btn_st, w: .Hug, h: .Hug }) { mut v =>
+                        v.on_click(Msg.CycleSort { delta: 1 })
+                        v.text("t", "→", lbl_st)
+                    }
+                }
+            }
+        }
+    }
 }

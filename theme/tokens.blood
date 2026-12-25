@@ -17,7 +17,7 @@ pub const TYPE_BODY: f32 = 10.5
 pub const TYPE_META: f32 = 11.0
 pub const TYPE_UNIT: f32 = 12.0
 pub const TYPE_TITLE: f32 = 14.0
-pub const TYPE_TRACK: f32 = 15.0
+pub const TYPE_TRACK: f32 = 17.33 // 13pt at 96 DPI (matches Ghostty terminal base)
 pub const TYPE_KPI_SM: f32 = 21.0
 pub const TYPE_KPI: f32 = 24.0
 

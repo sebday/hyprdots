@@ -472,7 +472,7 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
         let self_exe = try {
             std.sys.Fs.read_link("/proc/self/exe")?
         } catch {
-            std.sys.IoError { .. } => std.sys.Env.arg(0u64) ?? "/home/seb/Projects/evoshell/evoshell-blood/.build/evobar",
+            std.sys.IoError { .. } => std.sys.Env.arg(0u64) ?? "/home/seb/Projects/evoshell/.build/evobar",
         }
         let sp = hypr_sock1_path()
         if sp.len() > 0u64 {
@@ -517,7 +517,7 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
 
     fn toggle_player() {
         let home = std.sys.Env.var("HOME") ?? "/home/seb"
-        proc.spawn_detached("${home}/.local/lib/evoshell/bin/evo-blood-player", ["toggle"])
+        proc.spawn_detached("${home}/.local/lib/evoshell/bin/evoplayer", ["toggle"])
     }
 }
 

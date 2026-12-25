@@ -207,20 +207,60 @@ fn icon_stroke(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
     ui.canvas.StrokeStyle { width: width, ink: ink, s0: 0.0, s1: 1.0, tail_feather_px: 0.0, dash_period: 0.0, dash_duty: 1.0, caps: 0, drift: ui.canvas.Drift.Still }
 }
 
-priv fn wave_peak_max(samples: Vec<i64>) -> f64 {
+/// Computes `(floor, peak_max)` for waveform rendering. Naturally dynamic tracks
+/// get `floor = 0.0` (untouched); heavily brickwalled tracks (`p15 / max > 0.62`)
+/// get a gentle knee floor so real verse/hook contour shows instead of a flat block.
+priv fn wave_range(samples: Vec<i64>) -> (f64, f64) {
     let best: i64 = 32
+    let hist: Vec<u64> = Vec.with_capacity(256)
+    loop (b: u64 = 0) {
+        if b >= 256 { break }
+        hist.push(0u64)
+        continue(b + 1)
+    }
+    let nz: u64 = 0
     loop (i: u64 = 0) {
-        if i >= samples.len() {
-            break best.to_f64()
+        if i >= samples.len() { break }
+        let s = samples[i]
+        if s > best {
+            best = s
         }
-        if samples[i] > best {
-            best = samples[i]
+        if s > 0 {
+            let bucket = if s > 255 { 255u64 } else { s.to_u64() }
+            hist[bucket] = hist[bucket] + 1
+            nz += 1
         }
         continue(i + 1)
     }
+    let peak_max = best.to_f64()
+    if nz < 16 {
+        return (0.0, peak_max)
+    }
+    let target = (nz * 15) / 100
+    let acc: u64 = 0
+    let p15: f64 = 0.0
+    loop (b: u64 = 0) {
+        if b >= 256 { break }
+        acc += hist[b]
+        if acc >= target {
+            p15 = b.to_f64()
+            break
+        }
+        continue(b + 1)
+    }
+    let ratio = p15 / peak_max
+    if ratio <= 0.62 {
+        return (0.0, peak_max)
+    }
+    let t_raw = (ratio - 0.62) / 0.28
+    let t = if t_raw > 1.0 { 1.0 } else { t_raw }
+    let f0 = p15 * 0.86 * t
+    let fcap = peak_max * 0.78
+    let floor = if f0 > fcap { fcap } else { f0 }
+    (floor, peak_max)
 }
 
-priv fn wave_height_at(samples: Vec<i64>, peak_max: f64, frac: f64, height: f32) -> f32
+priv fn wave_height_at(samples: Vec<i64>, floor: f64, peak_max: f64, frac: f64, height: f32) -> f32
     requires peak_max > 0.0
 {
     let n = samples.len()
@@ -230,7 +270,16 @@ priv fn wave_height_at(samples: Vec<i64>, peak_max: f64, frac: f64, height: f32)
     let f = if frac < 0.0 { 0.0 } else if frac > 1.0 { 1.0 } else { frac }
     let src = if n <= 1 { 0 } else { (f * n.to_f64()).to_i64().to_u64() }
     let idx = if src >= n { n - 1 } else { src }
-    let v = samples[idx].to_f64() / peak_max
+    let raw = samples[idx].to_f64()
+    let v = if floor > 0.0 && peak_max > floor {
+        if raw <= floor {
+            (raw / floor) * 0.28
+        } else {
+            0.28 + 0.72 * ((raw - floor) / (peak_max - floor))
+        }
+    } else {
+        raw / peak_max
+    }
     if v < 0.0 {
         v = 0.0
     }
@@ -257,7 +306,9 @@ fn paint_wave_part(mut ctx: ui.canvas.Ctx, samples: Vec<i64>, width: f32, height
     let fg = c_solid(t.fg)
     let n = samples.len()
     if n > 0 && width > 2.0 && height > 2.0 {
-        let peak_max = wave_peak_max(samples)
+        let range = wave_range(samples)
+        let floor = range.0
+        let peak_max = range.1
         let grid = wave_grid(width)
         let bars = grid.0
         let slot = grid.1
@@ -267,7 +318,7 @@ fn paint_wave_part(mut ctx: ui.canvas.Ctx, samples: Vec<i64>, width: f32, height
                 break
             }
             let frac = from + (to - from) * ((i.to_f64() + 0.5) / bars.to_f64())
-            let h = wave_height_at(samples, peak_max, frac, height)
+            let h = wave_height_at(samples, floor, peak_max, frac, height)
             let x = i.to_f32() * slot + slot / 2.0
             ctx.line(ui.canvas.Pt.new(x, mid - h), ui.canvas.Pt.new(x, mid), icon_stroke(muted, bar_w))
             ctx.line(ui.canvas.Pt.new(x, mid), ui.canvas.Pt.new(x, mid + h), icon_stroke(shade, bar_w))
@@ -303,7 +354,9 @@ fn paint_cava_part(mut ctx: ui.canvas.Ctx, levels: Vec<f64>, samples: Vec<i64>, 
     let n = levels.len()
     if n > 0 && width > 2.0 && height > 2.0 {
         let has_wave = samples.len() > 0
-        let peak_max = if has_wave { wave_peak_max(samples) } else { 255.0 }
+        let range: (f64, f64) = if has_wave { wave_range(samples) } else { (0.0, 255.0) }
+        let floor = range.0
+        let peak_max = range.1
         let grid = wave_grid(width)
         let bars = grid.0
         let slot = grid.1
@@ -313,16 +366,15 @@ fn paint_cava_part(mut ctx: ui.canvas.Ctx, levels: Vec<f64>, samples: Vec<i64>, 
                 break
             }
             let frac = from + (to - from) * ((i.to_f64() + 0.5) / bars.to_f64())
-            // Strictly left-to-right (no horizontal mirroring): bass on the left,
-            // mids across the center, highs on the right.
-            let freq_pos = std.f64.pow(frac, 1.12)
-            let v_raw = cava_sample_band(levels, freq_pos)
+            // Strictly left-to-right 1:1 with the 4-zone daemon spectrum:
+            // sub (0..25%), kick (25..50%), snare/mids (50..78%), hats/highs (78..100%).
+            let v_raw = cava_sample_band(levels, frac)
             let v = if v_raw < 0.0 { 0.0 } else if v_raw > 1.0 { 1.0 } else { v_raw }
             let shaped = std.f64.pow(v, 1.05)
             if shaped >= 0.015 {
                 let raw_h = (shaped * height.to_f64() * 0.48).to_f32()
                 let h = if has_wave {
-                    fmin(raw_h, wave_height_at(samples, peak_max, frac, height))
+                    fmin(raw_h, wave_height_at(samples, floor, peak_max, frac, height))
                 } else {
                     raw_h
                 }

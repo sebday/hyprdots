@@ -83,6 +83,7 @@ priv fn draw_display_popout(mut v: ui.View<Msg>, s: BarState) {
     let min_y: i64 = 1000000
     let max_x: i64 = -1000000
     let max_y: i64 = -1000000
+    let min_mh: i64 = 1000000
     let mi: u64 = 0u64
     while mi < s.monitors.len() {
         let m = s.monitors[mi]
@@ -90,24 +91,29 @@ priv fn draw_display_popout(mut v: ui.View<Msg>, s: BarState) {
         if m.y < min_y { min_y = m.y }
         if m.x + m.logical_w > max_x { max_x = m.x + m.logical_w }
         if m.y + m.logical_h > max_y { max_y = m.y + m.logical_h }
+        if m.logical_h > 0 && m.logical_h < min_mh { min_mh = m.logical_h }
         mi += 1u64
     }
     let span_w = if max_x > min_x { (max_x - min_x).to_f32() } else { 2560.0 }
     let span_h = if max_y > min_y { (max_y - min_y).to_f32() } else { 1440.0 }
+    let min_mhf = if min_mh < 1000000 { min_mh.to_f32() } else { span_h }
 
     let avail_w = v.width() - (theme.PANEL_PAD * 2.0) - (theme.SPACE_MD * 2.0) - 8.0
-    let avail_h = v.height() - (theme.PANEL_PAD * 2.0) - theme.HEADER_ICON_BOX - theme.SECTION_GAP - 32.0
+    let avail_h = v.height() - (theme.PANEL_PAD * 2.0) - theme.HEADER_ICON_BOX - theme.SECTION_GAP - 36.0
     let area_w: f32 = if avail_w > 180.0 { avail_w } else { 180.0 }
     let area_h: f32 = if avail_h > 110.0 { avail_h } else { 110.0 }
     let sx = area_w / span_w
     let sy = area_h / span_h
     let sc = if sx < sy { sx } else { sy }
+    let need_sy = 96.0 / min_mhf
+    let sc_y_raw = if sc > need_sy { sc } else { need_sy }
+    let sc_y = if sc_y_raw < sy { sc_y_raw } else { sy }
     let used_w = span_w * sc
-    let used_h = span_h * sc
+    let used_h = span_h * sc_y
     let off_x = (area_w - used_w) * 0.5
     let off_y = (area_h - used_h) * 0.5
 
-    let ref_h = if s.monitors.len() > 0u64 { s.monitors[0].logical_h.to_f32() * sc } else { 70.0 }
+    let ref_h = if s.monitors.len() > 0u64 { min_mhf * sc_y } else { 90.0 }
     let name_pt_raw = ref_h * 0.13
     let name_pt = if name_pt_raw < 9.0 { 9.0 } else if name_pt_raw > 18.0 { 18.0 } else { name_pt_raw }
     let ws_pt_raw = ref_h * 0.105
@@ -179,11 +185,11 @@ priv fn draw_display_popout(mut v: ui.View<Msg>, s: BarState) {
                 while j < s.monitors.len() {
                     let m = s.monitors[j]
                     let rx = off_x + (m.x - min_x).to_f32() * sc
-                    let ry = off_y + (m.y - min_y).to_f32() * sc
+                    let ry = off_y + (m.y - min_y).to_f32() * sc_y
                     let rw_raw = m.logical_w.to_f32() * sc - theme.SPACE_XS
-                    let rh_raw = m.logical_h.to_f32() * sc - theme.SPACE_XS
+                    let rh_raw = m.logical_h.to_f32() * sc_y - theme.SPACE_XS
                     let rw = if rw_raw > 54.0 { rw_raw } else { 54.0 }
-                    let rh = if rh_raw > 44.0 { rh_raw } else { 44.0 }
+                    let rh = if rh_raw > 72.0 { rh_raw } else { 72.0 }
                     let is_bar_mon = m.name == s.bar_output
                     let is_notif_mon = m.name == s.notif_output
                     let mname_bt = m.name.clone()

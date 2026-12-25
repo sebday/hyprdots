@@ -11,6 +11,9 @@ pub enum Msg {
     ToggleViewMode
     StepInterval { delta: i32 }
     SetFilter { q: str }
+    TypeFilterChar { ch: u32 }
+    BackspaceFilter
+    ClearFilter
     FocusFilter
     ClearFilterOrClose
     SelectProcRow { idx: i64 }
@@ -337,6 +340,29 @@ priv fn queue_nice_rpc(mut s: AppState, delta: i32, now_ns: i64) {
     }
 }
 
+priv fn append_ascii_char(s: str, ch: u32) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 1u64)
+    b.push_str(s)
+    b.push_byte(ch.to_u8())
+    try { std.bytes.to_str(b.view_of())? } catch { _ => s.clone() }
+}
+
+priv fn pop_last_char(s: str) -> str {
+    let n = s.len()
+    if n <= 1u64 { return "" }
+    let end = n - 1u64
+    while end > 0u64 && (s.byte(end) & 192u8) == 128u8 {
+        end -= 1u64
+    }
+    let b = std.bytes.Bytes.with_capacity(end)
+    let i: u64 = 0u64
+    while i < end {
+        b.push_byte(s.byte(i))
+        i += 1u64
+    }
+    try { std.bytes.to_str(b.view_of())? } catch { _ => "" }
+}
+
 pub fn update_state(mut s: AppState, move msg: Msg, now_ns: i64, mut cmds: ui.Cmds<Msg>) {
     if s.toast_until_ns > 0 && now_ns > s.toast_until_ns {
         s.toast_text = ""
@@ -402,6 +428,30 @@ pub fn update_state(mut s: AppState, move msg: Msg, now_ns: i64, mut cmds: ui.Cm
             s.selected_idx = 0
             s.selected_pid = 0
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        .TypeFilterChar { ch } => {
+            if s.filter.len() < 48u64 {
+                s.filter = append_ascii_char(s.filter, ch)
+                s.selected_idx = 0
+                s.selected_pid = 0
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        .BackspaceFilter => {
+            if s.filter.len() > 0u64 {
+                s.filter = pop_last_char(s.filter)
+                s.selected_idx = 0
+                s.selected_pid = 0
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        .ClearFilter => {
+            if s.filter.len() > 0u64 {
+                s.filter = ""
+                s.selected_idx = 0
+                s.selected_pid = 0
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
         },
         .FocusFilter => {
             s.filter_focused = true

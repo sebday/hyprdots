@@ -170,10 +170,10 @@ test "OSD parser and icon lookup match OsdModel parity" {
 }
 
 test "Step 3 parsers: clipboard list, emoji JSON, looks JSON, and runner math/fuzzy search" {
-    let clips = parse_clip_list("101\thello world\t1\n102\tsecond line\t0\n")
+    let clips = parse_clip_list("101\thello world\t1\n102\t[[ binary data 22 KiB png 292x218 ]]\t0\n")
     assert clips.len() == 2u64
-    assert clips[0].id == "101" && clips[0].pinned && clips[0].preview == "hello world"
-    assert clips[1].id == "102" && !clips[1].pinned
+    assert clips[0].id == "101" && clips[0].pinned && clips[0].preview == "hello world" && !clips[0].is_image
+    assert clips[1].id == "102" && !clips[1].pinned && clips[1].is_image && clips[1].image_ext == "png" && clips[1].preview == "Image 292×218"
 
     let ems = parse_emoji_json("[{\"c\":\"😀\",\"n\":\"grinning face\",\"k\":[\"smile\",\"happy\"]}]")
     assert ems.len() == 1u64 && ems[0].glyph == "😀"
@@ -188,6 +188,15 @@ test "Step 3 parsers: clipboard list, emoji JSON, looks JSON, and runner math/fu
 
     let rr = build_runner_results("12*12", [], [], "/home/seb", "")
     assert rr.len() > 0u64 && rr[0].kind == "math" && rr[0].name == "= 144"
+
+    let apps: Vec<DesktopApp> = [
+        DesktopApp { id: "brave-browser", name: "Brave", exec_cmd: "brave", icon: "brave-desktop", icon_png_path: "/usr/share/icons/hicolor/48x48/apps/brave-desktop.png", terminal: false, keywords: "web;browser" },
+        DesktopApp { id: "evotop", name: "Evotop", exec_cmd: "evotop", icon: "utilities-system-monitor", icon_png_path: "/usr/share/icons/AdwaitaLegacy/48x48/legacy/utilities-system-monitor.png", terminal: false, keywords: "monitor" },
+    ]
+    let rr2 = build_runner_results("brav", apps, [], "/home/seb", "")
+    assert rr2.len() > 0u64 && rr2[0].id == "brave-browser" && rr2[0].icon_png_path == "/usr/share/icons/hicolor/48x48/apps/brave-desktop.png"
+    let rr3 = build_runner_results("evotop", apps, [], "/home/seb", "")
+    assert rr3.len() == 1u64 && rr3[0].kind == "app" && rr3[0].id == "evotop"
 }
 
 test "Step 4 NotifQueue enforces max-4 bound, replacement IDs, expiration, and DND" {
