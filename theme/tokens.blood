@@ -10,23 +10,13 @@ pub const FONT_REGULAR_PATH: str = "/usr/share/fonts/TTF/CaskaydiaMonoNerdFont-R
 pub const FONT_BOLD_PATH: str = "/usr/share/fonts/TTF/CaskaydiaMonoNerdFont-Bold.ttf"
 pub const FONT_ICON_PATH: str = "/usr/share/fonts/TTF/CaskaydiaMonoNerdFontPropo-Regular.ttf"
 
-// Typography scale (pt) — strictly monotonic and always >= 6.0pt
-pub const TYPE_MICRO: f32 = 8.5
-pub const TYPE_LABEL: f32 = 9.5
-pub const TYPE_BODY: f32 = 10.5
-pub const TYPE_META: f32 = 11.0
-pub const TYPE_UNIT: f32 = 12.0
-pub const TYPE_TITLE: f32 = 14.0
-pub const TYPE_TRACK: f32 = 17.33 // 13pt at 96 DPI (matches Ghostty terminal base)
-pub const TYPE_KPI_SM: f32 = 21.0
-pub const TYPE_KPI: f32 = 24.0
-
-// Backward-compatible KPI aliases
-pub const KPI_VALUE_PT: f32 = TYPE_KPI
-pub const KPI_COMPACT_PT: f32 = TYPE_KPI_SM
-pub const KPI_UNIT_PT: f32 = TYPE_UNIT
-pub const KPI_SUB_PT: f32 = TYPE_BODY
-pub const KPI_LABEL_PT: f32 = TYPE_LABEL
+// Typography scale (pt at 96 DPI -> logical px = pt * 4 / 3) — strictly monotonic and always >= 6.0
+pub const TYPE_BODY: f32 = 10.67   // 8pt  — bar pills, FieldsetBox legends, badges, captions, buttons, deltas
+pub const TYPE_SUB: f32 = 12.0     // 9pt  — secondary metadata (artist/album/year), clocks, KPI units, telemetry
+pub const TYPE_UI: f32 = 14.67     // 11pt — desktop UI / GTK Thunar base (Runner, Dock, Clipboard, notif body, titles)
+pub const TYPE_TERM: f32 = 17.33   // 13pt — terminal base / Ghostty (dash headers, track titles, hosts, programs, notif titles)
+pub const TYPE_KPI_SM: f32 = 21.33 // 16pt — compact KPI stat figures
+pub const TYPE_KPI: f32 = 24.0     // 18pt — primary KPI figures & Now Playing title
 
 // Spacing scale (px) — strictly monotonic
 pub const SPACE_XXS: f32 = 2.0
@@ -64,6 +54,7 @@ pub const ICON_BTN_LG: f32 = 34.0
 
 // Standard component dimensions (px)
 pub const BAR_HEIGHT: f32 = 28.0
+pub const BAR_HEIGHT_WIN: f32 = 42.0
 pub const POPOUT_MARGIN: i32 = 34
 pub const STAT_BOX_H: f32 = 76.0
 pub const COMPACT_STAT_H: f32 = 70.0
@@ -90,7 +81,7 @@ pub fn text_style(col: ui.Color, size_pt: f32, bold: bool) -> ui.Style {
 }
 
 pub fn title_style(p: Palette) -> ui.Style {
-    text_style(p.fg, TYPE_TITLE, true)
+    text_style(p.fg, TYPE_UI, true)
 }
 
 pub fn body_style(p: Palette, bold: bool) -> ui.Style {
@@ -106,11 +97,16 @@ pub fn kpi_value_style(col: ui.Color) -> ui.Style {
 }
 
 pub fn kpi_unit_style(col: ui.Color) -> ui.Style {
-    text_style(col, TYPE_UNIT, true)
+    text_style(col, TYPE_SUB, true)
 }
 
 pub fn icon_style(col: ui.Color, size_pt: f32) -> ui.Style {
-    ui.Style { color: .Some(col), font: ui.Font { face: FACE_ICON, size_pt } }
+    ui.Style {
+        pad: ui.Insets.xy(2.0, 0.0),
+        color: .Some(col),
+        font: ui.Font { face: FACE_ICON, size_pt },
+        text_align: .Some(.Center),
+    }
 }
 
 /// UTF-8-safe truncation appending `"…"` if the string exceeds `max_chars` Unicode scalars.
@@ -174,9 +170,9 @@ pub fn fieldset_chip_style(p: Palette) -> ui.Style {
     }
 }
 
-/// Bold `TYPE_LABEL` (`9.5pt`) muted legend typography across every FieldsetBox.
+/// Bold `TYPE_BODY` (`8pt`) muted legend typography across every FieldsetBox.
 pub fn fieldset_label_style(p: Palette) -> ui.Style {
-    text_style(p.muted, TYPE_LABEL, true)
+    text_style(p.muted, TYPE_BODY, true)
 }
 
 /// Standard inner padding for FieldsetBox content containers.
@@ -262,8 +258,8 @@ pub fn action_btn_style(p: Palette) -> ui.Style {
 
 // ---- Reusable View Primitives ----
 
-/// Renders a canonical `TYPE_KPI` (`24pt`) figure with an optional leading glyph and
-/// baseline-aligned `TYPE_UNIT` (`12pt`) unit suffix.
+/// Renders a canonical `TYPE_KPI` (`18pt`) figure with an optional leading glyph and
+/// baseline-aligned `TYPE_SUB` (`9pt`) unit suffix.
 pub fn kpi_with_unit<M>(
     mut v: ui.View<M>,
     key: str,
@@ -364,11 +360,11 @@ pub fn icon_btn<M>(
     let ico_st = v.style(icon_style(col, icon_pt))
     v.row(key, ui.Box { style: btn_st, w: .Fixed(box_sz), h: .Fixed(box_sz), align: .Center, justify: .Center }) { mut v =>
         v.on_click(move msg)
-        v.text("i", icon.clone(), ico_st)
+        v.text_box("i", icon.clone(), .Fill, .Hug, ico_st)
     }
 }
 
-/// Renders a canonical tinted pill badge (`compact` uses tighter padding + `TYPE_MICRO` for dense rows).
+/// Renders a canonical tinted pill badge (`compact` uses tighter padding for dense rows).
 pub fn pill<M>(
     mut v: ui.View<M>,
     key: str,
@@ -378,7 +374,7 @@ pub fn pill<M>(
     pal: Palette,
 ) {
     let st = v.style(if compact { compact_pill_style(pal, tint, 0.16) } else { pill_style(pal, tint, 0.16) })
-    let txt = v.style(text_style(tint, if compact { TYPE_MICRO } else { TYPE_LABEL }, true))
+    let txt = v.style(text_style(tint, TYPE_BODY, true))
     v.row(key, ui.Box { style: st, w: .Hug, h: .Hug }) { mut v =>
         v.text("t", label.clone(), txt)
     }
@@ -491,7 +487,7 @@ pub fn fieldset_stat_sub<M>(
     let pad = ui.Insets { left: SPACE_SM, top: CARD_GAP, right: SPACE_SM, bottom: SPACE_SM, specified: true }
     let frame_st = v.style(fieldset_frame_style(pal, pad, clickable))
     let val_st = v.style(text_style(val_col, val_pt, true))
-    let sub_st = v.style(muted_style(pal, TYPE_LABEL))
+    let sub_st = v.style(muted_style(pal, TYPE_BODY))
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
         v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: fieldset_wrap_pad() }) { mut v =>
             v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
@@ -518,12 +514,12 @@ pub fn panel_header_left<M>(
     subtitle: str,
     pal: Palette,
 ) {
-    let icon_st = v.style(ui.Style { color: .Some(pal.fg), font: ui.Font { face: FACE_ICON, size_pt: HEADER_ICON_PT } })
+    let icon_st = v.style(icon_style(pal.fg, HEADER_ICON_PT))
     let title_st = v.style(title_style(pal))
-    let sub_st = v.style(muted_style(pal, TYPE_LABEL))
+    let sub_st = v.style(muted_style(pal, TYPE_BODY))
     v.row(key, ui.Box { w: .Hug, h: .Hug, gap: SPACE_MD, align: .Center }) { mut v =>
         v.row("icb", ui.Box { w: .Fixed(HEADER_ICON_BOX), h: .Fixed(HEADER_ICON_BOX), align: .Center, justify: .Center }) { mut v =>
-            v.text("ic", icon.clone(), icon_st)
+            v.text_box("ic", icon.clone(), .Fill, .Hug, icon_st)
         }
         v.col("ht", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
             v.text("t", title.clone(), title_st)

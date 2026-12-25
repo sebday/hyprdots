@@ -21,6 +21,8 @@ pub fn popout_size(id: u8) -> (f32, f32) {
     if id == POPOUT_NOWPLAYING { return (theme.POPOUT_W_LG, 445.0) }
     if id == POPOUT_BTC || id == POPOUT_SPCX { return (theme.POPOUT_W_LG, 456.0) }
     if id == POPOUT_CALENDAR { return (theme.POPOUT_W_MD, 360.0) }
+    if id == POPOUT_BATTERY { return (theme.POPOUT_W_MD, 290.0) }
+    if id == POPOUT_WIFI { return (theme.POPOUT_W_MD, 260.0) }
     (theme.POPOUT_W_MD, 260.0)
 }
 
@@ -61,6 +63,23 @@ pub fn popout_size_for(id: u8, s: BarState) -> (f32, f32) {
         let dn = if !s.bt.powered { 0u64 } else if s.bt.devices.len() > 5u64 { 5u64 } else { s.bt.devices.len() }
         let dev_h: f32 = if dn == 0u64 { 48.0 } else { 30.0 + dn.to_f32() * 36.0 + (dn - 1u64).to_f32() * 6.0 }
         return (theme.POPOUT_W_MD, 82.0 + dev_h)
+    }
+    if id == POPOUT_BATTERY {
+        if !s.battery.present { return (theme.POPOUT_W_MD, 130.0) }
+        return (theme.POPOUT_W_MD, 300.0)
+    }
+    if id == POPOUT_WIFI {
+        if !s.wifi.has_device || !s.wifi.radio_on { return (theme.POPOUT_W_MD, 130.0) }
+        let ac_h: f32 = if s.wifi.active_ssid.len() > 0u64 { 74.0 } else { 0.0 }
+        let pw_h: f32 = if s.wifi_prompt_ssid.len() > 0u64 { 104.0 } else { 0.0 }
+        let avail_n: u64 = 0u64
+        let wi: u64 = 0u64
+        while wi < s.wifi.networks.len() && avail_n < 6u64 {
+            if !s.wifi.networks[wi].active { avail_n += 1u64 }
+            wi += 1u64
+        }
+        let list_h: f32 = if avail_n == 0u64 { 48.0 } else { 30.0 + avail_n.to_f32() * 36.0 + (avail_n - 1u64).to_f32() * 6.0 }
+        return (theme.POPOUT_W_MD, 84.0 + ac_h + pw_h + list_h)
     }
     if id == POPOUT_BTC || id == POPOUT_SPCX {
         let nn_raw = if id == POPOUT_BTC { s.btc_market.news.len() } else { s.spcx_market.news.len() }
@@ -117,6 +136,8 @@ priv fn draw_popout_body(s: BarState, mut v: ui.View<Msg>, p: u8) {
     else if p == POPOUT_BTC { draw_market_popout(mut v, s, true) }
     else if p == POPOUT_SPCX { draw_market_popout(mut v, s, false) }
     else if p == POPOUT_CALENDAR { draw_calendar_popout(mut v, s) }
+    else if p == POPOUT_BATTERY { draw_battery_popout(mut v, s) }
+    else if p == POPOUT_WIFI { draw_wifi_popout(mut v, s) }
 }
 
 pub fn draw_popout_measure(s: BarState, mut v: ui.View<Msg>) {
@@ -192,8 +213,11 @@ pub fn draw_popout(s: BarState, mut v: ui.View<Msg>) {
         v.style(base_card)
     }
 
-    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.DismissPopout)
-    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.DismissPopout)
+    let typing_wifi_pass = s.ctrl.active_popout == POPOUT_WIFI && s.wifi_prompt_ssid.len() > 0u64
+    if !typing_wifi_pass {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.DismissPopout)
+        v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.DismissPopout)
+    }
 
     let is_hug_canvas = s.ctrl.active_popout == POPOUT_EVOSYNC
     if is_hug_canvas {

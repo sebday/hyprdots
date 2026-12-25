@@ -20,9 +20,9 @@ priv fn draw_proc_detail_card(
     let pal = s.pal
     let base_pt = pal.font_size
     let card_st = v.style(theme.row_card_style(pal, false, true))
-    let title_st = v.style(theme.text_style(pal.fg, theme.TYPE_TRACK, true))
-    let accent_st = v.style(theme.text_style(pal.accent, theme.TYPE_TITLE, true))
-    let muted_st = v.style(theme.muted_style(pal, theme.TYPE_UNIT))
+    let title_st = v.style(theme.text_style(pal.fg, theme.TYPE_TERM, true))
+    let accent_st = v.style(theme.text_style(pal.accent, theme.TYPE_UI, true))
+    let muted_st = v.style(theme.muted_style(pal, theme.TYPE_SUB))
     let val_st = v.style(theme.text_style(pal.fg, base_pt, true))
     let warn_btn_st = v.style(ui.Style {
         pad: ui.Insets.xy(theme.SPACE_MD, theme.SPACE_XS),
@@ -148,20 +148,11 @@ priv fn draw_signal_bar(mut v: ui.View<Msg>, s: AppState, dp_opt: Option<Display
 pub fn draw_procs_panel(mut v: ui.View<Msg>, s: AppState, hs: HostSlot, pane_w: f32) {
     let pal = s.pal
     let base_pt = pal.font_size
-    let accent_st = v.style(theme.text_style(pal.accent, base_pt, true))
-    let muted_st = v.style(theme.muted_style(pal, theme.TYPE_UNIT))
+    let muted_st = v.style(theme.muted_style(pal, theme.TYPE_SUB))
     let col_hdr_st = v.style(theme.text_style(pal.fg, base_pt, true))
-    let filter_chip_st = v.style(ui.Style {
-        pad: ui.Insets.xy(theme.SPACE_SM, 3.0),
-        radius: theme.RADIUS_SM,
-        bg: .Some(ui.Color.over_srgb(pal.bg, pal.accent, 0.16)),
-        hover_bg: .Some(ui.Color.over_srgb(pal.bg, pal.accent, 0.28)),
-        border_w: theme.BORDER_THIN,
-        border: .Some(pal.accent),
-    })
 
     let rows = active_proc_rows(s)
-    let sel_opt = resolve_selected_proc(s, rows.clone())
+    let sel_opt = resolve_selected_proc(s, rows)
     let sel_pid = match sel_opt { .Some(dp) => dp.row.pid, .None => -1 }
 
     let row_sel_st = v.style(ui.Style {
@@ -172,12 +163,12 @@ pub fn draw_procs_panel(mut v: ui.View<Msg>, s: AppState, hs: HostSlot, pane_w: 
         border: .Some(pal.accent),
     })
     let row_norm_st = v.style(theme.list_row_style(pal, true))
-    let prog_pt: f32 = theme.TYPE_TRACK
+    let prog_pt: f32 = theme.TYPE_TERM
     let prog_fg = v.style(theme.text_style(pal.fg, prog_pt, false))
     let prog_bold = v.style(theme.text_style(pal.fg, prog_pt, true))
     let cell_fg = v.style(theme.text_style(pal.fg, base_pt, false))
     let cell_bold = v.style(theme.text_style(pal.fg, base_pt, true))
-    let cell_muted = v.style(theme.muted_style(pal, theme.TYPE_UNIT))
+    let cell_muted = v.style(theme.muted_style(pal, theme.TYPE_SUB))
 
     let frame_pad = ui.Insets { left: theme.SPACE_MD, top: 12.0, right: theme.SPACE_MD, bottom: 12.0, specified: true }
     let frame_st = v.style(theme.fieldset_frame_style(pal, frame_pad, false))
@@ -189,8 +180,8 @@ pub fn draw_procs_panel(mut v: ui.View<Msg>, s: AppState, hs: HostSlot, pane_w: 
         radius: 3.0,
     })
     let lbl_st = v.style(theme.fieldset_label_style(pal))
-    let chip_on_st = v.style(theme.text_style(pal.accent, theme.TYPE_LABEL, true))
-    let chip_fg_st = v.style(theme.text_style(pal.fg, theme.TYPE_LABEL, true))
+    let chip_on_st = v.style(theme.text_style(pal.accent, theme.TYPE_BODY, true))
+    let chip_fg_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, true))
 
     v.stack("procs_fs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: theme.SPACE_SM, right: 0.0, bottom: theme.SPACE_SM, specified: true } }) { mut v =>
@@ -310,16 +301,12 @@ pub fn draw_procs_panel(mut v: ui.View<Msg>, s: AppState, hs: HostSlot, pane_w: 
             }
         }
 
-        // Bottom border legend chip: live toast or interaction help
-        v.row("lwrap_bot", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .SpaceBetween, pad: ui.Insets.xy(theme.SPACE_MD, 0.0) }) { mut v =>
-            if s.toast_text.len() > 0u64 {
-                let tst = v.style(theme.text_style(if s.toast_ok { pal.green } else { pal.urgent }, theme.TYPE_LABEL, true))
+        // Bottom border legend chip: live toast only
+        if s.toast_text.len() > 0u64 {
+            v.row("lwrap_bot", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .SpaceBetween, pad: ui.Insets.xy(theme.SPACE_MD, 0.0) }) { mut v =>
+                let tst = v.style(theme.text_style(if s.toast_ok { pal.green } else { pal.urgent }, theme.TYPE_BODY, true))
                 v.row("lchip_bl", ui.Box { style: chip_st, w: .Hug, h: .Hug }) { mut v =>
                     v.text("toast", s.toast_text.clone(), tst)
-                }
-            } else {
-                v.row("lchip_bl", ui.Box { style: chip_st, w: .Hug, h: .Hug }) { mut v =>
-                    v.text("hints", "type to filter · click row for actions · esc clear", lbl_st)
                 }
             }
         }

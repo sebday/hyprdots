@@ -80,8 +80,9 @@ priv fn write_ipc_line(fd: std.os.Fd, line: str) needs { std.sys.Net } fails { s
     send_all_ipc(fd, tx.view_of())?
 }
 
-priv fn take_ipc_line(mut buf: std.bytes.Bytes) -> Option<str> fails { std.Malformed } {
-    let nl = std.bytes.find_byte(buf.view_of(), 0, buf.len(), '\n')
+priv fn take_ipc_line_from(mut buf: std.bytes.Bytes, start: u64) -> Option<str> fails { std.Malformed } {
+    let scan_start = if start > buf.len() { buf.len() } else { start }
+    let nl = std.bytes.find_byte(buf.view_of(), scan_start, buf.len(), '\n')
     if nl >= buf.len() {
         return .None
     }
@@ -96,16 +97,22 @@ priv fn take_ipc_line(mut buf: std.bytes.Bytes) -> Option<str> fails { std.Malfo
     .Some(line)
 }
 
+priv fn take_ipc_line(mut buf: std.bytes.Bytes) -> Option<str> fails { std.Malformed } {
+    take_ipc_line_from(mut buf, 0)?
+}
+
 priv fn read_ipc_line_buf(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> str needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let scan_from: u64 = 0
     loop {
-        match take_ipc_line(mut buf)? {
+        match take_ipc_line_from(mut buf, scan_from)? {
             .Some(line) => break line,
             .None => {},
         }
-        if buf.len() >= MAX_IPC_LINE_BYTES {
+        scan_from = buf.len()
+        if scan_from >= MAX_IPC_LINE_BYTES {
             fail std.sys.io(std.sys.IoKind.Invalid, "ipc line too large")
         }
-        let n = std.sys.Net.recv_upto(fd, mut buf, 4096)?
+        let n = std.sys.Net.recv_upto(fd, mut buf, 65536)?
         if n == 0 {
             fail std.sys.io(std.sys.IoKind.UnexpectedEof, "ipc")
         }

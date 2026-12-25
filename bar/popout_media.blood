@@ -2,9 +2,9 @@ namespace bar
 
 priv fn draw_steam_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
-    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
-    let name_st = v.style(theme.text_style(pal.fg, theme.TYPE_UNIT, true))
-    let play_st = v.style(theme.text_style(pal.accent, theme.TYPE_META, true))
+    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
+    let name_st = v.style(theme.text_style(pal.fg, theme.TYPE_SUB, true))
+    let play_st = v.style(theme.text_style(pal.accent, theme.TYPE_SUB, true))
     let cover_frame = v.style(ui.Style {
         radius: theme.RADIUS_SM,
         bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.06)),
@@ -24,7 +24,7 @@ priv fn draw_steam_popout(mut v: ui.View<Msg>, s: BarState) {
         v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
             theme.fieldset_stat_std<Msg>(mut v, "st_ins", "Installed", "${s.steam.installed_count}", pal.accent, pal)
             theme.fieldset_stat_std<Msg>(mut v, "st_own", "Games", "${s.steam.owned_count}", pal.accent, pal)
-            theme.fieldset_stat_unit<Msg>(mut v, "st_tot", "Total time", "${s.steam.total_playtime_hrs}", "h", pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_UNIT, pal)
+            theme.fieldset_stat_unit<Msg>(mut v, "st_tot", "Total time", "${s.steam.total_playtime_hrs}", "h", pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_SUB, pal)
         }
         let g_rc = theme.open_fieldset<Msg>(mut v, "rec_fs", theme.SPACE_XS, false, pal)
         if s.steam.games.len() == 0u64 {
@@ -96,7 +96,7 @@ priv fn draw_watch_row(
 
 priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
-    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
     let row_st = v.style(theme.list_row_style(pal, true))
     let thumb_st = v.style(ui.Style {
         radius: theme.RADIUS_XS,
@@ -104,7 +104,7 @@ priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
         clip_children: true,
     })
     let ph_ico_st = v.style(theme.icon_style(pal.muted, theme.ICON_XS))
-    let name_st = v.style(theme.body_style(pal, true))
+    let name_st = v.style(theme.text_style(pal.fg, theme.TYPE_SUB, true))
     let hdr_sub = if s.watch.ok {
         "${s.watch.tv_count} shows · ${s.watch.movie_count} films"
     } else {
@@ -218,7 +218,7 @@ priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
 
 priv fn draw_now_playing_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
-    let title_st = v.style(theme.text_style(pal.fg, theme.TYPE_TRACK, true))
+    let title_st = v.style(theme.text_style(pal.fg, theme.TYPE_TERM, true))
     let sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
     let badge_st = v.style(ui.Style {
         pad: ui.Insets.xy(theme.SPACE_MD, theme.RADIUS_XS),
@@ -253,8 +253,8 @@ priv fn draw_now_playing_popout(mut v: ui.View<Msg>, s: BarState) {
         bg: .Some(pal.accent),
     })
     let row_hover_st = v.style(theme.list_row_style(pal, true))
-    let row_title_st = v.style(theme.text_style(pal.fg, theme.TYPE_META, true))
-    let row_sub_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+    let row_title_st = v.style(theme.text_style(pal.fg, theme.TYPE_SUB, true))
+    let row_sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
 
     let np = s.now_playing
     let track_title = if np.connected && np.title.len() > 0u64 { theme.truncate_utf8(np.title, 24u64) } else { "Nothing playing" }

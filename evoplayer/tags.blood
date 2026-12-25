@@ -216,12 +216,6 @@ fn draw_tag_modal(s: Model, mut v: ui.View<Msg>, vw: f32, vh: f32) {
         pressed_opacity: Option.Some(0.78),
         ..ui.Style.plain().with_color(accent).with_bg(c_alpha(t.accent, 0.16)).with_hover_bg(c_alpha(t.accent, 0.24)).with_radius(11.0).with_font(ui_font(12.0)).with_pad_xy(10.0, 4.0)
     })
-    let plus_btn = v.style(ui.Style {
-        animate: true,
-        pressed_opacity: Option.Some(0.74),
-        ..ui.Style.plain().with_bg(field_bg).with_hover_bg(pill_hover).with_pressed_bg(pill_press).with_radius(12.0)
-    })
-    let plus_glyph = v.style(ui.Style { inherit_hover: true, ..ui.Style.plain().with_color(fg).with_font(ui_font(13.0)) })
     let close_hit = v.style(ui.Style {
         animate: true,
         pressed_opacity: Option.Some(0.72),
@@ -274,7 +268,7 @@ fn draw_tag_modal(s: Model, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                         v.row("tag-head", ui.Box { gap: 14.0, w: ui.Sizing.Fill, align: ui.Align.Start }) { mut v =>
                             let art_img = if !s.tag_art_img.is_none() {
                                 s.tag_art_img
-                            } else if s.tag_path == s.path && !s.cover.is_none() {
+                            } else if s.tag_path == s.path && s.cover_path == s.art && !s.cover.is_none() {
                                 s.cover
                             } else {
                                 ui.ImageId.none()
@@ -288,37 +282,20 @@ fn draw_tag_modal(s: Model, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                                 }
                             }
                             v.col("tag-meta", ui.Box { gap: 9.0, w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 132.0 }, justify: ui.Justify.Center }) { mut v =>
+                                let yr_sample = if s.tag_year.len() > 0 { s.tag_year } else { "0000" }
+                                let year_w = fmax(48.0, fmin(96.0, v.measure_text(yr_sample, ui_font(12.0)) + 23.0))
                                 v.row("tm-year", ui.Box { gap: 8.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
                                     v.text_box("tml-yr", "year", ui.Sizing.Fixed { pt: 44.0 }, ui.Sizing.Hug, label_st)
-                                    v.field("tag-year", "—", s.tag_year, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 68.0 }, h: ui.Sizing.Fixed { pt: 26.0 }, style: year_input_st }, { move q => Msg.TagYear { q: q } })
+                                    v.field("tag-year", "—", s.tag_year, ui.FieldSpec { w: ui.Sizing.Fixed { pt: year_w }, h: ui.Sizing.Fixed { pt: 26.0 }, style: year_input_st }, { move q => Msg.TagYear { q: q } })
                                 }
                                 v.row("tm-genre", ui.Box { gap: 8.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
                                     v.text_box("tml-gen", "genre", ui.Sizing.Fixed { pt: 44.0 }, ui.Sizing.Hug, label_st)
                                     let gen_lab = if s.tag_genre.trim().len() > 0 { s.tag_genre.trim() } else { "+" }
                                     v.button_styled("tm-gen-btn", gen_lab, if s.tag_genre_open { pill_btn_on } else { pill_btn }, Msg.ToggleTagGenre)
                                 }
-                                v.row("tm-tags", ui.Box { gap: 6.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                                v.row("tm-tags", ui.Box { gap: 8.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
                                     v.text_box("tml-tag", "tag", ui.Sizing.Fixed { pt: 44.0 }, ui.Sizing.Hug, label_st)
-                                    let tag_items = parse_tag_items(s.tag_list)
-                                    let used_t: f32 = 0.0
-                                    let avail_t = fmax(48.0, meta_w - 50.0 - 30.0)
-                                    loop (ti: u64 = 0) {
-                                        if ti >= tag_items.len() {
-                                            break
-                                        }
-                                        let tw = v.measure_text(tag_items[ti], ui_font(12.0)) + 22.0
-                                        if used_t + tw > avail_t && ti > 0 {
-                                            break
-                                        }
-                                        let item_name = tag_items[ti].clone()
-                                        v.button_styled("tm-t-$ti", item_name.clone(), pill_btn, Msg.RemoveTag { name: item_name })
-                                        used_t += tw + 6.0
-                                        continue(ti + 1)
-                                    }
-                                    v.row("tm-tag-add", ui.Box { w: ui.Sizing.Fixed { pt: 24.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: plus_btn }) { mut v =>
-                                        v.on_click(Msg.ToggleTagTags)
-                                        v.text("tm-tag-plus", "+", plus_glyph)
-                                    }
+                                    v.field("tag-list", "tags", s.tag_list, ui.FieldSpec { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 26.0 }, style: year_input_st }, { move q => Msg.TagList { q: q } })
                                 }
                                 let fname = file_name(s.tag_path.clone())
                                 if fname.len() > 0 {
@@ -361,15 +338,6 @@ fn draw_tag_modal(s: Model, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                         }
                     }
 
-                    if s.tag_tags_open && s.tag_mode != "many" {
-                        v.col("tag-list-drawer", ui.Box { gap: 6.0, w: ui.Sizing.Fill }) { mut v =>
-                            v.field("tag-list", "tags (comma separated)", s.tag_list, ui.FieldSpec { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 34.0 }, style: input_st }, { move q => Msg.TagList { q: q } })
-                            if s.tag_choices.len() > 0 {
-                                draw_chip_rows(mut v, "tchip", s.tag_choices, "", inner_w, pill_btn, pill_btn_on, { move name => Msg.AddTag { name: name } })
-                            }
-                        }
-                    }
-
                     if single {
                         draw_tag_field(mut v, "tag-title", "title", s.tag_title, label_st, input_st, { move q => Msg.TagTitle { q: q } })
                         draw_tag_field(mut v, "tag-artist", "artist", s.tag_artist, label_st, input_st, { move q => Msg.TagArtist { q: q } })
@@ -389,18 +357,17 @@ fn draw_tag_modal(s: Model, mut v: ui.View<Msg>, vw: f32, vh: f32) {
                             draw_tag_field(mut v, "tag-label", "label", s.tag_label, label_st, input_st, { move q => Msg.TagLabel { q: q } })
                         }
                         if !single {
+                            let yr_sample_ns = if s.tag_year.len() > 0 { s.tag_year } else { "0000" }
+                            let year_w_ns = fmax(48.0, fmin(96.0, v.measure_text(yr_sample_ns, ui_font(12.0)) + 23.0))
                             v.row("tag-non-single-meta", ui.Box { gap: 10.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
                                 v.text("tm-ns-yr-l", "year", label_st)
-                                v.field("tag-year-ns", "—", s.tag_year, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 68.0 }, h: ui.Sizing.Fixed { pt: 28.0 }, style: year_input_st }, { move q => Msg.TagYear { q: q } })
+                                v.field("tag-year-ns", "—", s.tag_year, ui.FieldSpec { w: ui.Sizing.Fixed { pt: year_w_ns }, h: ui.Sizing.Fixed { pt: 26.0 }, style: year_input_st }, { move q => Msg.TagYear { q: q } })
                                 if s.tag_mode == "album" {
                                     v.text("tm-ns-gen-l", "genre", label_st)
                                     let gen_lab = if s.tag_genre.trim().len() > 0 { s.tag_genre.trim() } else { "+" }
                                     v.button_styled("tm-ns-gen-b", gen_lab, if s.tag_genre_open { pill_btn_on } else { pill_btn }, Msg.ToggleTagGenre)
                                     v.text("tm-ns-tag-l", "tag", label_st)
-                                    v.row("tm-ns-tag-add", ui.Box { w: ui.Sizing.Fixed { pt: 24.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: plus_btn }) { mut v =>
-                                        v.on_click(Msg.ToggleTagTags)
-                                        v.text("tm-ns-tag-p", "+", plus_glyph)
-                                    }
+                                    v.field("tag-list-ns", "tags", s.tag_list, ui.FieldSpec { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 26.0 }, style: year_input_st }, { move q => Msg.TagList { q: q } })
                                 }
                             }
                         }

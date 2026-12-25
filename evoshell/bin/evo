@@ -39,7 +39,7 @@ usage: evo <group> <command> [args...]
 groups:
   player    music library and playback
   system    shell supervisor, lock, restart, power
-  ipc       quickshell IPC wrapper
+  ipc       evoshell IPC wrapper
   notify    desktop notifications (send)
 EOF
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Generate evoshell/modules/menu/emoji.json from Unicode emoji-test.txt.
+# Generate evoshell/modules/clipboard-menu/emoji.json from Unicode emoji-test.txt.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-out="$root/evoshell/modules/menu/emoji.json"
+out="$root/evoshell/modules/clipboard-menu/emoji.json"
 src="${1:-}"
 
 python3 - "$src" "$out" <<'PY'

@@ -1,6 +1,6 @@
 # Agent guide
 
-Desktop shell for Hyprland — 100% native Blood (workspace at repo root: `evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evotop-panel`, `evoctl`, + C desktop bridges) + `evoshell/` themes and helper scripts. Zero Quickshell. Personal dotfiles live in `~/Projects/dotfiles` (`sebday/dotfiles`).
+Desktop shell for Hyprland — native Blood workspace at repo root (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evotop-panel`, `evoctl`, + C desktop bridges) plus `evoshell/` themes, runtime assets, and helper scripts. Zero Quickshell. Personal dotfiles live in `~/Projects/dotfiles` (`sebday/dotfiles`).
 
 ## Paths
 
@@ -19,80 +19,92 @@ Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and `conf
 
 | Path | Role |
 |------|------|
-| `evoshell/shell.qml` | Plugin loading, summon/toggle/hide, dashboard loaders |
-| `evoshell/pluginManifest.js` | Built-in ids. Discovered modules come from `evoshell/modules/*/manifest.json` |
-| `evoshell/modules/<name>/` | Bar widgets, hover panels, services, overlays |
-| `evoshell/commons/` | `Theme`, panels, charts. Colours, type, and spacing go through `Theme.*` |
-| `evoshell/vendor/evoplayer/plugin/panel/` | Evoplayer dashboard |
+| `workspace.blood` | Root Blood workspace defining all shared libraries and binaries |
+| `theme/` | Canonical design tokens (`tokens.blood` — 6 whole-`pt` type tokens `8/9/11/13/16/18pt`, palette, FieldsetBox, buttons, sliders) |
+| `charts/` | Shared GPU canvas charts (sparklines, split area charts, bar/line charts) |
+| `config/`, `core/`, `proc/`, `sys/` | Shared config/path helpers, IPC protocol/state machines, process spawning, dir watchers |
+| `bar/` | `evobar` status bar + floating/detachable popout panels (Steam, EvoSync, Watch, GitHub, Secmon, Network, Bluetooth, Display, Audio, Markets, Weather, Calendar, Now Playing) |
+| `overlays/` | `evo-overlays` layer-shell daemon (Power, Dock, Clipboard + Noto Color Emoji, Runner + inline math, Settings/Themes/Wallpapers/Looks, OSD, Notifications, Polkit prompt, 4-output Wallpaper) |
+| `lock/` | `evo-lock` (`ext-session-lock-v1` + Cairo + xkbcommon + `libpam` C shim) |
+| `evodash/` | `evodash` Shopify / Cloudflare / Cursor dashboard panel |
+| `evoplayer/` | `evoplayer-panel` native Blood music UI talking to `~/Projects/evoplayer` daemon |
+| `evotop/` | `evotop-panel` native Blood multi-host system monitor UI talking to `~/Projects/evotop` daemon |
+| `evoctl/` | `evoctl` Unix-socket IPC CLI (`$XDG_RUNTIME_DIR/evoshell/ipc.sock`) |
+| `bridges/` | Lightweight C desktop bridges (`evo-idle-bridge`, `evo-notify-bridge`, `evo-polkit-bridge`, `evo-tray-bridge`) spawned by `evo-overlays` |
+| `evoshell/` | Themes, systemd user units, helper scripts (`evoshell/bin/`), and module data/helpers (`evoshell/modules/`) |
 
-Plugin ids use `evo.bar.*`, `evo.panels.*`, `evo.side.*`, and `evo.sys.*`. Super+Space opens Thunar. Super+Home opens the themes, wallpapers, and looks picker `evo.sys.menu`. Super+V opens `evo.sys.clipboard` (Clipboard, Emoji). Super+R opens the runner `evo.sys.runner`. IPC for `evo.sys.settings`, `evo.sys.themes`, and `evo.sys.wallpaper` is redirected to the system menu. `evo.side.clipboard` is redirected to `evo.sys.clipboard`.
+### Keybindings & UI behavior
 
-Bar panel icons still reorder when dragged along the bar. Dragging an icon off the bar hides it on that machine. Dragging dead space on an open panel about 64px detaches that popup into a tiled window on the current workspace. Super+W, Escape, or the icon closes it. `detach` on the panel IPC target does the same handoff.
+- `Super+Space` opens Thunar; `Super+Return` opens Ghostty; `Super+Alt+Return` opens Antigravity (`agy`).
+- `Super+R` opens Runner (`evo.sys.runner`, with inline math).
+- `Super+C` opens Clipboard & Emoji (`evo.sys.clipboard`).
+- `Super+D` opens Dock (`evo.dock`); `Super+Escape` opens Power (`evo.power`); `Super+L` locks via `evo-lock`.
+- `Super+Home` opens Settings (`evo.sys.menu` — Themes, Wallpapers, and Looks).
+- `Super+Alt+D` toggles `evodash`; `Super+Alt+P` toggles `evoplayer`; `Super+Alt+T` toggles `evotop`.
+- `Super+F5` restarts `evobar.service` and `evo-overlays.service` (`evo system restart`).
+- Bar tray icons are always centered on screen. Visibility toggles for all 14 bar items and drag-to-reorder for the 9 center panels live in Settings → **Looks** (persisted to `~/.config/evoshell/shell.json` under `bar.order` / `bar.hidden` and picked up live by `evobar`).
+- Dragging dead space on an open bar popout (~64px) detaches it into a tiled window on the current workspace.
 
-| Kind | Examples |
-|------|----------|
-| `service` | `evo.sys.media.audio`, `evo.sys.notifications`, `evo.sys.polkit` |
-| `bar` | `evo.bar` |
-| `menu` | `evo.sys.menu`, `evo.sys.clipboard`, `evo.sys.runner` |
-| `panel` | `evo.osd` |
-| `dashboard` | `evo.panels.player` |
+## Building, IPC, and reload
 
-## IPC and reload
+All Blood binaries compile from the repo root with `BLOOD_CC`:
 
 ```bash
-evo ipc shell ping|reloadConfig|summon|hide|toggle <pluginId> [payloadJson]
-evo ipc evo.sys.media.audio stepUp
-evo ipc evo.sys.polkit expect "<command>" "<reason>"
-evo system restart
-journalctl --user -t evoshell -f
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood check
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood test
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin bar.main -o .build/evobar
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin overlays.main -o .build/evo-overlays
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin evodash.main -o .build/evodash
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin evoplayer.main -o .build/evoplayer-panel
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin evotop.main -o .build/evotop-panel
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin lock.main -o .build/evo-lock
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin evoctl.main -o .build/evoctl
 ```
 
-`reloadConfig` restarts the shell (same as Super+F5). Documented `evo ipc shell toggle evo.github` opens the bar widget through the bar host.
+Runtime IPC & service management:
+
+```bash
+evo ipc shell ping|status|reloadConfig|summon|hide|toggle <panel> [payloadJson]
+evo ipc evo.sys.media.audio stepUp|stepDown|toggleMute
+evo ipc evo.sys.polkit expect "<command>" "<reason>"
+evo system restart
+systemctl --user status evobar.service evo-overlays.service
+journalctl --user -u evobar.service -u evo-overlays.service -f
+```
 
 | Change | Action |
 |--------|--------|
-| `evoshell/shell.json`, `~/.config/evoshell/shell.json` | `evo system restart` or `evo ipc shell reloadConfig` |
-| `theme.json`, `ui.json`, `hypr-looks.json` | live |
-| `Theme.qml`, `pluginManifest.js`, new widget or dashboard | `evo system restart` |
-| `.config/hypr/` | Hypr reload, then usually a shell restart |
+| `bar/`, `theme/`, `charts/` | Rebuild affected binaries and `systemctl --user restart evobar.service` (or reopen panels) |
+| `overlays/` | Rebuild `overlays.main` and `systemctl --user restart evo-overlays.service` |
+| `~/.config/evoshell/shell.json`, `theme.json`, `hypr-looks.json` | Live (watched/polled) |
+| `.config/hypr/` | `hyprctl reload` |
 
-Do not start extra Quickshell instances. Do not commit pass secrets. This repo is a personal reinstall, so committed monitor names stay. Machine bar placement lives in `~/.config/evoshell/shell.json`. Machine monitors live in `~/.config/hypr-local/monitors.lua`.
+Do not commit `pass` secrets. This repo is a personal reinstall, so committed monitor names stay. Machine bar placement and bar panel order/visibility live in `~/.config/evoshell/shell.json`. Machine monitors live in `~/.config/hypr-local/monitors.lua`.
 
 ## Privilege escalation
 
-Agent-launched root commands use the evoshell password box, not a terminal `sudo` prompt. Do not run `sudo` from a shell with no TTY.
+Agent-launched root commands use the `evo-overlays` polkit password box (`evo-polkit-bridge`), not a terminal `sudo` prompt. Do not run `sudo` from a shell with no TTY.
 
 ```bash
 cmd=(/usr/bin/true)
-evo ipc evo.sys.polkit expect "${cmd[*]}" "Grok needs to run a privileged check"
+evo ipc evo.sys.polkit expect "${cmd[*]}" "Agent needs to run a privileged check"
 pkexec --disable-internal-agent "${cmd[@]}"
 ```
 
-The reason appears only on the next matching prompt within a minute. The command string must be exactly what pkexec shows. Name yourself in the reason and keep it short. The command stays on its own line under the reason. Run one `pkexec` at a time.
+The reason appears on the next matching prompt within a minute. Run one `pkexec` at a time.
 
-## UI check
+## Companion Repos
 
-After a visual change: `evo system restart`, confirm `journalctl --user -t evoshell` has no new QML errors, exercise the changed surface, and screenshot with `omasnap`.
-
-## Evoplayer
-
-The headless music daemon, CLI, DSP/EQ, library DB, and MPRIS bridge live in the separate `evoplayer` repo (`~/Projects/evoplayer`, linked via `evoshell/vendor/evoplayer`). The native Blood UI panel (`evoplayer-panel`) lives right here in `evoplayer/` and shares `theme/`.
-
-## EvoSync
-
-Daemon source is the separate headless Blood `evosync` repo next to evoshell (`~/Projects/evosync`). After clone or pull, `bash scripts/link-evosync`. The bar popout calls `~/.local/bin/evosync`.
-
-## Evotop
-
-The headless multi-host telemetry daemon (`evotop serve` over `$XDG_RUNTIME_DIR/evotop.sock`) and CLI live in the separate `evotop` repo (`~/Projects/evotop`). The native Blood UI panel (`evotop-panel`) lives right here in `evotop/` and shares `theme/` and `charts/`.
+- **Evoplayer** (`~/Projects/evoplayer`): Headless Blood music daemon, CLI, DSP/EQ, library DB, and MPRIS bridge. The native Blood UI (`evoplayer-panel`) lives here in `evoplayer/` and shares `theme/`.
+- **EvoSync** (`~/Projects/evosync`): Headless Blood Google Drive sync daemon (`evosync.service`) and CLI. After clone or pull, run `bash scripts/link-evosync`.
+- **Evotop** (`~/Projects/evotop`): Headless multi-host telemetry daemon (`evotop serve` over `$XDG_RUNTIME_DIR/evotop.sock`) and CLI. The native Blood UI (`evotop-panel`) lives here in `evotop/` and shares `theme/` and `charts/`.
 
 ## Testing and commits
 
 ```bash
 bash -n evoshell/bin/* scripts/*
-BLOOD_CC="$HOME/.local/libexec/blood-cc" blood test # from repo root
-bash scripts/polkit-test.sh
+BLOOD_CC="$HOME/.local/libexec/blood-cc" blood check && BLOOD_CC="$HOME/.local/libexec/blood-cc" blood test
 evo ipc shell ping
 ```
 
-Commit subjects are imperative sentence case, for example `Replace the docked side panel with a centered calculator`. Default branch is `blood`.
+Commit subjects are imperative sentence case, for example `Center bar tray icons and remove clipboard pins`. Default branch is `blood`.

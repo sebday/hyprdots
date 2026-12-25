@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Extract color emoji PNGs from NotoColorEmoji.ttf (CBLC/CBDT) into a cache dir.
+
+Usage: evo-emoji-cache <cache_dir> <utf8_hex> [<utf8_hex> ...]
+"""
+
+import ctypes
+import os
+import struct
+import subprocess
+import sys
+
+
+def find_emoji_font() -> str:
+    for p in (
+        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/TTF/NotoColorEmoji.ttf",
+        "/usr/share/fonts/google-noto-emoji-color-fonts/NotoColorEmoji.ttf",
+    ):
+        if os.path.isfile(p):
+            return p
+    try:
+        out = subprocess.check_output(
+            ["fc-match", "-f", "%{file}", "Noto Color Emoji"],
+            text=True,
+            timeout=2,
+        ).strip()
+        if out and os.path.isfile(out):
+            return out
+    except Exception:
+        pass
+    return ""
+
+
+def parse_cbdt_index(font_data: bytes) -> dict:
+    _, ntab = struct.unpack_from(">IH", font_data, 0)
+    tables = {}
+    for i in range(ntab):
+        tag, _, off, length = struct.unpack_from(">4sIII", font_data, 12 + i * 16)
+        tables[tag] = (off, length)
+    if b"CBLC" not in tables or b"CBDT" not in tables:
+        return {}
+    cblc_off, _ = tables[b"CBLC"]
+    cbdt_off, _ = tables[b"CBDT"]
+    idx_sub_off, _, num_sub, _ = struct.unpack_from(">IIII", font_data, cblc_off + 8)
+    gid_to_png = {}
+    for s in range(num_sub):
+        first_g, last_g, add_off = struct.unpack_from(
+            ">HHI", font_data, cblc_off + idx_sub_off + s * 8
+        )
+        st = cblc_off + idx_sub_off + add_off
+        idx_fmt, img_fmt, img_data_off = struct.unpack_from(">HHI", font_data, st)
+        count = last_g - first_g + 1
+        if idx_fmt == 1:
+            offs = struct.unpack_from(f">{count + 1}I", font_data, st + 8)
+        elif idx_fmt == 3:
+            offs = struct.unpack_from(f">{count + 1}H", font_data, st + 8)
+        else:
+            continue
+        for k in range(count):
+            if offs[k + 1] > offs[k]:
+                gid_to_png[first_g + k] = (img_fmt, cbdt_off + img_data_off + offs[k])
+    return gid_to_png
+
+
+def main() -> int:
+    if len(sys.argv) < 3:
+        return 0
+    cache_dir = sys.argv[1]
+    os.makedirs(cache_dir, exist_ok=True)
+    missing = []
+    seen = set()
+    for h in sys.argv[2:]:
+        if not h or h in seen:
+            continue
+        seen.add(h)
+        out_path = os.path.join(cache_dir, f"{h}.png")
+        if not os.path.isfile(out_path):
+            missing.append((h, out_path))
+    if not missing:
+        return 0
+
+    font_path = find_emoji_font()
+    if not font_path:
+        return 1
+
+    with open(font_path, "rb") as f:
+        font_data = f.read()
+    gid_to_png = parse_cbdt_index(font_data)
+    if not gid_to_png:
+        return 1
+
+    ft = ctypes.CDLL("libfreetype.so.6")
+    hb = ctypes.CDLL("libharfbuzz.so.0")
+
+    lib = ctypes.c_void_p()
+    if ft.FT_Init_FreeType(ctypes.byref(lib)) != 0:
+        return 1
+    face = ctypes.c_void_p()
+    if ft.FT_New_Face(lib, font_path.encode("utf-8"), 0, ctypes.byref(face)) != 0:
+        ft.FT_Done_FreeType(lib)
+        return 1
+    ft.FT_Select_Size(face, 0)
+
+    hb.hb_ft_font_create_referenced.argtypes = [ctypes.c_void_p]
+    hb.hb_ft_font_create_referenced.restype = ctypes.c_void_p
+    hb_font = hb.hb_ft_font_create_referenced(face)
+
+    hb.hb_buffer_create.restype = ctypes.c_void_p
+    hb.hb_buffer_add_utf8.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_uint,
+        ctypes.c_int,
+    ]
+    hb.hb_buffer_guess_segment_properties.argtypes = [ctypes.c_void_p]
+    hb.hb_shape.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint,
+    ]
+
+    class HbGlyphInfo(ctypes.Structure):
+        _fields_ = [
+            ("codepoint", ctypes.c_uint32),
+            ("mask", ctypes.c_uint32),
+            ("cluster", ctypes.c_uint32),
+            ("var1", ctypes.c_uint32),
+            ("var2", ctypes.c_uint32),
+        ]
+
+    hb.hb_buffer_get_glyph_infos.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint),
+    ]
+    hb.hb_buffer_get_glyph_infos.restype = ctypes.POINTER(HbGlyphInfo)
+    hb.hb_buffer_clear_contents.argtypes = [ctypes.c_void_p]
+    hb.hb_buffer_destroy.argtypes = [ctypes.c_void_p]
+    hb.hb_font_destroy.argtypes = [ctypes.c_void_p]
+
+    buf = hb.hb_buffer_create()
+    pid = os.getpid()
+
+    for h, out_path in missing:
+        try:
+            raw_utf8 = bytes.fromhex(h)
+        except ValueError:
+            continue
+        hb.hb_buffer_clear_contents(buf)
+        hb.hb_buffer_add_utf8(buf, raw_utf8, len(raw_utf8), 0, len(raw_utf8))
+        hb.hb_buffer_guess_segment_properties(buf)
+        hb.hb_shape(hb_font, buf, None, 0)
+        n = ctypes.c_uint()
+        infos = hb.hb_buffer_get_glyph_infos(buf, ctypes.byref(n))
+        if n.value == 0:
+            continue
+        gid = infos[0].codepoint
+        entry = gid_to_png.get(gid)
+        if not entry:
+            continue
+        img_fmt, off = entry
+        hdr_sz = 5 if img_fmt == 17 else (8 if img_fmt == 18 else 0)
+        png_len = struct.unpack_from(">I", font_data, off + hdr_sz)[0]
+        png_bytes = font_data[off + hdr_sz + 4 : off + hdr_sz + 4 + png_len]
+        if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            continue
+        tmp = f"{out_path}.tmp.{pid}"
+        with open(tmp, "wb") as wf:
+            wf.write(png_bytes)
+        os.replace(tmp, out_path)
+
+    hb.hb_buffer_destroy(buf)
+    hb.hb_font_destroy(hb_font)
+    ft.FT_Done_Face(face)
+    ft.FT_Done_FreeType(lib)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

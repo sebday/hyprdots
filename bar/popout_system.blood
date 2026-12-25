@@ -32,11 +32,11 @@ priv fn draw_network_popout(mut v: ui.View<Msg>, s: BarState) {
 
 priv fn draw_bluetooth_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
-    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
     let row_st = v.style(theme.row_card_style(pal, true, false))
     let row_conn_st = v.style(theme.row_card_style(pal, true, true))
     let name_st = v.style(theme.body_style(pal, true))
-    let conn_st = v.style(theme.text_style(pal.green, theme.TYPE_LABEL, true))
+    let conn_st = v.style(theme.text_style(pal.green, theme.TYPE_BODY, true))
     let dev_ico_st = v.style(theme.icon_style(pal.muted, theme.ICON_XS))
     let bt_sub = if s.bt.powered { "On · ${s.bt.devices.len()} paired" } else { "Off" }
 
@@ -75,7 +75,7 @@ priv fn draw_display_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
     let notif_col = pal.cyan
     let bar_col = pal.accent
-    let legend_txt = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+    let legend_txt = v.style(theme.muted_style(pal, theme.TYPE_BODY))
     let bar_dot_st = v.style(ui.Style { radius: theme.RADIUS_XS, bg: .Some(bar_col) })
     let notif_dot_st = v.style(ui.Style { radius: theme.RADIUS_XS, bg: .Some(notif_col) })
 
@@ -276,7 +276,7 @@ priv fn draw_audio_popout(mut v: ui.View<Msg>, s: BarState) {
     let aud_ico = if s.volume.muted { "󰖁" } else { "󰕾" }
     let aud_sub = if s.volume.muted { "Muted · PipeWire" } else { "${s.volume.percent}% · PipeWire" }
     let fill_col = if s.volume.muted { pal.muted } else { pal.accent }
-    let pct_st = v.style(theme.text_style(if s.volume.muted { pal.urgent } else { pal.accent }, theme.TYPE_UNIT, true))
+    let pct_st = v.style(theme.text_style(if s.volume.muted { pal.urgent } else { pal.accent }, theme.TYPE_SUB, true))
     let card_st = v.style(theme.row_card_style(pal, false, false))
     let avail_w = v.width() - (theme.PANEL_PAD * 2.0) - (theme.SPACE_MD * 2.0) - 56.0
     let slider_w = if avail_w > 120.0 { avail_w } else { 120.0 }
@@ -309,16 +309,16 @@ priv fn draw_calendar_popout(mut v: ui.View<Msg>, s: BarState) {
     let bar_w = if avail_bar > 80.0 { avail_bar } else { 80.0 }
     let fill_w = bar_w * (if yr_frac < 0.0 { 0.0 } else if yr_frac > 1.0 { 1.0 } else { yr_frac })
 
-    let yr_lbl_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
-    let yr_pct_st = v.style(theme.text_style(pal.fg, theme.TYPE_LABEL, true))
+    let yr_lbl_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
+    let yr_pct_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, true))
     let track_bg_st = v.style(ui.Style { radius: theme.SPACE_XXS, bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.14)) })
     let track_fg_st = v.style(ui.Style { radius: theme.SPACE_XXS, bg: .Some(pal.accent) })
-    let mon_lbl_st = v.style(theme.text_style(pal.fg, theme.TYPE_UNIT, true))
+    let mon_lbl_st = v.style(theme.text_style(pal.fg, theme.TYPE_SUB, true))
     let grid_frame = v.style(theme.fieldset_frame_style(pal, ui.Insets.all(theme.CARD_GAP), false))
-    let wd_st = v.style(theme.text_style(pal.muted, theme.TYPE_LABEL, true))
-    let wk_st = v.style(theme.text_style(ui.Color.over_srgb(pal.mantle, pal.muted, 0.65), theme.TYPE_MICRO, false))
+    let wd_st = v.style(theme.text_style(pal.muted, theme.TYPE_BODY, true))
+    let wk_st = v.style(theme.text_style(ui.Color.over_srgb(pal.mantle, pal.muted, 0.65), theme.TYPE_BODY, false))
     let day_in_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, false))
-    let day_out_st = v.style(theme.text_style(ui.Color.over_srgb(pal.mantle, pal.muted, 0.45), theme.TYPE_LABEL, false))
+    let day_out_st = v.style(theme.text_style(ui.Color.over_srgb(pal.mantle, pal.muted, 0.45), theme.TYPE_BODY, false))
     let today_pill_st = v.style(ui.Style { radius: theme.RADIUS_SM, bg: .Some(pal.accent) })
     let today_txt_st = v.style(theme.text_style(theme.on_fill(pal.accent, pal), theme.TYPE_BODY, true))
 
@@ -340,7 +340,7 @@ priv fn draw_calendar_popout(mut v: ui.View<Msg>, s: BarState) {
             if !viewing_cur {
                 theme.action_btn<Msg>(mut v, "today", "Today", Msg.CalGoToday, pal)
             } else {
-                theme.pill<Msg>(mut v, "clk_b", t.hhmm.clone(), pal.accent, false, pal)
+                v.text("clk_b", t.hhmm.clone(), v.style(theme.kpi_value_style(pal.accent)))
             }
         }
 
@@ -404,6 +404,266 @@ priv fn draw_calendar_popout(mut v: ui.View<Msg>, s: BarState) {
                 }
                 r += 1u64
             }
+        }
+    }
+}
+
+priv fn draw_battery_popout(mut v: ui.View<Msg>, s: BarState) {
+    let pal = s.pal
+    let b = s.battery
+    let ico = battery_icon(b)
+    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
+
+    let badge_col = if !b.present {
+        pal.muted
+    } else if battery_is_urgent(b) {
+        pal.urgent
+    } else if battery_is_charging(b) || b.capacity >= 80 {
+        pal.green
+    } else {
+        pal.accent
+    }
+    let hdr_sub = if !b.present {
+        "No battery"
+    } else if b.ac_online {
+        "${b.status} · AC"
+    } else {
+        b.status.clone()
+    }
+
+    v.col("bat_pop", ui.Box { w: .Fill, h: .Hug, gap: theme.SECTION_GAP }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            theme.panel_header_left<Msg>(mut v, "hl", ico, "Battery", hdr_sub, pal)
+            if b.present {
+                theme.panel_header_badge<Msg>(mut v, "hb", "${b.capacity}%", badge_col, pal)
+            }
+        }
+
+        if !b.present {
+            let g_nb = theme.open_fieldset<Msg>(mut v, "nb_fs", theme.ROW_GAP, false, pal)
+            v.text("none", "No battery detected on this host", sub_st)
+            theme.close_fieldset<Msg>(mut v, move g_nb, "Status", pal)
+        } else {
+            let pwr_sub = if b.status == "Charging" {
+                "Charging"
+            } else if b.status == "Discharging" {
+                "Draw"
+            } else {
+                b.status.clone()
+            }
+            let time_sub = if b.status == "Charging" && b.minutes_remaining > 0 {
+                "To full"
+            } else if b.status == "Discharging" && b.minutes_remaining > 0 {
+                "Remaining"
+            } else if b.ac_online {
+                "Plugged in"
+            } else {
+                "Idle"
+            }
+            let pwr_col = if b.status == "Charging" { pal.green } else { pal.accent }
+            let time_col = if battery_is_urgent(b) { pal.urgent } else { pal.fg }
+
+            v.row("kpi_r1", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+                theme.fieldset_stat_sub<Msg>(
+                    mut v, "b_pwr", "Power",
+                    format_battery_watts(b.power_watts_tenths), pwr_sub,
+                    pwr_col, theme.STAT_BOX_H, theme.TYPE_KPI_SM, .None, pal,
+                )
+                theme.fieldset_stat_sub<Msg>(
+                    mut v, "b_time", "Estimate",
+                    format_battery_duration(b.minutes_remaining), time_sub,
+                    time_col, theme.STAT_BOX_H, theme.TYPE_KPI_SM, .None, pal,
+                )
+            }
+
+            let health_s = if b.health_pct > 0 { "${b.health_pct}%" } else { "—" }
+            let health_col = if b.health_pct >= 80 { pal.green } else if b.health_pct >= 60 { pal.yellow } else if b.health_pct > 0 { pal.urgent } else { pal.muted }
+            let cycles_s = if b.cycle_count > 0 { "${b.cycle_count}" } else { "—" }
+
+            v.row("kpi_r2", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
+                theme.fieldset_stat<Msg>(
+                    mut v, "b_hlth", "Health",
+                    health_s, health_col,
+                    theme.COMPACT_STAT_H, theme.TYPE_KPI_SM, pal,
+                )
+                theme.fieldset_stat<Msg>(
+                    mut v, "b_cyc", "Cycles",
+                    cycles_s, pal.fg,
+                    theme.COMPACT_STAT_H, theme.TYPE_KPI_SM, pal,
+                )
+            }
+
+            let g_pf = theme.open_fieldset<Msg>(mut v, "pf_fs", theme.ROW_GAP, false, pal)
+            v.row("pf_row", ui.Box { w: .Fill, h: .Hug, gap: theme.ROW_GAP, justify: .SpaceBetween, align: .Center }) { mut v =>
+                theme.tab_btn<Msg>(
+                    mut v, "pf_sv", "Power Saver",
+                    b.power_profile == "power-saver",
+                    Msg.SetPowerProfile { profile: "power-saver" }, pal,
+                )
+                theme.tab_btn<Msg>(
+                    mut v, "pf_bl", "Balanced",
+                    b.power_profile == "balanced",
+                    Msg.SetPowerProfile { profile: "balanced" }, pal,
+                )
+                theme.tab_btn<Msg>(
+                    mut v, "pf_pf", "Performance",
+                    b.power_profile == "performance",
+                    Msg.SetPowerProfile { profile: "performance" }, pal,
+                )
+            }
+            theme.close_fieldset<Msg>(mut v, move g_pf, "Power Profile", pal)
+        }
+    }
+}
+
+priv fn mask_passphrase(pass: str) -> str {
+    let chars: u64 = 0u64
+    let i: u64 = 0u64
+    while i < pass.len() {
+        if (pass.byte(i) & 0xC0u8) != 0x80u8 {
+            chars += 1u64
+        }
+        i += 1u64
+    }
+    let lim = if chars > 28u64 { 28u64 } else { chars }
+    let out = ""
+    let k: u64 = 0u64
+    while k < lim {
+        out.push("•")
+        k += 1u64
+    }
+    out
+}
+
+priv fn draw_wifi_popout(mut v: ui.View<Msg>, s: BarState) {
+    let pal = s.pal
+    let w = s.wifi
+    let ico = wifi_icon(w)
+    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
+    let row_st = v.style(theme.row_card_style(pal, true, false))
+    let name_st = v.style(theme.body_style(pal, true))
+    let green_st = v.style(theme.text_style(pal.green, theme.TYPE_BODY, true))
+    let accent_st = v.style(theme.text_style(pal.accent, theme.TYPE_BODY, true))
+
+    let hdr_sub = if !w.has_device {
+        "No adapter"
+    } else if !w.radio_on {
+        "Off"
+    } else if w.active_ssid.len() > 0u64 {
+        theme.truncate_utf8(w.active_ssid, 22u64)
+    } else {
+        "Disconnected"
+    }
+
+    v.col("wifi_pop", ui.Box { w: .Fill, h: .Hug, gap: theme.SECTION_GAP }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            theme.panel_header_left<Msg>(mut v, "hl", ico, "Wi-Fi", hdr_sub, pal)
+            v.row("hr", ui.Box { w: .Hug, h: .Hug, gap: theme.CARD_GAP, align: .Center }) { mut v =>
+                if w.has_device && w.radio_on {
+                    theme.icon_btn<Msg>(
+                        mut v, "scan", "󰑐",
+                        theme.ICON_BTN_SM, theme.ICON_SM,
+                        pal.fg, pal.bg,
+                        Msg.WifiRescan,
+                    )
+                }
+                if w.has_device {
+                    theme.toggle_switch<Msg>(mut v, "sw", w.radio_on, Msg.ToggleWifi, pal)
+                }
+            }
+        }
+
+        if !w.has_device {
+            let g_nd = theme.open_fieldset<Msg>(mut v, "nd_fs", theme.ROW_GAP, false, pal)
+            v.text("none", "No Wi-Fi adapter detected", sub_st)
+            theme.close_fieldset<Msg>(mut v, move g_nd, "Status", pal)
+        } else if !w.radio_on {
+            let g_off = theme.open_fieldset<Msg>(mut v, "off_fs", theme.ROW_GAP, false, pal)
+            v.text("off", "Wi-Fi radio is turned off", sub_st)
+            theme.close_fieldset<Msg>(mut v, move g_off, "Networks", pal)
+        } else {
+            if w.active_ssid.len() > 0u64 {
+                let g_ac = theme.open_fieldset<Msg>(mut v, "ac_fs", theme.ROW_GAP, false, pal)
+                v.row("ac_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row("acl", ui.Box { w: .Hug, h: .Hug, gap: theme.CARD_GAP, align: .Center }) { mut v =>
+                        v.text("ai", wifi_signal_icon(w.active_signal, false), v.style(theme.icon_style(pal.green, theme.ICON_SM)))
+                        v.col("at", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                            v.text("an", theme.truncate_utf8(w.active_ssid, 18u64), name_st)
+                            let sig_meta = if w.active_freq.len() > 0u64 {
+                                "${w.active_signal}% · ${w.active_freq}"
+                            } else {
+                                "${w.active_signal}%"
+                            }
+                            v.text("am", sig_meta, sub_st)
+                            if w.active_ip.len() > 0u64 {
+                                v.text("aip", w.active_ip.clone(), sub_st)
+                            }
+                        }
+                    }
+                    theme.action_btn<Msg>(mut v, "disc", "Disconnect", Msg.WifiDisconnect, pal)
+                }
+                theme.close_fieldset<Msg>(mut v, move g_ac, "Connected", pal)
+            }
+
+            if s.wifi_prompt_ssid.len() > 0u64 {
+                let g_pw = theme.open_fieldset<Msg>(mut v, "pw_fs", theme.ROW_GAP, false, pal)
+                let box_st = v.style(ui.Style {
+                    pad: ui.Insets.xy(theme.SPACE_MD, theme.SPACE_SM),
+                    radius: theme.RADIUS_SM,
+                    bg: .Some(pal.bg),
+                    border_w: theme.BORDER_THIN,
+                    border: .Some(pal.accent),
+                })
+                let cur_st = v.style(ui.Style { bg: .Some(pal.accent), radius: 1.0 })
+                v.row("pw_inp", ui.Box { style: box_st, w: .Fill, h: .Fixed(30.0), gap: 3.0, align: .Center }) { mut v =>
+                    if s.wifi_prompt_pass.len() > 0u64 {
+                        v.text("pm", mask_passphrase(s.wifi_prompt_pass), accent_st)
+                        v.rect("pc", ui.Box { style: cur_st, w: .Fixed(2.0), h: .Fixed(14.0) })
+                    } else {
+                        v.text("ph", "Type password, press Enter…", sub_st)
+                    }
+                }
+                v.row("pw_act", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP, justify: .End, align: .Center }) { mut v =>
+                    theme.action_btn<Msg>(mut v, "pw_c", "Cancel", Msg.WifiCancelPrompt, pal)
+                    theme.action_btn<Msg>(mut v, "pw_ok", "Connect", Msg.WifiSubmitPassword, pal)
+                }
+                theme.close_fieldset<Msg>(mut v, move g_pw, "Connect to ${theme.truncate_utf8(s.wifi_prompt_ssid, 22u64)}", pal)
+            }
+
+            let g_av = theme.open_fieldset<Msg>(mut v, "av_fs", theme.ROW_GAP, false, pal)
+            let shown: u64 = 0u64
+            let ni: u64 = 0u64
+            while ni < w.networks.len() && shown < 6u64 {
+                let net = w.networks[ni]
+                if !net.active {
+                    let secured = wifi_network_is_secured(net.security)
+                    let needs_pass = secured && !net.saved
+                    let n_ssid = net.ssid.clone()
+                    let sig_ico = wifi_signal_icon(net.signal, secured)
+                    let sig_col = if net.signal >= 60 { pal.fg } else { pal.muted }
+                    v.row("wn_${shown}", ui.Box { style: row_st, w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.on_click(Msg.WifiSelectNetwork { ssid: n_ssid, needs_pass })
+                        v.row("wl", ui.Box { w: .Hug, h: .Hug, gap: theme.CARD_GAP, align: .Center }) { mut v =>
+                            v.text("wi", sig_ico, v.style(theme.icon_style(sig_col, theme.ICON_XS)))
+                            v.text("ws", theme.truncate_utf8(net.ssid, 20u64), name_st)
+                        }
+                        v.row("wr", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_SM, align: .Center }) { mut v =>
+                            if net.saved {
+                                v.text("sv", "Saved", green_st)
+                            } else if secured {
+                                v.text("sc", theme.truncate_utf8(net.security, 10u64), sub_st)
+                            }
+                            v.text("sg", "${net.signal}%", sub_st)
+                        }
+                    }
+                    shown += 1u64
+                }
+                ni += 1u64
+            }
+            if shown == 0u64 {
+                v.text("empty", if w.active_ssid.len() > 0u64 { "No other networks in range" } else { "No networks in range" }, sub_st)
+            }
+            theme.close_fieldset<Msg>(mut v, move g_av, "Available", pal)
         }
     }
 }

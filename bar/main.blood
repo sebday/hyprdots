@@ -39,6 +39,19 @@ pub enum Msg {
     OpenUrl { url: str }
     ToggleDashboard
     TogglePlayer
+    SetPowerProfile { profile: str }
+    ToggleWifi
+    WifiRescan
+    WifiDisconnect
+    WifiSelectNetwork { ssid: str, needs_pass: bool }
+    WifiCancelPrompt
+    WifiSubmitPassword
+    TaskbarToggleStart
+    TaskbarClickPin { idx: u64 }
+    TaskbarDragStart { address: str }
+    TaskbarDragMove { address: str, dx: f32 }
+    TaskbarDragEnd { address: str, dx: f32 }
+    TaskbarDragCancel
     Quit
 }
 
@@ -56,6 +69,12 @@ pub service BarFeed {
     fn query_hypr_ws() -> (str, str)
     fn query_hypr_monitors() -> str
     fn query_hypr_clients() -> str
+    fn query_hypr_activewindow() -> str
+    fn taskbar_click_window(address: str, focused: bool, minimized: bool, active_ws: u8)
+    fn taskbar_focus_window(address: str, active_ws: u8)
+    fn taskbar_toggle_start(home: str)
+    fn taskbar_launch_pin(id: str, exec_cmd: str, terminal: bool)
+    fn load_taskbar_assets(home: str, config_dir: str, evoshell_root: str) -> (Vec<DesktopEntryLite>, Vec<TaskbarPin>, str, str)
     fn switch_workspace(ws: u8)
     fn focus_monitor(name: str)
     fn query_wpctl_volume() -> str
@@ -78,6 +97,13 @@ pub service BarFeed {
     fn query_bluetooth(evoshell_root: str) -> (str, str, str, str)
     fn set_bluetooth_power(on: bool)
     fn toggle_bt_device(mac: str, connect: bool)
+    fn query_battery() -> BatterySnapshot
+    fn set_power_profile(profile: str)
+    fn query_wifi() -> WifiSnapshot
+    fn set_wifi_radio(on: bool)
+    fn wifi_rescan()
+    fn wifi_connect(ssid: str, password: str)
+    fn wifi_disconnect(device: str)
     fn save_shell_placement(config_dir: str, bar_out: str, bar_pos: str, notif_out: str, notif_pos: str, notif_align: str)
     fn fetch_open_meteo(lat: f64, lon: f64) -> str
     fn trigger_radar_refresh(evoshell_root: str, lat: f64, lon: f64)
@@ -156,6 +182,10 @@ priv fn capture_quick(program: str, args: Vec<str>, limit: u64, timeout_ms: u64)
         std.sys.IoError { .. } => (false, "", ""),
     }
     if ok { out } else { "" }
+}
+
+priv fn read_sysfs_file(dir: str, name: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text("${dir}/${name}")? } catch { _ => "" }
 }
 
 priv fn parse_cursorpos(raw: str) -> (i64, i64, bool) {
@@ -248,7 +278,8 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
 
     fn play_track(path: str) {
         if path.len() == 0u64 { return }
-        let home = std.sys.Env.var("HOME") ?? "/home/seb"
+        let home = std.sys.Env.var("HOME") ?? ""
+        if home.len() == 0u64 { return }
         proc.spawn_detached("${home}/.local/lib/evoplayer/evoplayer", ["queue", "play", path.clone(), path.clone()])
     }
 
@@ -268,6 +299,67 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
         let sock = hypr_sock1_path()
         if sock.len() == 0u64 { return "" }
         unix_roundtrip(sock, "j/clients", 262144u64)
+    }
+
+    fn query_hypr_activewindow() -> str {
+        let sock = hypr_sock1_path()
+        if sock.len() == 0u64 { return "" }
+        unix_roundtrip(sock, "j/activewindow", 16384u64)
+    }
+
+    fn taskbar_click_window(address: str, focused: bool, minimized: bool, active_ws: u8) {
+        let norm = normalize_window_addr(address)
+        if norm.len() == 0u64 { return }
+        let sock = hypr_sock1_path()
+        if sock.len() == 0u64 { return }
+        let lua = "eval if type(hl_elena_taskbar_click) == 'function' then hl_elena_taskbar_click('address:${norm}') else return 'NO_HELPER' end"
+        let res = unix_roundtrip(sock, lua, 512u64)
+        if res.trim() == "ok" { return }
+        if focused && !minimized {
+            let _ = unix_roundtrip(sock, "dispatch movetoworkspacesilent special:minimized,address:${norm}", 512u64)
+        } else {
+            if minimized {
+                let ws_num = if active_ws >= 1u8 && active_ws <= 10u8 { active_ws } else { 1u8 }
+                let _ = unix_roundtrip(sock, "dispatch movetoworkspace ${ws_num},address:${norm}", 512u64)
+            }
+            let _ = unix_roundtrip(sock, "dispatch focuswindow address:${norm}", 512u64)
+            let _ = unix_roundtrip(sock, "dispatch alterzorder top,address:${norm}", 512u64)
+        }
+    }
+
+    fn taskbar_focus_window(address: str, active_ws: u8) {
+        let norm = normalize_window_addr(address)
+        if norm.len() == 0u64 { return }
+        let sock = hypr_sock1_path()
+        if sock.len() == 0u64 { return }
+        let lua = "eval if type(hl_elena_focus_window) == 'function' then hl_elena_focus_window('address:${norm}') else return 'NO_HELPER' end"
+        let res = unix_roundtrip(sock, lua, 512u64)
+        if res.trim() == "ok" { return }
+        let ws_num = if active_ws >= 1u8 && active_ws <= 10u8 { active_ws } else { 1u8 }
+        let _ = unix_roundtrip(sock, "dispatch movetoworkspace ${ws_num},address:${norm}", 512u64)
+        let _ = unix_roundtrip(sock, "dispatch focuswindow address:${norm}", 512u64)
+        let _ = unix_roundtrip(sock, "dispatch alterzorder top,address:${norm}", 512u64)
+    }
+
+    fn taskbar_toggle_start(home: str) {
+        if home.len() == 0u64 { return }
+        proc.spawn_detached("${home}/.local/bin/evoctl", ["toggle", "evo.sys.runner"])
+    }
+
+    fn taskbar_launch_pin(id: str, exec_cmd: str, terminal: bool) {
+        if exec_cmd.len() > 0u64 {
+            if terminal {
+                proc.spawn_detached("ghostty", ["-e", "sh", "-c", exec_cmd.clone()])
+            } else {
+                proc.spawn_detached("sh", ["-c", exec_cmd.clone()])
+            }
+        } else if id.len() > 0u64 {
+            proc.spawn_detached("gtk-launch", [id.clone()])
+        }
+    }
+
+    fn load_taskbar_assets(home: str, config_dir: str, evoshell_root: str) -> (Vec<DesktopEntryLite>, Vec<TaskbarPin>, str, str) {
+        load_taskbar_assets_disk(home, config_dir, evoshell_root)
     }
 
     fn switch_workspace(ws: u8) {
@@ -439,6 +531,115 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
         proc.spawn_detached("bluetoothctl", [verb, mac.clone()])
     }
 
+    fn query_battery() -> BatterySnapshot {
+        let root = "/sys/class/power_supply"
+        let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(root)? } catch { _ => return BatterySnapshot.absent() }
+        let bat_name = ""
+        let ac_online = false
+        let i: u64 = 0u64
+        while i < entries.len() {
+            let nm = entries[i].name.clone()
+            if bat_name.len() == 0u64 && nm.starts_with("BAT") {
+                bat_name = nm
+            } else if nm.starts_with("AC") || nm.starts_with("ADP") || nm.starts_with("ACAD") {
+                let on_s = try { std.sys.Fs.read_text("${root}/${nm}/online")? } catch { _ => "" }
+                if on_s.trim() == "1" { ac_online = true }
+            } else {
+                let typ = try { std.sys.Fs.read_text("${root}/${nm}/type")? } catch { _ => "" }
+                if typ.trim() == "Mains" {
+                    let on_s = try { std.sys.Fs.read_text("${root}/${nm}/online")? } catch { _ => "" }
+                    if on_s.trim() == "1" { ac_online = true }
+                }
+            }
+            i += 1u64
+        }
+        if bat_name.len() == 0u64 {
+            return BatterySnapshot.absent()
+        }
+        let bp = "${root}/${bat_name}"
+        let prof = capture_quick("powerprofilesctl", ["get"], 128u64, 1000u64)
+        parse_battery_sysfs(BatterySysfsRaw {
+            device_name: bat_name,
+            present: read_sysfs_file(bp, "present"),
+            capacity: read_sysfs_file(bp, "capacity"),
+            status: read_sysfs_file(bp, "status"),
+            power_now: read_sysfs_file(bp, "power_now"),
+            energy_now: read_sysfs_file(bp, "energy_now"),
+            energy_full: read_sysfs_file(bp, "energy_full"),
+            energy_full_design: read_sysfs_file(bp, "energy_full_design"),
+            charge_now: read_sysfs_file(bp, "charge_now"),
+            charge_full: read_sysfs_file(bp, "charge_full"),
+            charge_full_design: read_sysfs_file(bp, "charge_full_design"),
+            current_now: read_sysfs_file(bp, "current_now"),
+            voltage_now: read_sysfs_file(bp, "voltage_now"),
+            cycle_count: read_sysfs_file(bp, "cycle_count"),
+            ac_online,
+            power_profile: prof,
+        })
+    }
+
+    fn set_power_profile(profile: str) {
+        if profile == "power-saver" || profile == "balanced" || profile == "performance" {
+            let _ = capture_quick("powerprofilesctl", ["set", profile.clone()], 128u64, 1500u64)
+        }
+    }
+
+    fn query_wifi() -> WifiSnapshot {
+        let dev_raw = capture_quick("nmcli", ["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"], 8192u64, 1500u64)
+        if dev_raw.len() == 0u64 || !dev_raw.contains(":wifi") {
+            return WifiSnapshot.absent()
+        }
+        let radio_raw = capture_quick("nmcli", ["radio", "wifi"], 128u64, 1500u64)
+        let radio_on = radio_raw.trim() == "enabled" || radio_raw.trim() == "ENABLED"
+        let wifi_dev = ""
+        for line_v in dev_raw.lines() {
+            let parts = split_nmcli_terse_line(line_v.trim())
+            if parts.len() >= 2u64 && parts[1] == "wifi" && parts[0].len() > 0u64 {
+                wifi_dev = parts[0].clone()
+                break
+            }
+        }
+        let list_raw = if radio_on {
+            capture_quick("nmcli", ["-t", "-f", "IN-USE,SSID,SIGNAL,FREQ,SECURITY", "device", "wifi", "list"], 32768u64, 2500u64)
+        } else {
+            ""
+        }
+        let ip_raw = if radio_on && wifi_dev.len() > 0u64 {
+            capture_quick("nmcli", ["-t", "-f", "IP4.ADDRESS", "device", "show", wifi_dev], 4096u64, 1500u64)
+        } else {
+            ""
+        }
+        let saved_raw = if radio_on {
+            capture_quick("nmcli", ["-t", "-f", "NAME,TYPE", "connection", "show"], 16384u64, 1500u64)
+        } else {
+            ""
+        }
+        parse_wifi_nmcli(radio_raw, dev_raw, list_raw, ip_raw, saved_raw)
+    }
+
+    fn set_wifi_radio(on: bool) {
+        let arg = if on { "on" } else { "off" }
+        let _ = capture_quick("nmcli", ["radio", "wifi", arg], 256u64, 2500u64)
+    }
+
+    fn wifi_rescan() {
+        proc.spawn_detached("nmcli", ["device", "wifi", "rescan"])
+    }
+
+    fn wifi_connect(ssid: str, password: str) {
+        if ssid.len() == 0u64 { return }
+        if password.len() > 0u64 {
+            proc.spawn_detached("nmcli", ["device", "wifi", "connect", ssid.clone(), "password", password.clone()])
+        } else {
+            proc.spawn_detached("nmcli", ["device", "wifi", "connect", ssid.clone()])
+        }
+    }
+
+    fn wifi_disconnect(device: str) {
+        if device.len() == 0u64 { return }
+        let _ = capture_quick("nmcli", ["device", "disconnect", device.clone()], 256u64, 2500u64)
+    }
+
     fn save_shell_placement(config_dir: str, bar_out: str, bar_pos: str, notif_out: str, notif_pos: str, notif_align: str) {
         if bar_out.len() == 0u64 { return }
         let path = "${config_dir}/shell.json"
@@ -472,7 +673,7 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
         let self_exe = try {
             std.sys.Fs.read_link("/proc/self/exe")?
         } catch {
-            std.sys.IoError { .. } => std.sys.Env.arg(0u64) ?? "/home/seb/Projects/evoshell/.build/evobar",
+            std.sys.IoError { .. } => std.sys.Env.arg(0u64) ?? "evobar",
         }
         let sp = hypr_sock1_path()
         if sp.len() > 0u64 {
@@ -511,12 +712,14 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
     }
 
     fn toggle_dashboard() {
-        let home = std.sys.Env.var("HOME") ?? "/home/seb"
+        let home = std.sys.Env.var("HOME") ?? ""
+        if home.len() == 0u64 { return }
         proc.spawn_detached("${home}/.local/lib/evoshell/bin/evodash", ["toggle"])
     }
 
     fn toggle_player() {
-        let home = std.sys.Env.var("HOME") ?? "/home/seb"
+        let home = std.sys.Env.var("HOME") ?? ""
+        if home.len() == 0u64 { return }
         proc.spawn_detached("${home}/.local/lib/evoshell/bin/evoplayer", ["toggle"])
     }
 }
@@ -540,6 +743,21 @@ pub struct BarState {
     pub github: GithubSnapshot,
     pub secmon: SecmonSnapshot,
     pub bt: BluetoothSnapshot,
+    pub battery: BatterySnapshot,
+    pub wifi: WifiSnapshot,
+    pub wifi_prompt_ssid: str,
+    pub wifi_prompt_pass: str,
+    pub window_mode: bool,
+    pub taskbar_apps: Vec<DesktopEntryLite>,
+    pub taskbar_dock_idx: str,
+    pub taskbar_dock_cache: str,
+    pub taskbar_pins: Vec<TaskbarPin>,
+    pub taskbar_windows: Vec<TaskbarWindow>,
+    pub taskbar_tex_paths: Vec<str>,
+    pub taskbar_tex_ids: Vec<ui.ImageId>,
+    pub taskbar_drag_addr: str,
+    pub taskbar_drag_origin: u64,
+    pub taskbar_drag_moved: bool,
     pub monitors: Vec<MonitorItem>,
     pub volume: VolumeState,
     pub now_playing: NowPlaying,
@@ -575,6 +793,8 @@ pub struct BarState {
     pub pending_msgs: Vec<Msg>,
     pub bar_output: str,
     pub bar_pos: str,
+    pub bar_order: Vec<str>,
+    pub bar_hidden: Vec<str>,
     pub notif_output: str,
     pub notif_pos: str,
     pub notif_align: str,
@@ -635,9 +855,12 @@ pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
     let today = today_info_from_wall(wall, off)
     let init_cal_y = today.year
     let init_cal_m = today.month
-    let sh_bar_out = "HDMI-A-1"
+    let default_out = first_connected_monitor(mons)
+    let sh_bar_out = default_out.clone()
     let sh_bar_pos = "bottom"
-    let sh_notif_out = "HDMI-A-1"
+    let sh_bar_order = default_bar_order()
+    let sh_bar_hidden: Vec<str> = []
+    let sh_notif_out = default_out.clone()
     let sh_notif_pos = "bottom"
     let sh_notif_align = "center"
     let sh_raw = BarFeed.read_optional("${p.config_dir}/shell.json") ?? ""
@@ -651,6 +874,8 @@ pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
                         let bp = j_str(b, "position")
                         if bo.len() > 0u64 { sh_bar_out = bo }
                         if bp == "top" || bp == "bottom" { sh_bar_pos = bp }
+                        sh_bar_order = normalize_bar_order(parse_str_arr_field(b, "order"))
+                        sh_bar_hidden = parse_str_arr_field(b, "hidden")
                     },
                     .None => {},
                 }
@@ -668,6 +893,22 @@ pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
             },
             .None => {},
         }
+    }
+    let window_mode = parse_window_mode(BarFeed.read_optional("${p.config_dir}/hypr-looks.json") ?? "")
+    let battery = BarFeed.query_battery()
+    let wifi = BarFeed.query_wifi()
+    let (tb_apps, tb_pins, tb_dock_idx, tb_dock_cache) = BarFeed.load_taskbar_assets(p.home, p.config_dir, p.evoshell_root)
+    let tb_windows = if window_mode {
+        parse_hypr_taskbar_windows(
+            BarFeed.query_hypr_clients(),
+            BarFeed.query_hypr_activewindow(),
+            tb_apps,
+            tb_pins,
+            tb_dock_idx,
+            tb_dock_cache,
+        )
+    } else {
+        []
     }
     BarState {
         ctrl,
@@ -688,6 +929,21 @@ pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
         github: gh,
         secmon,
         bt: BluetoothSnapshot { powered: true, devices: [] },
+        battery,
+        wifi,
+        wifi_prompt_ssid: "",
+        wifi_prompt_pass: "",
+        window_mode,
+        taskbar_apps: tb_apps,
+        taskbar_dock_idx: tb_dock_idx,
+        taskbar_dock_cache: tb_dock_cache,
+        taskbar_pins: tb_pins,
+        taskbar_windows: tb_windows,
+        taskbar_tex_paths: [],
+        taskbar_tex_ids: [],
+        taskbar_drag_addr: "",
+        taskbar_drag_origin: 0u64,
+        taskbar_drag_moved: false,
         monitors: mons,
         volume: vol,
         now_playing: np,
@@ -723,6 +979,8 @@ pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
         pending_msgs: [],
         bar_output: sh_bar_out,
         bar_pos: sh_bar_pos,
+        bar_order: sh_bar_order,
+        bar_hidden: sh_bar_hidden,
         notif_output: sh_notif_out,
         notif_pos: sh_notif_pos,
         notif_align: sh_notif_align,
@@ -801,6 +1059,10 @@ pub fn refresh_popout_data(mut s: BarState, id: u8) needs { BarFeed } {
         s.cal_year = ti.year
         s.cal_month = ti.month
         s.today = ti
+    } else if id == POPOUT_BATTERY {
+        s.battery = BarFeed.query_battery()
+    } else if id == POPOUT_WIFI {
+        s.wifi = BarFeed.query_wifi()
     } else if id == POPOUT_WEATHER {
         let wloc = parse_weather_location(BarFeed.read_optional("${s.paths.state_dir}/weather/location.json") ?? "")
         let raw_wx = BarFeed.fetch_open_meteo(wloc.lat, wloc.lon)
@@ -815,7 +1077,85 @@ pub fn refresh_popout_data(mut s: BarState, id: u8) needs { BarFeed } {
     }
 }
 
+priv fn default_bar_order() -> Vec<str> {
+    ["steam", "evosync", "watch", "github", "secmon", "network", "wifi", "bluetooth", "display", "audio", "battery"]
+}
+
+priv fn is_bar_item_hidden(hidden: Vec<str>, slug: str) -> bool {
+    str_vec_contains(hidden, slug) || str_vec_contains(hidden, "evo.${slug}")
+}
+
+priv fn str_vec_contains(v: Vec<str>, target: str) -> bool {
+    let i: u64 = 0u64
+    while i < v.len() {
+        if v[i] == target { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn str_vec_eq(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn parse_str_arr_field(v: view std.json.Value, k: str) -> Vec<str> {
+    let out: Vec<str> = []
+    match v.get_view(k) {
+        .Some(arr) => if arr.is_array() {
+            let i: u64 = 0u64
+            while i < arr.len() {
+                match arr.at_view(i) {
+                    .Some(ev) => {
+                        let s = ev.as_str() ?? ""
+                        if s.len() > 0u64 { out.push(s) }
+                    },
+                    .None => {},
+                }
+                i += 1u64
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+priv fn normalize_bar_order(raw: Vec<str>) -> Vec<str> {
+    let defs = default_bar_order()
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if str_vec_contains(defs, raw[i]) && !str_vec_contains(out, raw[i]) {
+            out.push(raw[i].clone())
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < defs.len() {
+        if !str_vec_contains(out, defs[j]) {
+            out.push(defs[j].clone())
+        }
+        j += 1u64
+    }
+    out
+}
+
 priv fn sync_shell_placement(mut s: BarState) needs { BarFeed } {
+    let looks_raw = BarFeed.read_optional("${s.paths.config_dir}/hypr-looks.json") ?? ""
+    let next_wm = parse_window_mode(looks_raw)
+    if next_wm != s.window_mode {
+        s.window_mode = next_wm
+        if next_wm {
+            refresh_taskbar_windows(mut s)
+        }
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    }
+
     let sh_raw = BarFeed.read_optional("${s.paths.config_dir}/shell.json") ?? ""
     if sh_raw.trim().len() == 0u64 { return }
     let doc_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(sh_raw)?) } catch { std.json.Bad { .. } => .None }
@@ -827,6 +1167,13 @@ priv fn sync_shell_placement(mut s: BarState) needs { BarFeed } {
                     let bp = j_str(b, "position")
                     if bo.len() > 0u64 { s.bar_output = bo }
                     if bp == "top" || bp == "bottom" { s.bar_pos = bp }
+                    let new_ord = normalize_bar_order(parse_str_arr_field(b, "order"))
+                    let new_hid = parse_str_arr_field(b, "hidden")
+                    if !str_vec_eq(s.bar_order, new_ord) || !str_vec_eq(s.bar_hidden, new_hid) {
+                        s.bar_order = new_ord
+                        s.bar_hidden = new_hid
+                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                    }
                 },
                 .None => {},
             }
@@ -843,6 +1190,38 @@ priv fn sync_shell_placement(mut s: BarState) needs { BarFeed } {
             }
         },
         .None => {},
+    }
+}
+
+priv fn taskbar_windows_eq(a: Vec<TaskbarWindow>, b: Vec<TaskbarWindow>) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i].address != b[i].address
+            || a[i].title != b[i].title
+            || a[i].minimized != b[i].minimized
+            || a[i].focused != b[i].focused
+            || a[i].icon_path != b[i].icon_path {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+pub fn refresh_taskbar_windows(mut s: BarState) needs { BarFeed } {
+    let parsed = parse_hypr_taskbar_windows(
+        BarFeed.query_hypr_clients(),
+        BarFeed.query_hypr_activewindow(),
+        s.taskbar_apps,
+        s.taskbar_pins,
+        s.taskbar_dock_idx,
+        s.taskbar_dock_cache,
+    )
+    let merged = reconcile_taskbar_windows(s.taskbar_windows, parsed)
+    if !taskbar_windows_eq(s.taskbar_windows, merged) {
+        s.taskbar_windows = merged
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
     }
 }
 
@@ -898,6 +1277,8 @@ pub fn refresh_bar(mut s: BarState) needs { BarFeed } {
         )
         s.secmon = parse_secmon_snapshot(BarFeed.read_optional("${s.paths.cache_dir}/secmon/status.json") ?? "")
         s.volume = parse_wpctl_volume(BarFeed.query_wpctl_volume())
+        s.battery = BarFeed.query_battery()
+        s.wifi = BarFeed.query_wifi()
         if s.ctrl.active_popout == POPOUT_WEATHER {
             let r = parse_radar_snapshot(BarFeed.read_optional("${s.paths.cache_dir}/weather/weather-radar.json") ?? "")
             if r.ok { s.radar = r }
@@ -947,6 +1328,8 @@ pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
         Msg.DismissPopout => {
+            s.wifi_prompt_ssid = ""
+            s.wifi_prompt_pass = ""
             let _ = s.ctrl.dismiss_popout()
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
@@ -1155,6 +1538,146 @@ pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
             let _ = s.ctrl.dismiss_popout()
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
+        Msg.SetPowerProfile { profile } => {
+            BarFeed.set_power_profile(profile)
+            s.battery = BarFeed.query_battery()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.ToggleWifi => {
+            let next_on = !s.wifi.radio_on
+            s.wifi_prompt_ssid = ""
+            s.wifi_prompt_pass = ""
+            BarFeed.set_wifi_radio(next_on)
+            s.wifi = BarFeed.query_wifi()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.WifiRescan => {
+            BarFeed.wifi_rescan()
+            s.wifi = BarFeed.query_wifi()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.WifiDisconnect => {
+            s.wifi_prompt_ssid = ""
+            s.wifi_prompt_pass = ""
+            BarFeed.wifi_disconnect(s.wifi.device)
+            s.wifi = BarFeed.query_wifi()
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.WifiSelectNetwork { ssid, needs_pass } => {
+            if needs_pass {
+                s.wifi_prompt_ssid = ssid.clone()
+                s.wifi_prompt_pass = ""
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            } else {
+                s.wifi_prompt_ssid = ""
+                s.wifi_prompt_pass = ""
+                BarFeed.wifi_connect(ssid, "")
+                s.wifi = BarFeed.query_wifi()
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.WifiCancelPrompt => {
+            s.wifi_prompt_ssid = ""
+            s.wifi_prompt_pass = ""
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.WifiSubmitPassword => {
+            if s.wifi_prompt_ssid.len() > 0u64 && s.wifi_prompt_pass.len() > 0u64 {
+                let target_ssid = s.wifi_prompt_ssid.clone()
+                let pass = s.wifi_prompt_pass.clone()
+                s.wifi_prompt_ssid = ""
+                s.wifi_prompt_pass = ""
+                BarFeed.wifi_connect(target_ssid, pass)
+                s.wifi = BarFeed.query_wifi()
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.TaskbarToggleStart => {
+            BarFeed.taskbar_toggle_start(s.paths.home)
+        },
+        Msg.TaskbarClickPin { idx } => {
+            if idx < s.taskbar_pins.len() {
+                let pin = s.taskbar_pins[idx]
+                match find_matching_window_for_pin(s.taskbar_windows, pin) {
+                    .Some(addr) => {
+                        BarFeed.taskbar_focus_window(addr, s.ctrl.active_ws)
+                        refresh_taskbar_windows(mut s)
+                    },
+                    .None => {
+                        BarFeed.taskbar_launch_pin(pin.id, pin.exec_cmd, pin.terminal)
+                    },
+                }
+            }
+        },
+        Msg.TaskbarDragStart { address } => {
+            s.taskbar_drag_addr = address.clone()
+            s.taskbar_drag_moved = false
+            let i: u64 = 0u64
+            while i < s.taskbar_windows.len() {
+                if s.taskbar_windows[i].address == address {
+                    s.taskbar_drag_origin = i
+                    break
+                }
+                i += 1u64
+            }
+        },
+        Msg.TaskbarDragMove { address, dx } => {
+            if s.taskbar_drag_addr != address {
+                s.taskbar_drag_addr = address.clone()
+                s.taskbar_drag_moved = false
+                let i: u64 = 0u64
+                while i < s.taskbar_windows.len() {
+                    if s.taskbar_windows[i].address == address {
+                        s.taskbar_drag_origin = i
+                        break
+                    }
+                    i += 1u64
+                }
+            }
+            if !s.taskbar_drag_moved && (dx >= 6.0 || dx <= -6.0) {
+                s.taskbar_drag_moved = true
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+            if s.taskbar_drag_moved && s.taskbar_windows.len() > 1u64 {
+                let tray_n = count_visible_tray_icons(s)
+                let bar_w = s.bar_mon_w.to_f32()
+                let max_pins: u64 = if bar_w < 1400.0 && s.taskbar_pins.len() > 8u64 { 8u64 } else { s.taskbar_pins.len() }
+                let stride = compute_taskbar_tab_width(bar_w, max_pins, tray_n, s.taskbar_windows.len()) + 4.0
+                let shifted = dx / stride
+                let delta: i64 = if shifted >= 0.0 { (shifted + 0.5).to_i64() } else { (shifted - 0.5).to_i64() }
+                let raw_t = s.taskbar_drag_origin.to_i64() + delta
+                let max_i = (s.taskbar_windows.len() - 1u64).to_i64()
+                let clamped: u64 = if raw_t < 0 { 0u64 } else if raw_t > max_i { max_i.to_u64() } else { raw_t.to_u64() }
+                if reorder_taskbar_window(mut s.taskbar_windows, address, clamped) {
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                }
+            }
+        },
+        Msg.TaskbarDragEnd { address, dx } => {
+            let was_click = !s.taskbar_drag_moved && dx > -6.0 && dx < 6.0
+            s.taskbar_drag_addr = ""
+            s.taskbar_drag_moved = false
+            if was_click {
+                let i: u64 = 0u64
+                while i < s.taskbar_windows.len() {
+                    if s.taskbar_windows[i].address == address {
+                        let w = s.taskbar_windows[i]
+                        BarFeed.taskbar_click_window(w.address, w.focused, w.minimized, s.ctrl.active_ws)
+                        refresh_taskbar_windows(mut s)
+                        break
+                    }
+                    i += 1u64
+                }
+            }
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.TaskbarDragCancel => {
+            if s.taskbar_drag_addr.len() > 0u64 || s.taskbar_drag_moved {
+                s.taskbar_drag_addr = ""
+                s.taskbar_drag_moved = false
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
         Msg.Quit => {
             s.quit = true
         },
@@ -1183,9 +1706,9 @@ priv fn draw_stock_pill(mut v: ui.View<Msg>, key: str, q: StockQuote, popout_id:
         bg: .Some(if is_open { ui.Color.over_srgb(pal.bg, pal.accent, 0.22) } else { ui.Color.over_srgb(pal.bg, pal.fg, 0.06) }),
         hover_bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.14)),
     })
-    let sym_st = v.style(ui.Style { color: .Some(if is_open { pal.accent } else { pal.muted }), font: ui.Font { face: theme.FACE_BOLD, size_pt: 10.0 } })
-    let val_st = v.style(ui.Style { color: .Some(pal.fg), font: ui.Font { face: theme.FACE_BOLD, size_pt: 10.0 } })
-    let dlt_st = v.style(ui.Style { color: .Some(stock_tone_color(q.tone, pal)), font: ui.Font { face: theme.FACE_BOLD, size_pt: 10.0 } })
+    let sym_st = v.style(theme.text_style(if is_open { pal.accent } else { pal.muted }, theme.TYPE_BODY, true))
+    let val_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, true))
+    let dlt_st = v.style(theme.text_style(stock_tone_color(q.tone, pal), theme.TYPE_BODY, true))
 
     v.row(key, ui.Box { style: pill_st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
         v.on_click(Msg.TogglePopout { id: popout_id })
@@ -1214,16 +1737,83 @@ priv fn draw_tray_icon(
         hover_bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.12)),
     })
     let fg_col = if is_open { pal.accent } else if alert { pal.urgent } else { pal.fg }
-    let txt_st = v.style(ui.Style { color: .Some(fg_col), font: ui.Font { face: theme.FACE_ICON, size_pt: 13.0 } })
+    let txt_st = v.style(theme.icon_style(fg_col, 13.0))
     v.row(key, ui.Box { style: btn_st, w: .Fixed(30.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
         v.on_click(Msg.TogglePopout { id: popout_id })
-        v.text("g", glyph.clone(), txt_st)
+        v.text_box("g", glyph.clone(), .Fill, .Hug, txt_st)
+    }
+}
+
+priv fn count_visible_tray_icons(s: BarState) -> u64 {
+    let n: u64 = 0u64
+    let bi: u64 = 0u64
+    while bi < s.bar_order.len() {
+        let slug = s.bar_order[bi]
+        if !is_bar_item_hidden(s.bar_hidden, slug) {
+            if slug == "battery" {
+                if s.battery.present { n += 1u64 }
+            } else if slug == "wifi" {
+                if s.wifi.has_device { n += 1u64 }
+            } else if slug == "steam" || slug == "evosync" || slug == "watch" || slug == "github"
+                || slug == "secmon" || slug == "network" || slug == "bluetooth"
+                || slug == "display" || slug == "audio" {
+                n += 1u64
+            }
+        }
+        bi += 1u64
+    }
+    n
+}
+
+priv fn draw_tray_icons(mut v: ui.View<Msg>, s: BarState) {
+    let ap = s.ctrl.active_popout
+    let bi: u64 = 0u64
+    while bi < s.bar_order.len() {
+        let slug = s.bar_order[bi]
+        if !is_bar_item_hidden(s.bar_hidden, slug) {
+            if slug == "steam" {
+                draw_tray_icon(mut v, "tr_stm", "󰓓", POPOUT_STEAM, ap, false, s.pal)
+            } else if slug == "evosync" {
+                draw_tray_icon(mut v, "tr_cs", "󰋼", POPOUT_EVOSYNC, ap, s.evosync.paused, s.pal)
+            } else if slug == "watch" {
+                draw_tray_icon(mut v, "tr_wt", "󰿎", POPOUT_WATCH, ap, false, s.pal)
+            } else if slug == "github" {
+                let gh_dirty = false
+                let gi: u64 = 0u64
+                while gi < s.github.dirty_repos.len() {
+                    if s.github.dirty_repos[gi].dirty_count > 0 { gh_dirty = true; break }
+                    gi += 1u64
+                }
+                draw_tray_icon(mut v, "tr_gh", "", POPOUT_GITHUB, ap, gh_dirty, s.pal)
+            } else if slug == "secmon" {
+                draw_tray_icon(mut v, "tr_sec", "󰒃", POPOUT_SECMON, ap, s.secmon.severe_count > 0, s.pal)
+            } else if slug == "network" {
+                draw_tray_icon(mut v, "tr_net", "󰈀", POPOUT_NETWORK, ap, false, s.pal)
+            } else if slug == "wifi" {
+                if s.wifi.has_device {
+                    draw_tray_icon(mut v, "tr_wifi", wifi_icon(s.wifi), POPOUT_WIFI, ap, false, s.pal)
+                }
+            } else if slug == "bluetooth" {
+                draw_tray_icon(mut v, "tr_bt", "󰂯", POPOUT_BLUETOOTH, ap, false, s.pal)
+            } else if slug == "display" {
+                draw_tray_icon(mut v, "tr_dsp", "󰍹", POPOUT_DISPLAY, ap, false, s.pal)
+            } else if slug == "audio" {
+                let aud_glyph = if s.volume.muted { "󰖁" } else { "󰕾" }
+                draw_tray_icon(mut v, "tr_aud", aud_glyph, POPOUT_AUDIO, ap, s.volume.muted, s.pal)
+            } else if slug == "battery" {
+                if s.battery.present {
+                    draw_tray_icon(mut v, "tr_bat", battery_icon(s.battery), POPOUT_BATTERY, ap, battery_is_urgent(s.battery), s.pal)
+                }
+            }
+        }
+        bi += 1u64
     }
 }
 
 pub fn draw_bar(s: BarState, mut v: ui.View<Msg>) {
+    let pad_y: f32 = if s.window_mode { 4.0 } else { 2.0 }
     let bar_bg = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 2.0),
+        pad: ui.Insets.xy(10.0, pad_y),
         bg: .Some(ui.Color.with_alpha(s.pal.bg, s.pal.inactive_opacity)),
     })
     let pill_st = v.style(ui.Style {
@@ -1232,92 +1822,155 @@ pub fn draw_bar(s: BarState, mut v: ui.View<Msg>) {
         bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.06)),
         hover_bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.14)),
     })
-    let fg_st = v.style(ui.Style { color: .Some(s.pal.fg), font: ui.Font { face: theme.FACE_BOLD, size_pt: 10.0 } })
-    let muted_st = v.style(ui.Style { color: .Some(s.pal.muted), font: ui.Font { face: theme.FACE_REGULAR, size_pt: 9.5 } })
-    let green_st = v.style(ui.Style { color: .Some(s.pal.green), font: ui.Font { face: theme.FACE_BOLD, size_pt: 9.5 } })
+    let fg_st = v.style(theme.text_style(s.pal.fg, theme.TYPE_BODY, true))
+    let muted_st = v.style(theme.muted_style(s.pal, theme.TYPE_BODY))
+    let green_st = v.style(theme.text_style(s.pal.green, theme.TYPE_BODY, true))
 
-    v.row_rev("bar_root", s.ui_rev, ui.Box { style: bar_bg, w: .Fill, h: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-        // Left: BTC + SPCX (clickable -> opens candlestick + holdings + news popout!)
-        v.row("bar_left", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            let ap0 = s.ctrl.active_popout
-            if s.btc.ok { draw_stock_pill(mut v, "stk_btc", s.btc, POPOUT_BTC, ap0, s.pal) }
-            if s.spcx.ok { draw_stock_pill(mut v, "stk_spcx", s.spcx, POPOUT_SPCX, ap0, s.pal) }
-        }
+    if s.window_mode {
+        let tray_count = count_visible_tray_icons(s)
+        v.row_rev("bar_root", s.ui_rev, ui.Box { style: bar_bg, w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            draw_taskbar_left(mut v, s, tray_count)
 
-        // Center: All 9 Tray Icons matching legacy bar order (click toggles floating popout panel!)
-        v.row("bar_center", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            let ap = s.ctrl.active_popout
-            draw_tray_icon(mut v, "tr_stm", "󰓓", POPOUT_STEAM, ap, false, s.pal)
-            draw_tray_icon(mut v, "tr_cs", "󰋼", POPOUT_EVOSYNC, ap, s.evosync.paused, s.pal)
-            draw_tray_icon(mut v, "tr_wt", "󰿎", POPOUT_WATCH, ap, false, s.pal)
-            draw_tray_icon(mut v, "tr_gh", "", POPOUT_GITHUB, ap, s.github.dirty_repos.len() > 0u64, s.pal)
-            draw_tray_icon(mut v, "tr_sec", "󰒃", POPOUT_SECMON, ap, s.secmon.severe_count > 0, s.pal)
-            draw_tray_icon(mut v, "tr_net", "󰈀", POPOUT_NETWORK, ap, false, s.pal)
-            draw_tray_icon(mut v, "tr_bt", "󰂯", POPOUT_BLUETOOTH, ap, false, s.pal)
-            draw_tray_icon(mut v, "tr_dsp", "󰍹", POPOUT_DISPLAY, ap, false, s.pal)
-            let aud_glyph = if s.volume.muted { "󰖁" } else { "󰕾" }
-            draw_tray_icon(mut v, "tr_aud", aud_glyph, POPOUT_AUDIO, ap, s.volume.muted, s.pal)
-        }
-
-        // Right: Now Playing mini pill + Temp/Weather pill + Clock
-        v.row("bar_right", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            if s.now_playing.connected && s.now_playing.title.len() > 0u64 {
-                let icon = if s.now_playing.playing { "▶" } else { "⏸" }
-                let np_pill_st = if s.ctrl.active_popout == POPOUT_NOWPLAYING {
-                    v.style(ui.Style {
-                        pad: ui.Insets.xy(8.0, 2.0),
-                        radius: 6.0,
-                        bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
-                    })
-                } else {
-                    pill_st
+            // Right: Enabled tray icons + Weather + Clock
+            v.row("bar_win_right", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.row("tb_tray", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    draw_tray_icons(mut v, s)
                 }
-                v.row("np_mini", ui.Box { style: np_pill_st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                    v.on_click(Msg.TogglePopout { id: POPOUT_NOWPLAYING })
-                    v.text("ic", icon, if s.now_playing.playing { green_st } else { muted_st })
-                    v.text("tr", s.now_playing.title.clone(), fg_st)
+                if !is_bar_item_hidden(s.bar_hidden, "weather") {
+                    let w_txt = if s.weather.ok { "${s.weather.temp_c}°C" } else { "--°C" }
+                    let w_pill_st = if s.ctrl.active_popout == POPOUT_WEATHER {
+                        v.style(ui.Style {
+                            pad: ui.Insets.xy(8.0, 4.0),
+                            radius: 6.0,
+                            bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
+                        })
+                    } else {
+                        v.style(ui.Style {
+                            pad: ui.Insets.xy(8.0, 4.0),
+                            radius: 6.0,
+                            bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.06)),
+                            hover_bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.14)),
+                        })
+                    }
+                    v.row("wx_pill", ui.Box { style: w_pill_st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        v.on_click(Msg.TogglePopout { id: POPOUT_WEATHER })
+                        v.text("wt", w_txt, fg_st)
+                    }
+                }
+                if !is_bar_item_hidden(s.bar_hidden, "clock") {
+                    let c_pill_st = if s.ctrl.active_popout == POPOUT_CALENDAR {
+                        v.style(ui.Style {
+                            pad: ui.Insets.xy(8.0, 4.0),
+                            radius: 6.0,
+                            bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
+                        })
+                    } else {
+                        v.style(ui.Style {
+                            pad: ui.Insets.xy(8.0, 4.0),
+                            radius: 6.0,
+                            bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.06)),
+                            hover_bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.14)),
+                        })
+                    }
+                    v.row("clk_pill", ui.Box { style: c_pill_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                        v.on_click(Msg.TogglePopout { id: POPOUT_CALENDAR })
+                        v.text("clk", s.clock_text.clone(), fg_st)
+                    }
                 }
             }
-            let w_txt = if s.weather.ok { "${s.weather.temp_c}°C" } else { "--°C" }
-            let w_pill_st = if s.ctrl.active_popout == POPOUT_WEATHER {
-                v.style(ui.Style {
-                    pad: ui.Insets.xy(8.0, 2.0),
-                    radius: 6.0,
-                    bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
-                })
-            } else {
-                pill_st
+        }
+        return
+    }
+
+    v.row_rev("bar_root", s.ui_rev, ui.Box { style: bar_bg, w: .Fill, h: .Fill }) { mut v =>
+        v.stack("bar_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // Sides: Left (BTC + SPCX) and Right (Now Playing, Weather, Clock)
+            v.row("bar_sides", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                // Left: BTC + SPCX (clickable -> opens candlestick + holdings + news popout!)
+                v.row("bar_left", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    let ap0 = s.ctrl.active_popout
+                    if s.btc.ok && !is_bar_item_hidden(s.bar_hidden, "btc") { draw_stock_pill(mut v, "stk_btc", s.btc, POPOUT_BTC, ap0, s.pal) }
+                    if s.spcx.ok && !is_bar_item_hidden(s.bar_hidden, "spcx") { draw_stock_pill(mut v, "stk_spcx", s.spcx, POPOUT_SPCX, ap0, s.pal) }
+                }
+
+                // Right: Now Playing mini pill + Temp/Weather pill + Clock
+                v.row("bar_right", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    if !is_bar_item_hidden(s.bar_hidden, "nowplaying") && s.now_playing.connected && s.now_playing.title.len() > 0u64 {
+                        let icon = if s.now_playing.playing { "▶" } else { "⏸" }
+                        let np_pill_st = if s.ctrl.active_popout == POPOUT_NOWPLAYING {
+                            v.style(ui.Style {
+                                pad: ui.Insets.xy(8.0, 2.0),
+                                radius: 6.0,
+                                bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
+                            })
+                        } else {
+                            pill_st
+                        }
+                        v.row("np_mini", ui.Box { style: np_pill_st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                            v.on_click(Msg.TogglePopout { id: POPOUT_NOWPLAYING })
+                            v.text("ic", icon, if s.now_playing.playing { green_st } else { muted_st })
+                            v.text("tr", s.now_playing.title.clone(), fg_st)
+                        }
+                    }
+                    if !is_bar_item_hidden(s.bar_hidden, "weather") {
+                        let w_txt = if s.weather.ok { "${s.weather.temp_c}°C" } else { "--°C" }
+                        let w_pill_st = if s.ctrl.active_popout == POPOUT_WEATHER {
+                            v.style(ui.Style {
+                                pad: ui.Insets.xy(8.0, 2.0),
+                                radius: 6.0,
+                                bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
+                            })
+                        } else {
+                            pill_st
+                        }
+                        v.row("wx_pill", ui.Box { style: w_pill_st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            v.on_click(Msg.TogglePopout { id: POPOUT_WEATHER })
+                            v.text("wt", w_txt, fg_st)
+                        }
+                    }
+                    if !is_bar_item_hidden(s.bar_hidden, "clock") {
+                        let c_pill_st = if s.ctrl.active_popout == POPOUT_CALENDAR {
+                            v.style(ui.Style {
+                                pad: ui.Insets.xy(8.0, 2.0),
+                                radius: 6.0,
+                                bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
+                            })
+                        } else {
+                            pill_st
+                        }
+                        v.row("clk_pill", ui.Box { style: c_pill_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                            v.on_click(Msg.TogglePopout { id: POPOUT_CALENDAR })
+                            v.text("clk", s.clock_text.clone(), fg_st)
+                        }
+                    }
+                }
             }
-            v.row("wx_pill", ui.Box { style: w_pill_st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                v.on_click(Msg.TogglePopout { id: POPOUT_WEATHER })
-                v.text("wt", w_txt, fg_st)
-            }
-            let c_pill_st = if s.ctrl.active_popout == POPOUT_CALENDAR {
-                v.style(ui.Style {
-                    pad: ui.Insets.xy(8.0, 2.0),
-                    radius: 6.0,
-                    bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
-                })
-            } else {
-                pill_st
-            }
-            v.row("clk_pill", ui.Box { style: c_pill_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
-                v.on_click(Msg.TogglePopout { id: POPOUT_CALENDAR })
-                v.text("clk", s.clock_text.clone(), fg_st)
+
+            // Center: Always pinned to the exact horizontal center of the screen
+            v.row("bar_center_wrap", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                v.row("bar_center", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    draw_tray_icons(mut v, s)
+                }
             }
         }
     }
 }
 
-priv fn open_popout_window(pw: f32, ph: f32, pos: str, out_idx: Option<u32>, anchor_x: i64, mon_w: i64) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+@budget(max_heap_allocs: 0)
+priv fn bar_height_for(window_mode: bool) -> f32 {
+    if window_mode { theme.BAR_HEIGHT_WIN } else { theme.BAR_HEIGHT }
+}
+
+priv fn open_popout_window(pw: f32, ph: f32, bar_h: f32, pos: str, out_idx: Option<u32>, anchor_x: i64, mon_w: i64) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
     let pwi = pw.to_i64()
     let raw_left = anchor_x - (pwi / 2)
     let max_left = if mon_w > pwi + 10 { mon_w - pwi - 10 } else { 10 }
     let clamped_left = if raw_left < 10 { 10 } else if raw_left > max_left { max_left } else { raw_left }
+    let pop_margin: i32 = bar_h.to_i32() + 6
     let opts = if pos == "top" {
         ui.WaylandOptions {
             layer: .Some(.Overlay),
-            top: .Some(theme.POPOUT_MARGIN),
+            top: .Some(pop_margin),
             left: .Some(clamped_left.to_i32()),
             exclusive_zone: -1,
             keyboard: .OnDemand,
@@ -1326,7 +1979,7 @@ priv fn open_popout_window(pw: f32, ph: f32, pos: str, out_idx: Option<u32>, anc
     } else {
         ui.WaylandOptions {
             layer: .Some(.Overlay),
-            bottom: .Some(theme.POPOUT_MARGIN),
+            bottom: .Some(pop_margin),
             left: .Some(clamped_left.to_i32()),
             exclusive_zone: -1,
             keyboard: .OnDemand,
@@ -1340,9 +1993,9 @@ priv fn open_popout_window(pw: f32, ph: f32, pos: str, out_idx: Option<u32>, anc
     w
 }
 
-priv fn open_dismiss_scrim_window(mw: f32, mh: f32, pos: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
-    let top_m: i32 = if pos == "top" { theme.BAR_HEIGHT.to_i32() } else { 0 }
-    let bot_m: i32 = if pos == "top" { 0 } else { theme.BAR_HEIGHT.to_i32() }
+priv fn open_dismiss_scrim_window(mw: f32, mh: f32, bar_h: f32, pos: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    let top_m: i32 = if pos == "top" { bar_h.to_i32() } else { 0 }
+    let bot_m: i32 = if pos == "top" { 0 } else { bar_h.to_i32() }
     let opts = ui.WaylandOptions {
         layer: .Some(.Top),
         top: .Some(top_m),
@@ -1353,20 +2006,19 @@ priv fn open_dismiss_scrim_window(mw: f32, mh: f32, pos: str, out_idx: Option<u3
         keyboard: .None,
         output: out_idx,
     }
-    ui.Window.open_layer(mw, mh - theme.BAR_HEIGHT, "evo-popout-dismiss", .Dark, .OverlayHud { ignores_mouse: false }, opts)
+    ui.Window.open_layer(mw, mh - bar_h, "evo-popout-dismiss", .Dark, .OverlayHud { ignores_mouse: false }, opts)
 }
 
-priv fn open_bar_window(mw: f32, pos: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
-    let bar_h: f32 = theme.BAR_HEIGHT
+priv fn open_bar_window(mw: f32, bar_h: f32, pos: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
     let bar_opts = if pos == "top" {
         ui.WaylandOptions {
             layer: .Some(.Top), top: .Some(0), left: .Some(0), right: .Some(0),
-            exclusive_zone: theme.BAR_HEIGHT.to_i32(), keyboard: .None, output: out_idx,
+            exclusive_zone: bar_h.to_i32(), keyboard: .None, output: out_idx,
         }
     } else {
         ui.WaylandOptions {
             layer: .Some(.Top), bottom: .Some(0), left: .Some(0), right: .Some(0),
-            exclusive_zone: theme.BAR_HEIGHT.to_i32(), keyboard: .None, output: out_idx,
+            exclusive_zone: bar_h.to_i32(), keyboard: .None, output: out_idx,
         }
     }
     let w = ui.Window.open_layer(mw, bar_h, "evo-bar", .Dark, .FloatingPanel {}, bar_opts)
@@ -1432,6 +2084,38 @@ fn pump_bar(
     true
 }
 
+priv fn pop_last_utf8_char(s: str) -> str {
+    if s.len() == 0u64 { return "" }
+    let cut = s.len() - 1u64
+    while cut > 0u64 && (s.byte(cut) & 0xC0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    s[0u64..cut].clone()
+}
+
+priv fn append_codepoint(mut out: str, cp: i32) {
+    if cp < 32 || cp > 0x10FFFF { return }
+    let u = cp.to_u32()
+    let b: Vec<u8> = []
+    if u < 0x80u32 {
+        b.push(u.to_u8())
+    } else if u < 0x800u32 {
+        b.push((0xC0u32 | (u >> 6u32)).to_u8())
+        b.push((0x80u32 | (u & 0x3Fu32)).to_u8())
+    } else if u < 0x10000u32 {
+        b.push((0xE0u32 | (u >> 12u32)).to_u8())
+        b.push((0x80u32 | ((u >> 6u32) & 0x3Fu32)).to_u8())
+        b.push((0x80u32 | (u & 0x3Fu32)).to_u8())
+    } else {
+        b.push((0xF0u32 | (u >> 18u32)).to_u8())
+        b.push((0x80u32 | ((u >> 12u32) & 0x3Fu32)).to_u8())
+        b.push((0x80u32 | ((u >> 6u32) & 0x3Fu32)).to_u8())
+        b.push((0x80u32 | (u & 0x3Fu32)).to_u8())
+    }
+    let ch = try { std.bytes.to_str(b.view_of())? } catch { std.Malformed { .. } => "" }
+    out.push(ch)
+}
+
 fn pump_popout(
     mut win: ui.Window,
     mut sc: ui.Scene<Msg>,
@@ -1451,13 +2135,78 @@ fn pump_popout(
         if ev.kind == ui.engine.EV_FOCUS {
             s.pop_focused = true
         } else if ev.kind == ui.engine.EV_BLUR && s.pop_focused && !s.drag_active && !s.drag_ready {
+            s.wifi_prompt_ssid = ""
+            s.wifi_prompt_pass = ""
             let _ = s.ctrl.dismiss_popout()
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
             return false
         }
+        // Inline Wi-Fi password input handling
+        if s.ctrl.active_popout == POPOUT_WIFI && s.wifi_prompt_ssid.len() > 0u64
+            && (ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_TEXT) {
+            if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE {
+                s.wifi_prompt_ssid = ""
+                s.wifi_prompt_pass = ""
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                i += 1u64
+                continue
+            }
+            match win.event_input(ev, 0.0, 0.0) {
+                .Some(inp) => match inp {
+                    ui.Input.Commit { text, .. } => {
+                        if text.len() > 0u64 && s.wifi_prompt_pass.len() < 128u64 {
+                            let next = s.wifi_prompt_pass.clone()
+                            next.push(text)
+                            s.wifi_prompt_pass = next
+                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        }
+                    },
+                    ui.Input.Key { key, mods } => match key {
+                        ui.KeyIn.Escape => {
+                            s.wifi_prompt_ssid = ""
+                            s.wifi_prompt_pass = ""
+                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        },
+                        ui.KeyIn.Backspace => {
+                            s.wifi_prompt_pass = pop_last_utf8_char(s.wifi_prompt_pass)
+                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                        },
+                        ui.KeyIn.Enter => {
+                            s.pending_msgs.push(Msg.WifiSubmitPassword)
+                        },
+                        ui.KeyIn.Space => {
+                            if !mods.ctrl && !mods.cmd && !mods.opt && s.wifi_prompt_pass.len() < 128u64 {
+                                let next = s.wifi_prompt_pass.clone()
+                                next.push(" ")
+                                s.wifi_prompt_pass = next
+                                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                            }
+                        },
+                        ui.KeyIn.Char { ch } => {
+                            if mods.ctrl && (ch == 117u32 || ch == 85u32) {
+                                s.wifi_prompt_pass = ""
+                                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                            } else if !mods.ctrl && !mods.cmd && !mods.opt && ch >= 32u32 && ch < 0x110000u32 && s.wifi_prompt_pass.len() < 128u64 {
+                                let next = s.wifi_prompt_pass.clone()
+                                append_codepoint(mut next, ch.to_i32())
+                                s.wifi_prompt_pass = next
+                                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                            }
+                        },
+                        _ => {},
+                    },
+                    _ => {},
+                },
+                .None => {},
+            }
+            i += 1u64
+            continue
+        }
         if ev.kind == ui.engine.EV_QUIT || (ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE) {
             s.drag_active = false
             s.drag_ready = false
+            s.wifi_prompt_ssid = ""
+            s.wifi_prompt_pass = ""
             s.drop_preview = empty_drop_preview()
             s.drop_rev = s.drop_rev.wrapping_add(1u64)
             let _ = s.ctrl.dismiss_popout()
@@ -1849,6 +2598,52 @@ priv fn sync_watch_textures(mut win: ui.Window, mut s: BarState) needs { ui.Wind
     }
 }
 
+priv fn sync_taskbar_textures(mut win: ui.Window, mut s: BarState) needs { ui.WindowHost, BarFeed } {
+    if !win.is_open() || !s.window_mode { return }
+    let want: Vec<str> = []
+    let pi: u64 = 0u64
+    while pi < s.taskbar_pins.len() {
+        let ip = s.taskbar_pins[pi].icon_path.clone()
+        if ip.len() > 0u64 && !str_vec_contains(want, ip) {
+            want.push(ip)
+        }
+        pi += 1u64
+    }
+    let wi: u64 = 0u64
+    while wi < s.taskbar_windows.len() {
+        let ip = s.taskbar_windows[wi].icon_path.clone()
+        if ip.len() > 0u64 && !str_vec_contains(want, ip) {
+            want.push(ip)
+        }
+        wi += 1u64
+    }
+    let uploaded: u64 = 0u64
+    let changed = false
+    let i: u64 = 0u64
+    while i < want.len() && uploaded < 6u64 {
+        let ap = want[i].clone()
+        if !str_vec_contains(s.taskbar_tex_paths, ap) {
+            match BarFeed.read_bytes_optional(ap.clone()) {
+                .Some(raw) => match decode_icon_rgba(raw.view_of(), 32u32) {
+                    .Some(px) => {
+                        let tid = win.upload_image(px.view_of(), 32u64, 32u64)
+                        s.taskbar_tex_paths.push(ap)
+                        s.taskbar_tex_ids.push(tid)
+                        uploaded += 1u64
+                        changed = true
+                    },
+                    .None => {},
+                },
+                .None => {},
+            }
+        }
+        i += 1u64
+    }
+    if changed {
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    }
+}
+
 priv fn run_detached_panel(mut s: BarState, pid: u8) -> u8 needs { ui.WindowHost, BarFeed } {
     let _ = s.ctrl.toggle_popout(pid)
     refresh_popout_data(mut s, pid)
@@ -1927,12 +2722,22 @@ pub fn main() -> u8 {
             return 1u8
         }
 
-        let out_name = std.sys.Env.var("EVO_BAR_OUTPUT") ?? "HDMI-A-1"
-        let pos = std.sys.Env.var("EVO_BAR_POS") ?? "bottom"
-        s.bar_output = out_name.clone()
-        s.bar_pos = pos.clone()
-        let out_idx = sys.wl_output_index(out_name)
+        let env_out = std.sys.Env.var("EVO_BAR_OUTPUT") ?? ""
+        let out_name = if env_out.len() > 0u64 {
+            env_out
+        } else if s.bar_output.len() > 0u64 {
+            s.bar_output.clone()
+        } else {
+            first_connected_monitor(s.monitors)
+        }
+        let env_pos = std.sys.Env.var("EVO_BAR_POS") ?? ""
+        let pos = if env_pos == "top" || env_pos == "bottom" {
+            env_pos
+        } else {
+            s.bar_pos.clone()
+        }
         let mrects = parse_monitor_rects(BarFeed.query_hypr_monitors())
+        let found_mon = false
         let mi: u64 = 0u64
         while mi < mrects.len() {
             if mrects[mi].name == out_name {
@@ -1940,12 +2745,24 @@ pub fn main() -> u8 {
                 s.bar_mon_w = mrects[mi].w
                 s.bar_mon_h = mrects[mi].h
                 s.popout_anchor_x = mrects[mi].w / 2
+                found_mon = true
                 break
             }
             mi += 1u64
         }
-        let bar_h: f32 = theme.BAR_HEIGHT
-        let bar_win = open_bar_window(s.bar_mon_w.to_f32(), pos, out_idx)
+        if !found_mon && mrects.len() > 0u64 {
+            out_name = mrects[0].name.clone()
+            s.bar_mon_x = mrects[0].x
+            s.bar_mon_w = mrects[0].w
+            s.bar_mon_h = mrects[0].h
+            s.popout_anchor_x = mrects[0].w / 2
+        }
+        s.bar_output = out_name.clone()
+        s.bar_pos = pos.clone()
+        let out_idx = sys.wl_output_index(out_name)
+        let active_window_mode = s.window_mode
+        let bar_h: f32 = bar_height_for(active_window_mode)
+        let bar_win = open_bar_window(s.bar_mon_w.to_f32(), bar_h, pos, out_idx)
         if !bar_win.is_open() { return 1u8 }
         defer bar_win.close()
 
@@ -1964,6 +2781,9 @@ pub fn main() -> u8 {
         let pop_win = ui.Window.headless(.Dark)
         let pop_scene = ui.Scene.open<Msg>(2048u64, 430.0, 310.0)
         let opened_popout: u8 = POPOUT_NONE
+        let pop_open_w: f32 = 0.0
+        let pop_open_h: f32 = 0.0
+        let pop_meas_rev: u64 = 0u64
         let drop_win = ui.Window.headless(.Dark)
         let drop_scene = ui.Scene.open<Msg>(256u64, 2560.0, 1440.0)
         let drop_mon: str = ""
@@ -1987,12 +2807,13 @@ pub fn main() -> u8 {
         }
 
         let last_tick_ns = std.sys.Clock.now()
+        let last_taskbar_ns = last_tick_ns
         let last_bar_rev: u64 = 0u64
         let last_pop_rev: u64 = 0u64
 
         while bar_win.is_open() && !s.quit {
-            // Reconcile bar monitor / top-vs-bottom placement live from Display panel
-            if active_bar_out != s.bar_output || active_bar_pos != s.bar_pos {
+            // Reconcile bar monitor / top-vs-bottom placement / windowMode height live
+            if active_bar_out != s.bar_output || active_bar_pos != s.bar_pos || active_window_mode != s.window_mode {
                 if opened_popout != POPOUT_NONE && pop_win.is_open() {
                     pop_win.close()
                     opened_popout = POPOUT_NONE
@@ -2003,8 +2824,12 @@ pub fn main() -> u8 {
                 }
                 let _ = s.ctrl.dismiss_popout()
                 bar_win.close()
+                s.taskbar_tex_paths = []
+                s.taskbar_tex_ids = []
                 active_bar_out = s.bar_output.clone()
                 active_bar_pos = s.bar_pos.clone()
+                active_window_mode = s.window_mode
+                bar_h = bar_height_for(active_window_mode)
                 out_idx = sys.wl_output_index(active_bar_out)
                 let mr2 = parse_monitor_rects(BarFeed.query_hypr_monitors())
                 let k2: u64 = 0u64
@@ -2018,9 +2843,16 @@ pub fn main() -> u8 {
                     }
                     k2 += 1u64
                 }
-                bar_win = open_bar_window(s.bar_mon_w.to_f32(), active_bar_pos, out_idx)
+                bar_win = open_bar_window(s.bar_mon_w.to_f32(), bar_h, active_bar_pos, out_idx)
                 bar_scene = ui.Scene.open<Msg>(1024u64, s.bar_mon_w.to_f32(), bar_h)
+                if active_window_mode {
+                    refresh_taskbar_windows(mut s)
+                }
                 s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+
+            if s.window_mode && bar_win.is_open() {
+                sync_taskbar_textures(mut bar_win, mut s)
             }
 
             // Reconcile on-demand layer-shell popout window + click-outside dismiss scrim
@@ -2028,6 +2860,8 @@ pub fn main() -> u8 {
                 s.drag_active = false
                 s.drag_ready = false
                 s.pop_focused = false
+                s.wifi_prompt_ssid = ""
+                s.wifi_prompt_pass = ""
                 s.drop_preview = empty_drop_preview()
                 if opened_popout != POPOUT_NONE && pop_win.is_open() {
                     pop_win.close()
@@ -2055,7 +2889,7 @@ pub fn main() -> u8 {
                 last_pop_rev = 0u64
                 if opened_popout != POPOUT_NONE {
                     // Open transparent click-catcher scrim FIRST so pop_win stacks ABOVE it
-                    dismiss_win = open_dismiss_scrim_window(s.bar_mon_w.to_f32(), s.bar_mon_h.to_f32(), active_bar_pos, out_idx)
+                    dismiss_win = open_dismiss_scrim_window(s.bar_mon_w.to_f32(), s.bar_mon_h.to_f32(), bar_h, active_bar_pos, out_idx)
                     dismiss_scene = ui.Scene.open<Msg>(64u64, s.bar_mon_w.to_f32(), s.bar_mon_h.to_f32() - bar_h)
                     dismiss_open = dismiss_win.is_open()
                     let (pw, ph0) = measure_popout_size_live(opened_popout, s, bar_win.host_text())
@@ -2066,8 +2900,50 @@ pub fn main() -> u8 {
                     } else {
                         ph0
                     }
-                    pop_win = open_popout_window(pw, ph, active_bar_pos, out_idx, s.popout_anchor_x, s.bar_mon_w)
+                    pop_win = open_popout_window(pw, ph, bar_h, active_bar_pos, out_idx, s.popout_anchor_x, s.bar_mon_w)
                     pop_scene = ui.Scene.open<Msg>(4096u64, pw, ph)
+                    pop_open_w = pw
+                    pop_open_h = ph
+                    pop_meas_rev = s.ui_rev
+                } else {
+                    pop_open_w = 0.0
+                    pop_open_h = 0.0
+                    pop_meas_rev = 0u64
+                }
+            } else if opened_popout != POPOUT_NONE && pop_win.is_open() && pop_meas_rev != s.ui_rev && !s.drag_active && !s.drag_ready {
+                pop_meas_rev = s.ui_rev
+                let (nw, nh0) = measure_popout_size_live(opened_popout, s, bar_win.host_text())
+                let nh = if opened_popout == POPOUT_EVOSYNC {
+                    let avail_h = if s.bar_mon_h > 160 { s.bar_mon_h.to_f32() - bar_h - 48.0 } else { 680.0 }
+                    let cap_h = if avail_h > 720.0 { 720.0 } else { avail_h }
+                    if cap_h > nh0 { cap_h } else { nh0 }
+                } else {
+                    nh0
+                }
+                let dw = if nw > pop_open_w { nw - pop_open_w } else { pop_open_w - nw }
+                let dh = if nh > pop_open_h { nh - pop_open_h } else { pop_open_h - nh }
+                if dw > 1.5 || dh > 1.5 {
+                    pop_win.close()
+                    s.radar_img = .None
+                    s.radar_img_time = -1
+                    s.radar_img_aspect = 0
+                    s.np_cover_img = .None
+                    s.np_cover_path = ""
+                    s.hist_imgs = []
+                    s.hist_img_paths = []
+                    s.steam_imgs = []
+                    s.steam_img_paths = []
+                    s.watch_imgs = []
+                    s.watch_img_paths = []
+                    s.watch_img_view = ""
+                    s.watch_tex_paths = []
+                    s.watch_tex_ids = []
+                    s.watch_thumbs_pending = false
+                    pop_win = open_popout_window(nw, nh, bar_h, active_bar_pos, out_idx, s.popout_anchor_x, s.bar_mon_w)
+                    pop_scene = ui.Scene.open<Msg>(4096u64, nw, nh)
+                    pop_open_w = nw
+                    pop_open_h = nh
+                    last_pop_rev = 0u64
                 }
             }
             if opened_popout == POPOUT_WEATHER && pop_win.is_open() {
@@ -2157,15 +3033,19 @@ pub fn main() -> u8 {
                 prewarm_watch_rgba(mut s, 4u64)
             }
 
-            // Poll events (4ms while streaming thumbnails, 20ms when popout open, 250ms idle)
-            let wait_ms: u64 = if s.watch_thumbs_pending { 4u64 } else if opened_popout != POPOUT_NONE { 20u64 } else { 250u64 }
+            // Poll events (4ms while streaming thumbnails, 20ms when popout open, 120ms in window mode, 250ms idle)
+            let wait_ms: u64 = if s.watch_thumbs_pending { 4u64 } else if opened_popout != POPOUT_NONE { 20u64 } else if s.window_mode { 120u64 } else { 250u64 }
             let _ = pump_bar(mut bar_win, mut bar_scene, mut s, if opened_popout != POPOUT_NONE { 0u64 } else { wait_ms })
             if opened_popout != POPOUT_NONE && pop_win.is_open() {
                 let _ = pump_popout(mut pop_win, mut pop_scene, mut s, wait_ms)
             }
 
-            // 1-second live telemetry tick
+            // 500ms taskbar window poll in Windows mode + 1-second live telemetry tick
             let now_ns = std.sys.Clock.now()
+            if s.window_mode && now_ns >= last_taskbar_ns && (now_ns - last_taskbar_ns) >= 500000000u64 {
+                last_taskbar_ns = now_ns
+                refresh_taskbar_windows(mut s)
+            }
             if now_ns >= last_tick_ns && (now_ns - last_tick_ns) >= 1000000000u64 {
                 last_tick_ns = now_ns
                 refresh_bar(mut s)

@@ -332,7 +332,19 @@ priv layer FakeBarFeed: BarFeed {
     fn play_track(_path: str) {}
     fn query_hypr_ws() -> (str, str) { ("{\"id\":10}", "[{\"id\":1},{\"id\":2},{\"id\":10}]") }
     fn query_hypr_monitors() -> str { "[{\"name\":\"HDMI-A-1\",\"width\":2560,\"height\":1440,\"refreshRate\":60.0,\"scale\":1.0,\"focused\":true,\"disabled\":false}]" }
-    fn query_hypr_clients() -> str { "[]" }
+    fn query_hypr_clients() -> str { "[{\"address\":\"0x101\",\"mapped\":true,\"class\":\"brave-browser\",\"title\":\"Docs — Brave\",\"workspace\":{\"id\":10,\"name\":\"10\"}},{\"address\":\"0x102\",\"mapped\":true,\"class\":\"com.mitchellh.ghostty\",\"title\":\"nvim\",\"workspace\":{\"id\":-99,\"name\":\"special:minimized\"}}]" }
+    fn query_hypr_activewindow() -> str { "{\"address\":\"0x101\",\"class\":\"brave-browser\",\"title\":\"Docs — Brave\"}" }
+    fn taskbar_click_window(_address: str, _focused: bool, _minimized: bool, _active_ws: u8) {}
+    fn taskbar_focus_window(_address: str, _active_ws: u8) {}
+    fn taskbar_toggle_start(_home: str) {}
+    fn taskbar_launch_pin(_id: str, _exec_cmd: str, _terminal: bool) {}
+    fn load_taskbar_assets(_home: str, _config_dir: str, _evoshell_root: str) -> (Vec<DesktopEntryLite>, Vec<TaskbarPin>, str, str) {
+        let pins: Vec<TaskbarPin> = [
+            TaskbarPin { id: "brave-browser", name: "Brave", app_class: "brave-browser", exec_cmd: "brave", icon_name: "brave-desktop", icon_path: "", terminal: false },
+            TaskbarPin { id: "com.mitchellh.ghostty", name: "Ghostty", app_class: "com.mitchellh.ghostty", exec_cmd: "ghostty", icon_name: "com.mitchellh.ghostty", icon_path: "", terminal: false },
+        ]
+        ([], pins, "", "")
+    }
     fn switch_workspace(_ws: u8) {}
     fn focus_monitor(_name: str) {}
     fn query_wpctl_volume() -> str { "Volume: 0.40" }
@@ -355,6 +367,40 @@ priv layer FakeBarFeed: BarFeed {
     fn query_bluetooth(_evoshell_root: str) -> (str, str, str, str) { ("Device AA:BB:CC:DD:EE:FF Sony\n", "", "Powered: yes\n", "") }
     fn set_bluetooth_power(_on: bool) {}
     fn toggle_bt_device(_mac: str, _connect: bool) {}
+    fn query_battery() -> BatterySnapshot {
+        parse_battery_sysfs(BatterySysfsRaw {
+            device_name: "BAT0",
+            present: "1",
+            capacity: "78",
+            status: "Discharging",
+            power_now: "12500000",
+            energy_now: "37500000",
+            energy_full: "48000000",
+            energy_full_design: "52000000",
+            charge_now: "",
+            charge_full: "",
+            charge_full_design: "",
+            current_now: "",
+            voltage_now: "",
+            cycle_count: "145",
+            ac_online: false,
+            power_profile: "balanced",
+        })
+    }
+    fn set_power_profile(_profile: str) {}
+    fn query_wifi() -> WifiSnapshot {
+        parse_wifi_nmcli(
+            "enabled\n",
+            "wlan0:wifi:connected:Studio5G\n",
+            "*:Studio5G:82:5180 MHz:WPA2\n :GuestNet:58:2437 MHz:WPA2\n :CafeOpen:36:2412 MHz:--\n",
+            "IP4.ADDRESS[1]:192.168.1.42/24\n",
+            "Studio5G:802-11-wireless\n",
+        )
+    }
+    fn set_wifi_radio(_on: bool) {}
+    fn wifi_rescan() {}
+    fn wifi_connect(_ssid: str, _password: str) {}
+    fn wifi_disconnect(_device: str) {}
     fn save_shell_placement(_config_dir: str, _bar_out: str, _bar_pos: str, _notif_out: str, _notif_pos: str, _notif_align: str) {}
     fn fetch_open_meteo(_lat: f64, _lon: f64) -> str {
         "{\"current\":{\"temperature_2m\":12.1,\"apparent_temperature\":9.2,\"relative_humidity_2m\":84,\"wind_speed_10m\":20.8,\"weather_code\":3,\"is_day\":1},\"daily\":{\"time\":[\"2026-12-24\",\"2026-12-25\",\"2026-12-26\",\"2026-12-27\"],\"weather_code\":[3,3,61,3],\"temperature_2m_max\":[12.0,13.1,11.8,9.0],\"temperature_2m_min\":[6.0,11.9,5.1,3.2],\"sunrise\":[\"2026-12-24T08:17\"],\"sunset\":[\"2026-12-24T15:53\"]}}"
@@ -369,7 +415,136 @@ priv layer FakeBarFeed: BarFeed {
     fn toggle_player() {}
 }
 
-test "property-based layout audit: bar + all 14 popout panels pass lint_layout_frame" {
+test "TaskbarWindow parsing, stable reconciliation, and drag reorder" {
+    assert parse_window_mode("{\"windowMode\":true,\"rounding\":7}")
+    assert !parse_window_mode("{\"windowMode\":false}")
+    assert !parse_window_mode("")
+    assert !parse_window_mode("{bad")
+
+    let mons = parse_hypr_monitors(
+        "[{\"name\":\"DP-2\",\"disabled\":true},{\"name\":\"eDP-1\",\"disabled\":false,\"width\":1920,\"height\":1200,\"scale\":1.0}]",
+        "[]",
+    )
+    assert first_connected_monitor(mons) == "eDP-1"
+    assert first_connected_monitor([]) == ""
+
+    let clients_j = "[{\"address\":\"55a1\",\"mapped\":true,\"class\":\"brave-browser\",\"title\":\"Tab A\",\"workspace\":{\"id\":1,\"name\":\"1\"}},{\"address\":\"0x55a2\",\"mapped\":true,\"class\":\"com.mitchellh.ghostty\",\"title\":\"Shell\",\"workspace\":{\"id\":-99,\"name\":\"special:minimized\"}},{\"address\":\"0x55a3\",\"mapped\":true,\"class\":\"org.quickshell\",\"title\":\"QS\",\"workspace\":{\"id\":1,\"name\":\"1\"}},{\"address\":\"0x55a4\",\"mapped\":true,\"class\":\"com.mitchellh.ghostty\",\"title\":\"Quake\",\"workspace\":{\"id\":-98,\"name\":\"special:qconsole\"}},{\"address\":\"0x55a5\",\"mapped\":true,\"class\":\"thunar\",\"title\":\"Files\",\"workspace\":{\"id\":1,\"name\":\"1\"}}]"
+    let active_j = "{\"address\":\"0x55a1\"}"
+    let wins = parse_hypr_taskbar_windows(clients_j, active_j, [], [], "", "")
+    assert wins.len() == 3u64
+    assert wins[0].address == "0x55a1" && wins[0].focused && !wins[0].minimized
+    assert wins[1].address == "0x55a2" && !wins[1].focused && wins[1].minimized
+    assert wins[2].address == "0x55a5" && !wins[2].focused && !wins[2].minimized
+
+    // Drag reorder: move third tab to index 0
+    assert reorder_taskbar_window(mut wins, "0x55a5", 0u64)
+    assert wins[0].address == "0x55a5" && wins[1].address == "0x55a1" && wins[2].address == "0x55a2"
+    // No-op when moving to current index or missing address
+    assert !reorder_taskbar_window(mut wins, "0x55a5", 0u64)
+    assert !reorder_taskbar_window(mut wins, "0xdead", 1u64)
+
+    // Reconcile after title update, closing 0x55a2, and opening 0x55a9: dragged order MUST survive!
+    let next_j = "[{\"address\":\"0x55a1\",\"mapped\":true,\"class\":\"brave-browser\",\"title\":\"Tab A (Spinner)\",\"workspace\":{\"id\":1,\"name\":\"1\"}},{\"address\":\"0x55a5\",\"mapped\":true,\"class\":\"thunar\",\"title\":\"Downloads\",\"workspace\":{\"id\":1,\"name\":\"1\"}},{\"address\":\"0x55a9\",\"mapped\":true,\"class\":\"obsidian\",\"title\":\"Notes\",\"workspace\":{\"id\":1,\"name\":\"1\"}}]"
+    let next_raw = parse_hypr_taskbar_windows(next_j, "{\"address\":\"0x55a5\"}", [], [], "", "")
+    let merged = reconcile_taskbar_windows(wins, next_raw)
+    assert merged.len() == 3u64
+    assert merged[0].address == "0x55a5" && merged[0].title == "Downloads" && merged[0].focused
+    assert merged[1].address == "0x55a1" && merged[1].title == "Tab A (Spinner)" && !merged[1].focused
+    assert merged[2].address == "0x55a9" && merged[2].title == "Notes"
+}
+
+test "BatterySnapshot sysfs parsing covers discharging, charging, charge-based, and desktop hosts" {
+    let absent = parse_battery_sysfs(BatterySysfsRaw {
+        device_name: "", present: "", capacity: "", status: "", power_now: "",
+        energy_now: "", energy_full: "", energy_full_design: "",
+        charge_now: "", charge_full: "", charge_full_design: "",
+        current_now: "", voltage_now: "", cycle_count: "",
+        ac_online: false, power_profile: "",
+    })
+    assert !absent.present && !battery_is_urgent(absent) && battery_icon(absent) == "󰂑"
+
+    let dis = parse_battery_sysfs(BatterySysfsRaw {
+        device_name: "BAT0", present: "1", capacity: "12", status: "Discharging",
+        power_now: "12500000", energy_now: "6250000", energy_full: "45000000", energy_full_design: "50000000",
+        charge_now: "", charge_full: "", charge_full_design: "",
+        current_now: "", voltage_now: "", cycle_count: "128",
+        ac_online: false, power_profile: "power-saver",
+    })
+    assert dis.present && dis.capacity == 12 && dis.power_watts_tenths == 125
+    assert dis.minutes_remaining == 30 && dis.health_pct == 90 && dis.cycle_count == 128
+    assert dis.power_profile == "power-saver"
+    assert battery_is_urgent(dis) && battery_icon(dis) == "󰂃"
+    assert format_battery_watts(dis.power_watts_tenths) == "12.5 W"
+    assert format_battery_duration(dis.minutes_remaining) == "30m"
+
+    let chg = parse_battery_sysfs(BatterySysfsRaw {
+        device_name: "BAT0", present: "1", capacity: "10", status: "Charging",
+        power_now: "20000000", energy_now: "5000000", energy_full: "50000000", energy_full_design: "50000000",
+        charge_now: "", charge_full: "", charge_full_design: "",
+        current_now: "", voltage_now: "", cycle_count: "10",
+        ac_online: true, power_profile: "performance",
+    })
+    assert chg.present && !battery_is_urgent(chg) && battery_is_charging(chg) && battery_icon(chg) == "󰂄"
+    assert chg.minutes_remaining == 135 && format_battery_duration(chg.minutes_remaining) == "2h 15m"
+
+    // Charge + voltage fallback (no energy_* / power_now files)
+    let chg_u = parse_battery_sysfs(BatterySysfsRaw {
+        device_name: "BAT1", present: "1", capacity: "", status: "Discharging",
+        power_now: "", energy_now: "", energy_full: "", energy_full_design: "",
+        charge_now: "2500000", charge_full: "5000000", charge_full_design: "5000000",
+        current_now: "1000000", voltage_now: "12000000", cycle_count: "42",
+        ac_online: false, power_profile: "balanced",
+    })
+    assert chg_u.present && chg_u.capacity == 50 && chg_u.power_watts_tenths == 120
+    assert chg_u.minutes_remaining == 150 && chg_u.health_pct == 100
+    assert format_battery_watts(chg_u.power_watts_tenths) == "12 W"
+
+    verify.property(.{ name: "battery_sysfs_fuzz", seed: 704u64, trials: 120u64 }) { mut t =>
+        let raw = t.ascii(48u64)
+        let b = parse_battery_sysfs(BatterySysfsRaw {
+            device_name: "BAT0", present: "1", capacity: raw.clone(), status: raw.clone(),
+            power_now: raw.clone(), energy_now: raw.clone(), energy_full: raw.clone(),
+            energy_full_design: raw.clone(), charge_now: raw.clone(), charge_full: raw.clone(),
+            charge_full_design: raw.clone(), current_now: raw.clone(), voltage_now: raw.clone(),
+            cycle_count: raw.clone(), ac_online: false, power_profile: raw,
+        })
+        b.capacity >= 0 && b.capacity <= 100 && b.minutes_remaining >= 0
+    }
+}
+
+test "WifiSnapshot nmcli parsing handles escaped colons, dedup, icons, and radio off" {
+    let parts = split_nmcli_terse_line("*:My\\:Home:84:5180 MHz:WPA2")
+    assert parts.len() == 5u64 && parts[0] == "*" && parts[1] == "My:Home" && parts[2] == "84"
+
+    let w = parse_wifi_nmcli(
+        "enabled\n",
+        "enp4s0:ethernet:connected:Wired\nwlan0:wifi:connected:My\\:Home\n",
+        "*:My\\:Home:84:5180 MHz:WPA2\n :My\\:Home:40:2437 MHz:WPA2\n :Office5G:62:5220 MHz:WPA2\n :Office5G:71:5220 MHz:WPA2\n :OpenCafe:30:2412 MHz:--\n",
+        "IP4.ADDRESS[1]:10.0.0.15/24\n",
+        "My\\:Home:802-11-wireless\nOffice5G:802-11-wireless\nWired:802-3-ethernet\n",
+    )
+    assert w.has_device && w.device == "wlan0" && w.radio_on
+    assert w.active_ssid == "My:Home" && w.active_signal == 84 && w.active_freq == "5180 MHz" && w.active_ip == "10.0.0.15"
+    assert w.networks.len() == 3u64
+    assert w.networks[0].ssid == "My:Home" && w.networks[0].active && w.networks[0].saved
+    assert w.networks[1].ssid == "Office5G" && w.networks[1].signal == 71 && w.networks[1].saved
+    assert w.networks[2].ssid == "OpenCafe" && w.networks[2].security == "Open" && !wifi_network_is_secured(w.networks[2].security)
+    assert wifi_icon(w) == "󰤨"
+
+    let w_off = parse_wifi_nmcli("disabled\n", "wlan0:wifi:unavailable:\n", "", "", "")
+    assert w_off.has_device && !w_off.radio_on && wifi_icon(w_off) == "󰤮"
+
+    let w_none = parse_wifi_nmcli("enabled\n", "enp4s0:ethernet:connected:Wired\n", "", "", "")
+    assert !w_none.has_device && wifi_icon(w_none) == "󰤮"
+
+    verify.property(.{ name: "wifi_nmcli_fuzz", seed: 705u64, trials: 120u64 }) { mut t =>
+        let raw = t.ascii(120u64)
+        let parsed = parse_wifi_nmcli(raw.clone(), "wlan0:wifi:connected:x\n", raw.clone(), raw.clone(), raw)
+        parsed.networks.len() <= 10u64 && parsed.active_signal >= 0 && parsed.active_signal <= 100
+    }
+}
+
+test "property-based layout audit: bar + all 16 popout panels pass lint_layout_frame" {
     provide { FakeBarFeed } {
         let p = config.Paths { home: "/tmp", evoshell_root: "/tmp", config_dir: "/tmp", state_dir: "/tmp", cache_dir: "/tmp", theme_dir: "/tmp" }
         let s = load_bar_state(p)
@@ -416,15 +591,61 @@ test "property-based layout audit: bar + all 14 popout panels pass lint_layout_f
             assert sh.quads > 0u64 && sh.runs > 0u64 && !bad
             pid += 1u8
         }
+        // Also audit Wi-Fi popout with inline password prompt open
+        let _ = s.ctrl.toggle_popout(POPOUT_WIFI)
+        s.wifi_prompt_ssid = "GuestNet"
+        s.wifi_prompt_pass = "secret123"
+        let (ww, wh) = measure_popout_size(POPOUT_WIFI, s)
+        let wsc = ui.Scene.open<Msg>(2048u64, ww, wh)
+        let wsh = ui.FakeShell {}
+        let _ = wsc.step_with(s, mut wsh, ui.OutlineText {}, draw_popout)
+        let wfind = ui.lint_layout_frame(wsc, ui.engine.FrameBuffers.new(), ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, ww, wh),
+            check_viewport_read: false,
+            check_text_below_6pt: true,
+        })
+        for wf in wfind {
+            match wf.rule {
+                .CanvasOverflow | .DuplicateSiblingKey | .TextBelow6pt | .ZeroSizeInteractive => { assert false },
+                _ => {},
+            }
+        }
+        s.wifi_prompt_ssid = ""
+        s.wifi_prompt_pass = ""
         let _ = s.ctrl.dismiss_popout()
 
         verify.property(.{ name: "bar_layout_audit", seed: 703u64, trials: 30u64 }) { mut t =>
             let w = t.uint_span(1280u64, 3840u64).to_f32()
-            let sc = ui.Scene.open<Msg>(1024u64, w, 28.0)
+            s.window_mode = false
+            let sc = ui.Scene.open<Msg>(1024u64, w, theme.BAR_HEIGHT)
             let sh = ui.FakeShell {}
             let _ = sc.step_with(s, mut sh, ui.OutlineText {}, draw_bar)
             let findings = ui.lint_layout_frame(sc, ui.engine.FrameBuffers.new(), ui.LayoutLintConfig {
-                viewport: ui.Rect.new(0.0, 0.0, w, 28.0),
+                viewport: ui.Rect.new(0.0, 0.0, w, theme.BAR_HEIGHT),
+                check_viewport_read: false,
+                check_text_below_6pt: true,
+            })
+            let bad = false
+            for f in findings {
+                match f.rule {
+                    .CanvasOverflow | .DuplicateSiblingKey | .TextBelow6pt | .ZeroSizeInteractive => { bad = true },
+                    _ => {},
+                }
+            }
+            sh.quads > 0u64 && sh.runs > 0u64 && !bad
+        }
+
+        // Windows-mode 42px taskbar layout audit across monitor widths
+        s.window_mode = true
+        refresh_taskbar_windows(mut s)
+        verify.property(.{ name: "bar_winmode_layout_audit", seed: 706u64, trials: 20u64 }) { mut t =>
+            let w = t.uint_span(1280u64, 3840u64).to_f32()
+            s.bar_mon_w = w.to_i64()
+            let sc = ui.Scene.open<Msg>(1024u64, w, theme.BAR_HEIGHT_WIN)
+            let sh = ui.FakeShell {}
+            let _ = sc.step_with(s, mut sh, ui.OutlineText {}, draw_bar)
+            let findings = ui.lint_layout_frame(sc, ui.engine.FrameBuffers.new(), ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, w, theme.BAR_HEIGHT_WIN),
                 check_viewport_read: false,
                 check_text_below_6pt: true,
             })

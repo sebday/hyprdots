@@ -8,13 +8,10 @@ const FONT_REGULAR_PATH: str = theme.FONT_REGULAR_PATH
 const FONT_BOLD_PATH: str = theme.FONT_BOLD_PATH
 const FONT_ICON_PATH: str = theme.FONT_ICON_PATH
 
-const TYPE_MICRO: f32 = theme.TYPE_MICRO
-const TYPE_LABEL: f32 = theme.TYPE_LABEL
 const TYPE_BODY: f32 = theme.TYPE_BODY
-const TYPE_META: f32 = theme.TYPE_META
-const TYPE_UNIT: f32 = theme.TYPE_UNIT
-const TYPE_TITLE: f32 = theme.TYPE_TITLE
-const TYPE_TRACK: f32 = theme.TYPE_TRACK
+const TYPE_SUB: f32 = theme.TYPE_SUB
+const TYPE_UI: f32 = theme.TYPE_UI
+const TYPE_TERM: f32 = theme.TYPE_TERM
 const TYPE_KPI_SM: f32 = theme.TYPE_KPI_SM
 const TYPE_KPI: f32 = theme.TYPE_KPI
 
@@ -345,52 +342,61 @@ priv fn cava_sample_band(levels: Vec<f64>, pos_norm: f64) -> f64 {
     0.20 * l1 + 0.60 * mid + 0.20 * r1
 }
 
-/// Paints a quarter-slice of the beat-driven viz overlay on the exact same bar grid
-/// as `paint_wave_part`, progressing left-to-right from bass/kick to highs and
-/// clipped strictly inside each waveform bar.
-fn paint_cava_part(mut ctx: ui.canvas.Ctx, levels: Vec<f64>, samples: Vec<i64>, width: f32, height: f32, from: f64, to: f64, t: ThemeColors) {
+/// Paints all 4 quarter-slices of the beat-driven viz overlay in a single canvas pass,
+/// aligned pixel-for-pixel with the `paint_wave_part` quarter bar grid.
+fn paint_cava_full(mut ctx: ui.canvas.Ctx, levels: Vec<f64>, samples: Vec<i64>, part_w: f32, height: f32, t: ThemeColors) {
+    let total_w = part_w * 4.0
     let mid = height / 2.0
     let fg = c_solid(t.fg)
     let n = levels.len()
-    if n > 0 && width > 2.0 && height > 2.0 {
+    if n > 0 && part_w > 2.0 && height > 2.0 {
         let has_wave = samples.len() > 0
         let range: (f64, f64) = if has_wave { wave_range(samples) } else { (0.0, 255.0) }
         let floor = range.0
         let peak_max = range.1
-        let grid = wave_grid(width)
+        let grid = wave_grid(part_w)
         let bars = grid.0
         let slot = grid.1
         let bar_w = grid.2
-        loop (i: i64 = 0) {
-            if i >= bars {
+        loop (q: i64 = 0) {
+            if q >= 4 {
                 break
             }
-            let frac = from + (to - from) * ((i.to_f64() + 0.5) / bars.to_f64())
-            // Strictly left-to-right 1:1 with the 4-zone daemon spectrum:
-            // sub (0..25%), kick (25..50%), snare/mids (50..78%), hats/highs (78..100%).
-            let v_raw = cava_sample_band(levels, frac)
-            let v = if v_raw < 0.0 { 0.0 } else if v_raw > 1.0 { 1.0 } else { v_raw }
-            let shaped = std.f64.pow(v, 1.05)
-            if shaped >= 0.015 {
-                let raw_h = (shaped * height.to_f64() * 0.48).to_f32()
-                let h = if has_wave {
-                    fmin(raw_h, wave_height_at(samples, floor, peak_max, frac, height))
-                } else {
-                    raw_h
+            let x_off = q.to_f32() * part_w
+            let from = q.to_f64() * 0.25
+            let to = (q + 1).to_f64() * 0.25
+            loop (i: i64 = 0) {
+                if i >= bars {
+                    break
                 }
-                if h >= 1.2 {
-                    let s_f = shaped.to_f32()
-                    let top_col = c_alpha(t.accent, 0.30 + 0.56 * s_f)
-                    let bot_col = c_alpha(t.accent, 0.09 + 0.22 * s_f)
-                    let x = i.to_f32() * slot + slot / 2.0
-                    ctx.line(ui.canvas.Pt.new(x, mid - h), ui.canvas.Pt.new(x, mid), icon_stroke(top_col, bar_w))
-                    ctx.line(ui.canvas.Pt.new(x, mid), ui.canvas.Pt.new(x, mid + h), icon_stroke(bot_col, bar_w))
+                let frac = from + (to - from) * ((i.to_f64() + 0.5) / bars.to_f64())
+                // Strictly left-to-right 1:1 with the 4-zone daemon spectrum:
+                // sub (0..25%), kick (25..50%), snare/mids (50..78%), hats/highs (78..100%).
+                let v_raw = cava_sample_band(levels, frac)
+                let v = if v_raw < 0.0 { 0.0 } else if v_raw > 1.0 { 1.0 } else { v_raw }
+                let shaped = std.f64.pow(v, 1.05)
+                if shaped >= 0.015 {
+                    let raw_h = (shaped * height.to_f64() * 0.48).to_f32()
+                    let h = if has_wave {
+                        fmin(raw_h, wave_height_at(samples, floor, peak_max, frac, height))
+                    } else {
+                        raw_h
+                    }
+                    if h >= 1.2 {
+                        let s_f = shaped.to_f32()
+                        let top_col = c_alpha(t.accent, 0.30 + 0.56 * s_f)
+                        let bot_col = c_alpha(t.accent, 0.09 + 0.22 * s_f)
+                        let x = x_off + i.to_f32() * slot + slot / 2.0
+                        ctx.line(ui.canvas.Pt.new(x, mid - h), ui.canvas.Pt.new(x, mid), icon_stroke(top_col, bar_w))
+                        ctx.line(ui.canvas.Pt.new(x, mid), ui.canvas.Pt.new(x, mid + h), icon_stroke(bot_col, bar_w))
+                    }
                 }
+                continue(i + 1)
             }
-            continue(i + 1)
+            continue(q + 1)
         }
     }
-    ctx.line(ui.canvas.Pt.new(0.0, mid), ui.canvas.Pt.new(width, mid), ui.canvas.StrokeStyle.plain(fg))
+    ctx.line(ui.canvas.Pt.new(0.0, mid), ui.canvas.Pt.new(total_w, mid), ui.canvas.StrokeStyle.plain(fg))
 }
 
 fn paint_rect_solid(mut ctx: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, ink: ui.Color) {

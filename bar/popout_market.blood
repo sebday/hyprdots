@@ -79,12 +79,12 @@ priv fn paint_radar_overlay(mut c: ui.canvas.Ctx, radar: RadarSnapshot, has_img:
 priv fn draw_weather_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
     let sub_hdr = v.style(theme.fieldset_label_style(pal))
-    let stat_val = v.style(theme.text_style(pal.fg, theme.TYPE_META, true))
+    let stat_val = v.style(theme.text_style(pal.fg, theme.TYPE_SUB, true))
     let fc_icon_st = v.style(theme.icon_style(pal.fg, theme.ICON_LG))
-    let fc_hi_st = v.style(theme.text_style(pal.fg, theme.TYPE_TITLE, true))
-    let fc_lo_st = v.style(theme.text_style(pal.muted, theme.TYPE_TITLE, true))
-    let home_lbl_st = v.style(theme.text_style(pal.blue, theme.TYPE_LABEL, true))
-    let town_lbl_st = v.style(theme.text_style(pal.fg, theme.TYPE_MICRO, false))
+    let fc_hi_st = v.style(theme.text_style(pal.fg, theme.TYPE_UI, true))
+    let fc_lo_st = v.style(theme.text_style(pal.muted, theme.TYPE_UI, true))
+    let home_lbl_st = v.style(theme.text_style(pal.blue, theme.TYPE_BODY, true))
+    let town_lbl_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, false))
 
     let loc_label = if s.weather.location.len() > 0u64 { s.weather.location.clone() } else { "Local" }
     let cur_icon = weather_icon(s.weather.weather_code, s.weather.is_day)
@@ -299,11 +299,11 @@ priv fn draw_market_popout(mut v: ui.View<Msg>, s: BarState, is_btc: bool) {
 
     let (y_lo, y_hi, _) = market_y_bounds(m.bars, is_btc)
     let chart_frame = v.style(theme.fieldset_frame_style(pal, ui.Insets.all(theme.SPACE_MD), false))
-    let axis_st = v.style(theme.muted_style(pal, theme.TYPE_MICRO))
+    let axis_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
     let sec_lbl_st = v.style(theme.fieldset_label_style(pal))
     let news_row_st = v.style(theme.list_row_style(pal, true))
     let news_t_st = v.style(theme.body_style(pal, true))
-    let news_s_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+    let news_s_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
 
     let avail_cw = v.width() - (theme.PANEL_PAD * 2.0) - 66.0
     let chart_w = if avail_cw > 200.0 { avail_cw } else { 200.0 }
@@ -316,12 +316,12 @@ priv fn draw_market_popout(mut v: ui.View<Msg>, s: BarState, is_btc: bool) {
         }
 
         v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
-            let p_pt: f32 = if price_s.len() > 5u64 { theme.TYPE_TRACK } else { theme.TYPE_KPI_SM }
-            let v_pt: f32 = if val_s.len() > 5u64 { theme.TYPE_TRACK } else { theme.TYPE_KPI_SM }
+            let p_pt: f32 = if price_s.len() > 5u64 { theme.TYPE_TERM } else { theme.TYPE_KPI_SM }
+            let v_pt: f32 = if val_s.len() > 5u64 { theme.TYPE_TERM } else { theme.TYPE_KPI_SM }
             theme.fieldset_stat<Msg>(mut v, "mk_p", "Price", price_s, pal.accent, theme.COMPACT_STAT_H, p_pt, pal)
             theme.fieldset_stat<Msg>(mut v, "mk_v", "Value", val_s, pal.fg, theme.COMPACT_STAT_H, v_pt, pal)
             theme.fieldset_stat<Msg>(mut v, "mk_q", qty_lbl, qty_s, pal.fg, theme.COMPACT_STAT_H, theme.TYPE_KPI_SM, pal)
-            theme.fieldset_stat<Msg>(mut v, "mk_pl", "P/L", pl_s, pl_col, theme.COMPACT_STAT_H, theme.TYPE_TITLE, pal)
+            theme.fieldset_stat<Msg>(mut v, "mk_pl", "P/L", pl_s, pl_col, theme.COMPACT_STAT_H, theme.TYPE_UI, pal)
         }
 
         v.col("ch_card", ui.Box { style: chart_frame, w: .Fill, h: .Hug, gap: theme.ROW_GAP }) { mut v =>

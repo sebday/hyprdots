@@ -57,7 +57,7 @@ read_bounded() {
 curl_cookie() {
   local url="$1" cookie="$2"
   shift 2
-  case "$cookie" in *'"'* | *\\* | *$'\n'*) return 1 ;; esac
+  case "$cookie" in '' | *'"'* | *\\* | *$'\n'* | *$'\r'*) return 1 ;; esac
   local resp
   resp=$(
     printf '%s\n' "header = \"Cookie: WorkosCursorSessionToken=${cookie}\"" \
@@ -97,7 +97,52 @@ unwrap_token() {
   cursor-safe-storage:v1:*)
     # A heredoc on python would replace stdin, so the ciphertext never arrives.
     printf '%s' "$token" | /usr/bin/python3 -I -S -c '
-import base64, hashlib, subprocess, sys
+import base64, ctypes, hashlib, subprocess, sys
+
+def decrypt_aes_128_cbc(key: bytes, iv: bytes, ct: bytes) -> bytes:
+    if len(key) != 16 or len(iv) != 16 or not ct or len(ct) % 16 != 0:
+        raise SystemExit(1)
+    lib = ctypes.CDLL("libcrypto.so.3")
+    c_vp = ctypes.c_void_p
+    c_cp = ctypes.c_char_p
+    c_i = ctypes.c_int
+    p_i = ctypes.POINTER(c_i)
+
+    lib.EVP_CIPHER_CTX_new.argtypes = []
+    lib.EVP_CIPHER_CTX_new.restype = c_vp
+    lib.EVP_CIPHER_CTX_free.argtypes = [c_vp]
+    lib.EVP_CIPHER_CTX_free.restype = None
+    lib.EVP_aes_128_cbc.argtypes = []
+    lib.EVP_aes_128_cbc.restype = c_vp
+    lib.EVP_DecryptInit_ex.argtypes = [c_vp, c_vp, c_vp, c_cp, c_cp]
+    lib.EVP_DecryptInit_ex.restype = c_i
+    lib.EVP_CIPHER_CTX_set_padding.argtypes = [c_vp, c_i]
+    lib.EVP_CIPHER_CTX_set_padding.restype = c_i
+    lib.EVP_DecryptUpdate.argtypes = [c_vp, c_cp, p_i, c_cp, c_i]
+    lib.EVP_DecryptUpdate.restype = c_i
+    lib.EVP_DecryptFinal_ex.argtypes = [c_vp, c_cp, p_i]
+    lib.EVP_DecryptFinal_ex.restype = c_i
+
+    ctx = lib.EVP_CIPHER_CTX_new()
+    if not ctx:
+        raise SystemExit(1)
+    try:
+        if lib.EVP_DecryptInit_ex(ctx, lib.EVP_aes_128_cbc(), None, key, iv) != 1:
+            raise SystemExit(1)
+        if lib.EVP_CIPHER_CTX_set_padding(ctx, 0) != 1:
+            raise SystemExit(1)
+        out1 = ctypes.create_string_buffer(len(ct) + 16)
+        len1 = c_i(0)
+        if lib.EVP_DecryptUpdate(ctx, out1, ctypes.byref(len1), ct, len(ct)) != 1:
+            raise SystemExit(1)
+        out2 = ctypes.create_string_buffer(32)
+        len2 = c_i(0)
+        if lib.EVP_DecryptFinal_ex(ctx, out2, ctypes.byref(len2)) != 1:
+            raise SystemExit(1)
+        return out1.raw[:len1.value] + out2.raw[:len2.value]
+    finally:
+        lib.EVP_CIPHER_CTX_free(ctx)
+
 prefix = "cursor-safe-storage:v1:"
 raw_text = sys.stdin.read()
 if not raw_text.startswith(prefix):
@@ -114,10 +159,9 @@ elif blob.startswith(b"v10"):
 else:
     raise SystemExit(1)
 key = hashlib.pbkdf2_hmac("sha1", password, b"saltysalt", 1, 16)
-pt = subprocess.check_output([
-    "/usr/bin/openssl", "enc", "-d", "-aes-128-cbc",
-    "-K", key.hex(), "-iv", (b" " * 16).hex(), "-nopad",
-], input=blob[3:])
+pt = decrypt_aes_128_cbc(key, b" " * 16, blob[3:])
+if not pt:
+    raise SystemExit(1)
 pad = pt[-1]
 if pad < 1 or pad > 16 or pt[-pad:] != bytes([pad]) * pad:
     raise SystemExit(1)

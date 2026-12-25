@@ -709,7 +709,7 @@ priv fn list_total_rows(s: Model) -> u64 {
 }
 
 priv fn list_chrome_h(s: Model, vw: f32) -> f64 {
-    let banner_h: f64 = if vw > 900.0 { 212.0 } else { 204.0 }
+    let banner_h: f64 = banner_height(s, vw).to_f64()
     let h: f64 = 18.0 + 46.0
     if s.query.trim().len() > 0 && s.incoming_folders.len() > 0 {
         h += 42.0
@@ -723,7 +723,7 @@ priv fn list_chrome_h(s: Model, vw: f32) -> f64 {
     if s.open_name.len() > 0 && (s.view == "artists" || s.view == "labels") && s.entity_release_names.len() > 0 {
         h += 42.0
     }
-    if s.open_name.len() > 0 && (s.view == "artists" || s.view == "albums" || s.view == "labels" || s.view == "genres" || s.view == "years") {
+    if s.open_name.len() > 0 && s.view == "albums" && s.tracks.len() > 0 {
         h += 42.0
     }
     if s.view == "discover" && s.discover_seed.len() > 0 {
@@ -933,13 +933,6 @@ priv fn load_discover(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.E
     clamp_page(mut s)
 }
 
-priv fn current_queue_paths() -> Vec<str> needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
-    let params = std.json.object()
-    params.push("name", std.json.Value.Str("current"))
-    params.push("limit", std.json.Value.from_i64(20000))
-    track_paths(rows_from(call("library.playlist.tracks", params.finish()).data))
-}
-
 priv fn visible_local_paths(s: Model) -> Vec<str> {
     let out: Vec<str> = []
     let size = page_size(s)
@@ -976,14 +969,20 @@ priv fn play_page_from(tracks: Vec<TrackRow>, index: i64) needs { std.sys.Unix, 
     if start.len() == 0 {
         return
     }
-    let queued = current_queue_paths()
+    // Start playback of the clicked track immediately before syncing remaining queue items.
+    let was_queued = play_one_checked(start.clone())
+    if was_queued && tracks.len() > 200 {
+        return
+    }
+    let seen: Set<str> = Set.new()
+    let _ = seen.insert(start.clone())
     let add: Vec<str> = []
-    loop (i: u64 = index.to_u64()) {
+    loop (i: u64 = index.to_u64() + 1) {
         if i >= tracks.len() {
             break
         }
         let path = tracks[i].path.clone()
-        if path.len() > 0 && !path_in(queued, path) && !path_in(add, path) {
+        if path.len() > 0 && seen.insert(path.clone()) {
             add.push(path)
         }
         continue(i + 1)
@@ -991,11 +990,9 @@ priv fn play_page_from(tracks: Vec<TrackRow>, index: i64) needs { std.sys.Unix, 
     if add.len() > 0 {
         let params = std.json.object()
         params.push("paths", paths_value(add))
+        params.push("unique", std.json.Value.Bool(true))
         let _ = call("queue.append", params.finish())
     }
-    let play = std.json.object()
-    play.push("path", std.json.Value.Str(start))
-    let _ = call("queue.play", play.finish())
 }
 
 priv fn track_index(tracks: Vec<TrackRow>, path: str) -> i64 {
@@ -1388,16 +1385,22 @@ priv fn warm_visible(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.En
     }
     let anchor = list_start(s)
     let start = if anchor > 2 { (anchor - 2).to_u64() } else { 0 }
+    let batch: Vec<str> = []
     loop (i: u64 = start) {
         if i >= s.tracks.len() || i >= start + 24 {
             break
         }
         let path = s.tracks[i].path.clone()
-        if path.len() == 0 {
-            continue(i + 1)
+        if path.len() > 0 && s.tracks[i].thumb.len() == 0 && !path_in(s.warmed.clone(), path.clone()) {
+            batch.push(path.clone())
+            s.warmed.push(path)
         }
-        warm_path(mut s, path, s.tracks[i].thumb.len() == 0, false)
         continue(i + 1)
+    }
+    if batch.len() > 0 {
+        let params = std.json.object()
+        params.push("paths", paths_value(batch))
+        let _ = call("library.warm", params.finish())
     }
 }
 
@@ -1417,22 +1420,9 @@ priv fn add_visible_page(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.En
     if paths.len() == 0 {
         return
     }
-    let queued = current_queue_paths()
-    let add: Vec<str> = []
-    loop (i: u64 = 0) {
-        if i >= paths.len() {
-            break
-        }
-        if !path_in(queued, paths[i]) && !path_in(add, paths[i]) {
-            add.push(paths[i].clone())
-        }
-        continue(i + 1)
-    }
-    if add.len() == 0 {
-        return
-    }
     let params = std.json.object()
-    params.push("paths", paths_value(add))
+    params.push("paths", paths_value(paths))
+    params.push("unique", std.json.Value.Bool(true))
     let _ = call("queue.append", params.finish())
 }
 
@@ -1470,13 +1460,12 @@ priv fn play_grid(s: Model, name: str) needs { std.sys.Unix, std.sys.Net, std.sy
 
 priv fn add_grid(s: Model, name: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
     let rows = grid_tracks(s, name)
-    let queued = current_queue_paths()
     let add: Vec<str> = []
     loop (i: u64 = 0) {
         if i >= rows.len() {
             break
         }
-        if rows[i].path.len() > 0 && !path_in(queued, rows[i].path) && !path_in(add, rows[i].path) {
+        if rows[i].path.len() > 0 {
             add.push(rows[i].path.clone())
         }
         continue(i + 1)
@@ -1486,6 +1475,7 @@ priv fn add_grid(s: Model, name: str) needs { std.sys.Unix, std.sys.Net, std.sys
     }
     let params = std.json.object()
     params.push("paths", paths_value(add))
+    params.push("unique", std.json.Value.Bool(true))
     let _ = call("queue.append", params.finish())
 }
 
@@ -1518,42 +1508,31 @@ priv fn load_related(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.En
 }
 
 priv fn publish_follow(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
-    let encoded = "["
-    let wrote = false
+    let ids: Vec<std.json.Value> = []
     let shown = related_visible(s)
     loop (i: u64 = 0) {
         if i >= shown || i >= s.related.len() {
             break
         }
         if s.related[i].id != 0 {
-            if wrote {
-                encoded.push(",")
-            }
-            std.text.push_i64(mut encoded, s.related[i].id)
-            wrote = true
+            ids.push(std.json.Value.from_i64(s.related[i].id))
         }
         continue(i + 1)
     }
-    encoded.push("]")
     let params = std.json.object()
-    params.push("ids", std.json.Value.parse(encoded) ?? std.json.Value.Null)
+    params.push("ids", std.json.Value.List { items: ids.items })
     let _ = call("playback.follow.set", params.finish())
 }
 
 priv fn paths_value(paths: Vec<str>) -> std.json.Value {
-    let encoded = "["
+    let items: Vec<std.json.Value> = Vec.with_capacity(paths.len())
     loop (i: u64 = 0) {
         if i >= paths.len() {
-            break
+            break std.json.Value.List { items: items.items }
         }
-        if i > 0 {
-            encoded.push(",")
-        }
-        encoded.push(std.json.Value.Str(paths[i].clone()).encode())
+        items.push(std.json.Value.Str(paths[i].clone()))
         continue(i + 1)
     }
-    encoded.push("]")
-    std.json.Value.parse(encoded) ?? std.json.Value.Null
 }
 
 priv fn picked_on_list(s: Model) -> Vec<str> {
@@ -2669,78 +2648,66 @@ priv fn reorder_playlist(mut s: Model, index: i64, delta: i64) needs { std.sys.U
     if next.len() == dest.to_u64() {
         next.push(moved)
     }
-    let encoded = "["
-    let wrote = false
+    let order_paths: Vec<str> = Vec.with_capacity(next.len())
     loop (i: u64 = 0) {
         if i >= next.len() {
             break
         }
-        if next[i].path.len() == 0 {
-            continue(i + 1)
+        if next[i].path.len() > 0 {
+            order_paths.push(next[i].path.clone())
         }
-        if wrote {
-            encoded.push(",")
-        }
-        encoded.push(std.json.Value.Str(next[i].path.clone()).encode())
-        wrote = true
         continue(i + 1)
     }
-    encoded.push("]")
-    if !wrote {
+    if order_paths.len() == 0 {
         return
     }
     let params = std.json.object()
     params.push("name", std.json.Value.Str(s.open_name.clone()))
-    params.push("paths", std.json.Value.parse(encoded) ?? std.json.Value.Null)
+    params.push("paths", paths_value(order_paths))
     let _ = call("library.playlist.tracks.order", params.finish())
     s.tracks = next
     s.sel = dest
 }
 
-priv fn play_one(path: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+priv fn play_one_checked(path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
     if path.len() == 0 {
-        return
+        return true
     }
     let params = std.json.object()
     params.push("path", std.json.Value.Str(path.clone()))
     let played = call("queue.play", params.finish())
     if played.ok {
-        return
+        return true
     }
-    let encoded = "["
-    encoded.push(std.json.Value.Str(path.clone()).encode())
-    encoded.push("]")
     let add = std.json.object()
-    add.push("paths", std.json.Value.parse(encoded) ?? std.json.Value.Null)
+    add.push("paths", paths_value([path.clone()]))
     let _ = call("queue.append", add.finish())
     let again = std.json.object()
     again.push("path", std.json.Value.Str(path.clone()))
     let _ = call("queue.play", again.finish())
+    false
+}
+
+priv fn play_one(path: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+    let _ = play_one_checked(path)
 }
 
 priv fn play_list(tracks: Vec<TrackRow>, start: str) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
     if start.len() == 0 {
         return
     }
-    let encoded = "["
-    let wrote = false
+    let items: Vec<std.json.Value> = Vec.with_capacity(tracks.len())
     loop (i: u64 = 0) {
         if i >= tracks.len() {
             break
         }
-        if tracks[i].path.len() == 0 {
-            continue(i + 1)
+        if tracks[i].path.len() > 0 {
+            items.push(std.json.Value.Str(tracks[i].path.clone()))
         }
-        if wrote {
-            encoded.push(",")
-        }
-        encoded.push(std.json.Value.Str(tracks[i].path.clone()).encode())
-        wrote = true
         continue(i + 1)
     }
-    encoded.push("]")
     let params = std.json.object()
-    params.push("paths", std.json.Value.parse(encoded) ?? std.json.Value.Null)
+    params.push("paths", std.json.Value.List { items: items.items })
     params.push("start_path", std.json.Value.Str(start.clone()))
     let _ = call("queue.replace", params.finish())
 }
@@ -2854,6 +2821,28 @@ priv fn apply_stream_batch(mut s: Model, batch: StreamBatch) -> bool needs { std
         .None => {},
     }
     immediate
+}
+
+/// Jumps to the Now Playing page after starting or queueing tracks elsewhere,
+/// reloading the (now changed) queue and scrolling to the playing row.
+priv fn go_now_playing(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+    apply_transport(mut s)
+    s.view = "queue"
+    s.query = ""
+    s.open_name = ""
+    s.open_dir = ""
+    s.page = 0
+    s.scroll_y = 0.0
+    s.sel = -1
+    s.page_stack = []
+    s.followed_here = false
+    s.queue_top = -1
+    s.tracks = []
+    s.queue_rows = []
+    s.queue_filled = false
+    load_library(mut s)
+    follow_queue(mut s)
+    s.ui_rev = s.ui_rev.wrapping_add(1u64)
 }
 
 priv fn apply_transport(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
@@ -3166,8 +3155,9 @@ priv fn drain_img_results(mut s: Model, mut win: ui.Window, res_ch: std.sync.Cha
                 if !res.ok || res.w == 0 || res.h == 0 || res.pixels.len() == 0 {
                     continue
                 }
+                let want_art = banner_art_path(s)
                 if res.blur {
-                    if res.path == s.art && res.path != s.blur_path {
+                    if res.path == want_art && res.path != s.blur_path {
                         let id = win.upload_image(res.pixels, res.w, res.h)
                         if !s.blur.is_none() {
                             win.release_image(s.blur)
@@ -3180,7 +3170,7 @@ priv fn drain_img_results(mut s: Model, mut win: ui.Window, res_ch: std.sync.Cha
                     }
                     continue
                 }
-                if res.path == s.art && res.path != s.cover_path {
+                if res.path == want_art && res.path != s.cover_path {
                     let id = win.upload_image(res.pixels.clone(), res.w, res.h)
                     if !s.cover.is_none() {
                         win.release_image(s.cover)
@@ -3257,8 +3247,47 @@ priv fn fade_banner_pixels(src: Vec<u8>, w: u64, h: u64, bg: Rgb) -> Vec<u8> {
     }
 }
 
+priv fn is_now_playing(s: Model) -> bool {
+    s.view == "queue" && s.query.trim().len() == 0 && s.open_name.len() == 0
+}
+
+priv fn banner_height(s: Model, vw: f32) -> f32 {
+    if is_now_playing(s) {
+        if vw > 900.0 { 212.0 } else { 204.0 }
+    } else {
+        112.0
+    }
+}
+
+priv fn banner_art_path(s: Model) -> str {
+    if is_now_playing(s) {
+        return s.art.clone()
+    }
+    if s.open_name.len() > 0 {
+        loop (i: u64 = 0) {
+            if i >= s.index_rows.len() {
+                break
+            }
+            if s.index_rows[i].name == s.open_name && s.index_rows[i].thumb.len() > 0 {
+                return s.index_rows[i].thumb.clone()
+            }
+            continue(i + 1)
+        }
+    }
+    loop (i: u64 = 0) {
+        if i >= s.tracks.len() {
+            break ""
+        }
+        if s.tracks[i].thumb.len() > 0 {
+            break s.tracks[i].thumb.clone()
+        }
+        continue(i + 1)
+    }
+}
+
 priv fn sync_cover(mut s: Model, mut win: ui.Window, req_ch: std.sync.Channel<ImgReq>) needs { ui.WindowHost } {
-    if s.art.len() == 0 {
+    let want_art = banner_art_path(s)
+    if want_art.len() == 0 {
         if !s.cover.is_none() {
             win.release_image(s.cover)
             s.cover = ui.ImageId.none()
@@ -3271,11 +3300,11 @@ priv fn sync_cover(mut s: Model, mut win: ui.Window, req_ch: std.sync.Channel<Im
         s.blur_path = ""
         return
     }
-    if s.art != s.cover_path || s.cover.is_none() {
-        request_img(mut s, req_ch, s.art.clone(), false)
+    if want_art != s.cover_path || s.cover.is_none() {
+        request_img(mut s, req_ch, want_art.clone(), false)
     }
-    if s.art != s.blur_path || s.blur.is_none() {
-        request_img(mut s, req_ch, s.art.clone(), true)
+    if want_art != s.blur_path || s.blur.is_none() {
+        request_img(mut s, req_ch, want_art.clone(), true)
     }
 }
 
@@ -3448,13 +3477,13 @@ priv fn draw_tab(mut v: ui.View<Msg>, key: str, name: str, count: i64, on: bool,
     lab_key.push("-lab")
     let count_key = key.clone()
     count_key.push("-n")
-    let lab_font = if on { ui_font_bold(12.0) } else { ui_font(12.0) }
+    let lab_font = if on { ui_font_bold(TYPE_SUB) } else { ui_font(TYPE_SUB) }
     let lab_w = v.measure_text(name.clone(), lab_font) + 4.0
     let has_count = show_count && count > 0
     let count_str = if has_count { count_label(count) } else { "" }
-    let count_w = if has_count { v.measure_text(count_str.clone(), ui_font(11.0)) + 4.0 } else { 0.0 }
+    let count_w = if has_count { v.measure_text(count_str.clone(), ui_font(TYPE_SUB)) + 4.0 } else { 0.0 }
     let pill_w = lab_w + (if has_count { 6.0 + count_w } else { 0.0 }) + 22.0
-    v.row(key, ui.Box { gap: 6.0, w: ui.Sizing.Fixed { pt: pill_w }, h: ui.Sizing.Fixed { pt: 34.0 }, align: ui.Align.Center, style: if on { chrome_on } else { chrome_off } }) { mut v =>
+    v.row(key, ui.Box { gap: 6.0, w: ui.Sizing.Fixed { pt: pill_w }, h: ui.Sizing.Fixed { pt: 33.0 }, align: ui.Align.Center, style: if on { chrome_on } else { chrome_off } }) { mut v =>
         v.on_click(msg)
         v.text_box(lab_key, name, ui.Sizing.Fixed { pt: lab_w }, ui.Sizing.Hug, if on { lab_on } else { lab_off })
         if has_count {
@@ -3554,7 +3583,8 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
     let show_genre = vw > 820.0
     let show_extra_tabs = vw > 980.0
     let search_w = if vw > 900.0 { fmin(240.0, fmax(140.0, vw * 0.28)) } else { fmin(160.0, fmax(96.0, vw * 0.22)) }
-    let banner_h = if vw > 900.0 { 212.0 } else { 204.0 }
+    let on_now_banner = is_now_playing(s)
+    let banner_h = banner_height(s, vw)
     let cover_side = banner_h
     let wave_h = if vw > 900.0 { 88.0 } else { 78.0 }
     let pos_text = if s.position.len() > 0 { s.position.clone() } else { "0:00" }
@@ -3568,44 +3598,44 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
     let col_n = grid_cols.to_u64()
     let show_tab_counts = vw > 560.0
     let tab_pad_x = 11.0
-    let style = v.style(ui.Style.plain().with_color(fg).with_font(ui_font(TYPE_TRACK)))
+    let style = v.style(ui.Style.plain().with_color(fg).with_font(ui_font(TYPE_TERM)))
     let muted_style = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(13.0)))
-    let stats_style = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(TYPE_META)))
+    let stats_style = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(TYPE_SUB)))
     let title_style = v.style(ui.Style.plain().with_color(fg).with_font(ui_font_bold(TYPE_KPI)))
-    let sub_style = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(TYPE_UNIT)))
+    let sub_style = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(TYPE_SUB)))
     let time_style = v.style(ui.Style.plain().with_color(c_alpha(t.fg, 0.80)).with_font(ui_font(time_font_pt)))
     let time_style_r = v.style(ui.Style.plain().with_color(c_alpha(t.fg, 0.80)).with_font(ui.Font.aligned(time_font_pt, FACE_REGULAR, ui.TextAlign.Right)))
-    let clock_style = v.style(ui.Style.plain().with_color(c_alpha(t.fg, 0.78)).with_font(ui.Font.aligned(TYPE_UNIT, FACE_REGULAR, ui.TextAlign.Right)))
-    let clock_on = v.style(ui.Style.plain().with_color(on_acc).with_font(ui.Font.aligned(TYPE_UNIT, FACE_REGULAR, ui.TextAlign.Right)))
-    let year_col = v.measure_text("0000", ui_font(TYPE_META)) + 16.0
-    let time_col = v.measure_text("000:00", ui_font(TYPE_UNIT)) + 2.0
+    let clock_style = v.style(ui.Style.plain().with_color(c_alpha(t.fg, 0.78)).with_font(ui.Font.aligned(TYPE_SUB, FACE_REGULAR, ui.TextAlign.Right)))
+    let clock_on = v.style(ui.Style.plain().with_color(on_acc).with_font(ui.Font.aligned(TYPE_SUB, FACE_REGULAR, ui.TextAlign.Right)))
+    let year_col = v.measure_text("0000", ui_font(TYPE_SUB)) + 16.0
+    let time_col = v.measure_text("000:00", ui_font(TYPE_SUB)) + 2.0
     let heart_col = 22.0
     let edit_col = 18.0
     let genre_col = if show_genre { 136.0 } else { 0.0 }
     let right_gaps = if show_genre { 28.0 } else { 21.0 }
     let text_w = fmax(48.0, vw - PANEL_PAD * 2.0 - 14.0 - 12.0 - 46.0 - 24.0 - genre_col - year_col - time_col - heart_col - edit_col - right_gaps)
-    let year_style = v.style(ui.Style.plain().with_color(c_alpha(t.fg, 0.78)).with_font(ui_font(TYPE_META)))
-    let year_on = v.style(ui.Style.plain().with_color(on_acc).with_font(ui_font(TYPE_META)))
+    let year_style = v.style(ui.Style.plain().with_color(c_alpha(t.fg, 0.78)).with_font(ui_font(TYPE_SUB)))
+    let year_on = v.style(ui.Style.plain().with_color(on_acc).with_font(ui_font(TYPE_SUB)))
     let tile_name = v.style(ui.Style.plain().with_color(fg).with_font(ui_font_bold(12.5)))
-    let tile_count = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(TYPE_META)))
-    let row_title = v.style(ui.Style.plain().with_color(fg).with_font(ui_font(TYPE_TRACK)))
-    let row_title_on = v.style(ui.Style.plain().with_color(on_acc).with_font(ui_font_bold(TYPE_TRACK)))
-    let row_meta = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(TYPE_META)))
-    let row_meta_sel = v.style(ui.Style.plain().with_color(c_alpha(t.fg, 0.78)).with_font(ui_font(TYPE_META)))
-    let row_meta_on = v.style(ui.Style.plain().with_color(c_alpha(on_acc_rgb, 0.78)).with_font(ui_font(TYPE_META)))
+    let tile_count = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(TYPE_SUB)))
+    let row_title = v.style(ui.Style.plain().with_color(fg).with_font(ui_font(TYPE_TERM)))
+    let row_title_on = v.style(ui.Style.plain().with_color(on_acc).with_font(ui_font_bold(TYPE_TERM)))
+    let row_meta = v.style(ui.Style.plain().with_color(muted).with_font(ui_font(TYPE_SUB)))
+    let row_meta_sel = v.style(ui.Style.plain().with_color(c_alpha(t.fg, 0.78)).with_font(ui_font(TYPE_SUB)))
+    let row_meta_on = v.style(ui.Style.plain().with_color(c_alpha(on_acc_rgb, 0.78)).with_font(ui_font(TYPE_SUB)))
     let tab_off = v.style(ui.Style {
         animate: true,
         pressed_opacity: Option.Some(0.76),
-        ..ui.Style.plain().with_color(fg).with_bg(ui.Color.clear()).with_hover_bg(faint).with_pressed_bg(c_alpha(t.fg, 0.22)).with_radius(RADIUS_PILL).with_font(ui_font(TYPE_UNIT)).with_pad_xy(tab_pad_x, SPACE_SM)
+        ..ui.Style.plain().with_color(fg).with_bg(ui.Color.clear()).with_hover_bg(faint).with_pressed_bg(c_alpha(t.fg, 0.22)).with_radius(RADIUS_PILL).with_font(ui_font(TYPE_SUB)).with_pad_xy(tab_pad_x, SPACE_SM)
     })
     let link_style = v.style(ui.Style {
         pressed_opacity: Option.Some(0.72),
-        ..ui.Style.plain().with_color(fg).with_hover_color(accent).with_bg(ui.Color.clear()).with_hover_bg(ui.Color.clear()).with_font(ui_font_bold(TYPE_UNIT)).with_pad_xy(0.0, 0.0)
+        ..ui.Style.plain().with_color(fg).with_hover_color(accent).with_bg(ui.Color.clear()).with_hover_bg(ui.Color.clear()).with_font(ui_font_bold(TYPE_SUB)).with_pad_xy(0.0, 0.0)
     })
     let tab_on = v.style(ui.Style {
         animate: true,
         pressed_opacity: Option.Some(0.78),
-        ..ui.Style.plain().with_color(fg).with_bg(c_alpha(t.fg, 0.14)).with_hover_bg(c_alpha(t.fg, 0.21)).with_pressed_bg(c_alpha(t.fg, 0.30)).with_radius(RADIUS_PILL).with_font(ui_font_bold(TYPE_UNIT)).with_pad_xy(tab_pad_x, SPACE_SM)
+        ..ui.Style.plain().with_color(fg).with_bg(c_alpha(t.fg, 0.14)).with_hover_bg(c_alpha(t.fg, 0.21)).with_pressed_bg(c_alpha(t.fg, 0.30)).with_radius(RADIUS_PILL).with_font(ui_font_bold(TYPE_SUB)).with_pad_xy(tab_pad_x, SPACE_SM)
     })
     let tab_chrome_off = v.style(ui.Style {
         animate: true,
@@ -3613,7 +3643,7 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
         border: Option.Some(ui.Color.clear()),
         pressed_border: Option.Some(bg),
         pressed_opacity: Option.Some(0.78),
-        ..ui.Style.plain().with_bg(ui.Color.clear()).with_hover_bg(faint).with_pressed_bg(c_alpha(t.fg, 0.20)).with_radius(RADIUS_PILL).with_pad_xy(tab_pad_x, 0.0)
+        ..ui.Style.plain().with_bg(ui.Color.clear()).with_hover_bg(faint).with_pressed_bg(c_alpha(t.fg, 0.20)).with_radius(RADIUS_PILL).with_pad(ui.Insets { left: tab_pad_x, top: 0.0, right: tab_pad_x, bottom: 1.0, specified: true })
     })
     let tab_chrome_on = v.style(ui.Style {
         animate: true,
@@ -3621,13 +3651,14 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
         border: Option.Some(ui.Color.clear()),
         pressed_border: Option.Some(bg),
         pressed_opacity: Option.Some(0.80),
-        ..ui.Style.plain().with_bg(c_alpha(t.fg, 0.14)).with_hover_bg(c_alpha(t.fg, 0.21)).with_pressed_bg(c_alpha(t.fg, 0.30)).with_radius(RADIUS_PILL).with_pad_xy(tab_pad_x, 0.0)
+        ..ui.Style.plain().with_bg(c_alpha(t.fg, 0.14)).with_hover_bg(c_alpha(t.fg, 0.21)).with_pressed_bg(c_alpha(t.fg, 0.30)).with_radius(RADIUS_PILL).with_pad(ui.Insets { left: tab_pad_x, top: 0.0, right: tab_pad_x, bottom: 1.0, specified: true })
     })
-    let tab_lab_off = v.style(ui.Style { inherit_hover: true, pressed_opacity: Option.Some(0.78), ..ui.Style.plain().with_color(fg).with_font(ui_font(TYPE_UNIT)) })
-    let tab_lab_on = v.style(ui.Style { inherit_hover: true, pressed_opacity: Option.Some(0.78), ..ui.Style.plain().with_color(fg).with_font(ui_font_bold(TYPE_UNIT)) })
-    let tab_count = v.style(ui.Style { inherit_hover: true, pressed_opacity: Option.Some(0.78), ..ui.Style.plain().with_color(muted).with_font(ui_font(TYPE_META)) })
-    let chip = v.style(ui.Style.plain().with_color(c_alpha(t.fg, 0.78)).with_bg(faint).with_radius(11.0).with_font(ui_font(TYPE_META)).with_pad_xy(CARD_GAP, 3.0))
-    let chip_on = v.style(ui.Style.plain().with_color(on_acc).with_bg(c_alpha(on_acc_rgb, 0.18)).with_radius(11.0).with_font(ui_font(TYPE_META)).with_pad_xy(CARD_GAP, 3.0))
+    let tab_lab_off = v.style(ui.Style { inherit_hover: true, pressed_opacity: Option.Some(0.78), ..ui.Style.plain().with_color(fg).with_font(ui_font(TYPE_SUB)) })
+    let tab_lab_on = v.style(ui.Style { inherit_hover: true, pressed_opacity: Option.Some(0.78), ..ui.Style.plain().with_color(fg).with_font(ui_font_bold(TYPE_SUB)) })
+    let tab_count = v.style(ui.Style { inherit_hover: true, pressed_opacity: Option.Some(0.78), ..ui.Style.plain().with_color(muted).with_font(ui_font(TYPE_SUB)) })
+    let tab_count_on = v.style(ui.Style { inherit_hover: true, pressed_opacity: Option.Some(0.78), ..ui.Style.plain().with_color(c_alpha(t.fg, 0.72)).with_font(ui_font(TYPE_SUB)) })
+    let chip = v.style(ui.Style.plain().with_color(c_alpha(t.fg, 0.78)).with_bg(faint).with_radius(11.0).with_font(ui_font(TYPE_SUB)).with_pad_xy(CARD_GAP, 3.0))
+    let chip_on = v.style(ui.Style.plain().with_color(on_acc).with_bg(c_alpha(on_acc_rgb, 0.18)).with_radius(11.0).with_font(ui_font(TYPE_SUB)).with_pad_xy(CARD_GAP, 3.0))
     let quiet = v.style(ui.Style {
         animate: true,
         border_w: BORDER_THIN,
@@ -3638,24 +3669,24 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
     })
     let search_bg = c_solid(t.surface)
     let search_ink = if s.query.len() == 0 { muted } else { fg }
-    let search_base = ui.Style.plain().with_color(search_ink).with_bg(search_bg).with_hover_bg(search_bg).with_pressed_bg(search_bg).with_radius(RADIUS_PILL).with_font(ui_font(TYPE_TITLE)).with_pad_xy(12.0, SPACE_SM)
+    let search_base = ui.Style.plain().with_color(search_ink).with_bg(search_bg).with_hover_bg(search_bg).with_pressed_bg(search_bg).with_radius(RADIUS_PILL).with_font(ui_font(TYPE_UI)).with_pad_xy(12.0, SPACE_SM)
     let search_style = v.style(ui.Style {
         caret_ink: Option.Some(fg),
         border_w: if s.text_editing { BORDER_THIN } else { 0.0 },
         border: Option.Some(if s.text_editing { accent } else { ui.Color.clear() }),
         ..search_base
     })
-    let field_style = v.style(ui.Style.plain().with_color(fg).with_bg(faint).with_radius(RADIUS_MD).with_font(ui_font(TYPE_TRACK)).with_pad_xy(SPACE_MD, SPACE_SM))
-    let root_style = v.style(ui.Style.plain().with_bg(bg).with_color(fg).with_font(ui_font(TYPE_TRACK)).with_pad(ui.Insets { left: PANEL_PAD, top: CARD_GAP, right: PANEL_PAD, bottom: SECTION_GAP, specified: true }))
+    let field_style = v.style(ui.Style.plain().with_color(fg).with_bg(faint).with_radius(RADIUS_MD).with_font(ui_font(TYPE_TERM)).with_pad_xy(SPACE_MD, SPACE_SM))
+    let root_style = v.style(ui.Style.plain().with_bg(bg).with_color(fg).with_font(ui_font(TYPE_TERM)).with_pad(ui.Insets { left: PANEL_PAD, top: CARD_GAP, right: PANEL_PAD, bottom: SECTION_GAP, specified: true }))
     let banner_style = v.style(ui.Style {
         clip_children: true,
         ..ui.Style.plain().with_bg(mantle).with_radius(RADIUS_MD).with_pad(ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true })
     })
     let banner_inner = v.style(ui.Style.plain().with_pad(ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true }))
-    let banner_text_pad = v.style(ui.Style.plain().with_pad(ui.Insets { left: 0.0, top: 16.0, right: 2.0, bottom: 12.0, specified: true }))
+    let banner_text_pad = v.style(ui.Style.plain().with_pad(ui.Insets { left: 0.0, top: if on_now_banner { 16.0 } else { 12.0 }, right: 2.0, bottom: 12.0, specified: true }))
     let cover_style = v.style(ui.Style.plain().with_radius(0.0))
-    let badge = v.style(ui.Style.plain().with_color(fg).with_bg(wash).with_radius(3.0).with_font(ui_font_bold(TYPE_META)).with_pad_xy(7.0, 2.0))
-    let badge_text = v.style(ui.Style.plain().with_color(fg).with_font(ui_font_bold(TYPE_META)))
+    let badge = v.style(ui.Style.plain().with_color(fg).with_bg(wash).with_radius(3.0).with_font(ui_font_bold(TYPE_SUB)).with_pad_xy(7.0, 2.0))
+    let badge_text = v.style(ui.Style.plain().with_color(fg).with_font(ui_font_bold(TYPE_SUB)))
     let divider = v.style(ui.Style.plain().with_bg(c_alpha(t.fg, 0.035)))
     let tile_sel_style = v.style(ui.Style {
         animate: true,
@@ -3681,7 +3712,7 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
     let row_cur_style = v.style(ui.Style.plain().with_bg(accent).with_radius(RADIUS_SM).with_pad_xy(SPACE_SM, SPACE_XS))
     let row_pick_style = v.style(ui.Style.plain().with_bg(c_alpha(t.good, 0.20)).with_radius(RADIUS_SM).with_pad_xy(SPACE_SM, SPACE_XS))
     let row_off_style = v.style(ui.Style.plain().with_bg(ui.Color.clear()).with_radius(RADIUS_SM).with_pad_xy(SPACE_SM, SPACE_XS))
-    let err_style = v.style(ui.Style.plain().with_color(liked).with_font(ui_font(TYPE_UNIT)))
+    let err_style = v.style(ui.Style.plain().with_color(liked).with_font(ui_font(TYPE_SUB)))
     let playhead_style = v.style(ui.Style.plain().with_bg(fg))
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
     v.key(ui.KeyIn.Char { ch: 113 }, ui.Mods { ctrl: true }, Msg.Quit)
@@ -3800,11 +3831,11 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                     }
                 }
                 v.row("tabs", ui.Box { gap: 2.0, w: ui.Sizing.Hug, align: ui.Align.Center }) { mut v =>
-                    draw_tab(mut v, "tab-now", "Now Playing", if s.queue_count > 0 { s.queue_count } else { s.tracks.len().to_i64() }, on_now, show_tab_counts, tab_chrome_on, tab_chrome_off, tab_lab_on, tab_lab_off, tab_count, Msg.ShowQueue)
-                    draw_tab(mut v, "tab-lists", "Playlists", s.playlist_count, on_lists, show_tab_counts, tab_chrome_on, tab_chrome_off, tab_lab_on, tab_lab_off, tab_count, Msg.ShowPlaylists)
+                    draw_tab(mut v, "tab-now", "Now Playing", if s.queue_count > 0 { s.queue_count } else { s.tracks.len().to_i64() }, on_now, show_tab_counts, tab_chrome_on, tab_chrome_off, tab_lab_on, tab_lab_off, if on_now { tab_count_on } else { tab_count }, Msg.ShowQueue)
+                    draw_tab(mut v, "tab-lists", "Playlists", s.playlist_count, on_lists, show_tab_counts, tab_chrome_on, tab_chrome_off, tab_lab_on, tab_lab_off, if on_lists { tab_count_on } else { tab_count }, Msg.ShowPlaylists)
                     if show_extra_tabs {
-                        draw_tab(mut v, "tab-genres", "Genres", s.genre_count, on_genres, show_tab_counts, tab_chrome_on, tab_chrome_off, tab_lab_on, tab_lab_off, tab_count, Msg.ShowGenres)
-                        draw_tab(mut v, "tab-mixes", "Mixes", s.mix_count, on_mixes, show_tab_counts, tab_chrome_on, tab_chrome_off, tab_lab_on, tab_lab_off, tab_count, Msg.ShowMixes)
+                        draw_tab(mut v, "tab-genres", "Genres", s.genre_count, on_genres, show_tab_counts, tab_chrome_on, tab_chrome_off, tab_lab_on, tab_lab_off, if on_genres { tab_count_on } else { tab_count }, Msg.ShowGenres)
+                        draw_tab(mut v, "tab-mixes", "Mixes", s.mix_count, on_mixes, show_tab_counts, tab_chrome_on, tab_chrome_off, tab_lab_on, tab_lab_off, if on_mixes { tab_count_on } else { tab_count }, Msg.ShowMixes)
                     }
                 }
             }
@@ -3831,7 +3862,7 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                     v.image_styled("bannerblur", ui.Size { w: banner_w, h: banner_h }, s.blur, cover_style)
                 }
                 v.row("bannerbody", ui.Box { gap: 8.0, w: ui.Sizing.Fill, h: ui.Sizing.Fill, align: ui.Align.Center, style: banner_inner }) { mut v =>
-                    v.col("bannertext", ui.Box { gap: 6.0, w: ui.Sizing.Fill, h: ui.Sizing.Fill, style: banner_text_pad }) { mut v =>
+                    v.col("bannertext", ui.Box { gap: 6.0, w: ui.Sizing.Fill, h: ui.Sizing.Fill, justify: if on_now { ui.Justify.Start } else { ui.Justify.Center }, style: banner_text_pad }) { mut v =>
                         v.row("caption", ui.Box { gap: 10.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
                             v.row("badgew", ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug, align: ui.Align.Center, style: badge }) { mut v =>
                                 v.text("badge", banner_caption(s), badge_text)
@@ -3928,9 +3959,7 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                         if on_now && s.path.len() > 0 {
                             v.row("seekrow", ui.Box { gap: 6.0, w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
                                 v.text_box("pos", pos_text, ui.Sizing.Fixed { pt: pos_w }, ui.Sizing.Hug, time_style)
-                                let samples = s.wave.clone()
                                 let progress = if s.duration_sec > 0.0 { s.position_sec / s.duration_sec } else { 0.0 }
-                                let viz_lvls = s.viz_levels.clone()
                                 v.stack("wavestack", ui.Box { w: ui.Sizing.Fixed { pt: wave_w }, h: ui.Sizing.Fixed { pt: wave_h } }) { mut v =>
                                     v.on_drag({ ev =>
                                         if ev.kind is ui.DragKind.End {
@@ -3941,10 +3970,10 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                                     })
                                     let wave_rev = mix_rev(mix_rev(s.ui_rev, s.wave.len()), wave_w.to_i64().to_u64())
                                     v.row_rev("wavecol", wave_rev, ui.Box { w: ui.Sizing.Fixed { pt: wave_w }, h: ui.Sizing.Fixed { pt: wave_h }, gap: 0.0 }) { mut v =>
-                                        let s0 = samples.clone()
-                                        let s1 = samples.clone()
-                                        let s2 = samples.clone()
-                                        let s3 = samples.clone()
+                                        let s0 = s.wave.clone()
+                                        let s1 = s.wave.clone()
+                                        let s2 = s.wave.clone()
+                                        let s3 = s.wave.clone()
                                         let ww = wave_part
                                         let wh = wave_h
                                         v.canvas_static("wave-a", ui.Size { w: ww, h: wh }, { mut ctx =>
@@ -3960,31 +3989,14 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                                             paint_wave_part(mut ctx, s3, ww, wh, 0.75, 1.0, t)
                                         })
                                     }
-                                    if viz_lvls.len() > 0 && s.state == "playing" {
-                                        v.row("cavacol", ui.Box { w: ui.Sizing.Fixed { pt: wave_w }, h: ui.Sizing.Fixed { pt: wave_h }, gap: 0.0 }) { mut v =>
-                                            let v0 = viz_lvls.clone()
-                                            let v1 = viz_lvls.clone()
-                                            let v2 = viz_lvls.clone()
-                                            let v3 = viz_lvls.clone()
-                                            let w0 = samples.clone()
-                                            let w1 = samples.clone()
-                                            let w2 = samples.clone()
-                                            let w3 = samples.clone()
-                                            let ww = wave_part
-                                            let wh = wave_h
-                                            v.canvas("cava-a", ui.Size { w: ww, h: wh }, { mut ctx, _ =>
-                                                paint_cava_part(mut ctx, v0, w0, ww, wh, 0.0, 0.25, t)
-                                            })
-                                            v.canvas("cava-b", ui.Size { w: ww, h: wh }, { mut ctx, _ =>
-                                                paint_cava_part(mut ctx, v1, w1, ww, wh, 0.25, 0.5, t)
-                                            })
-                                            v.canvas("cava-c", ui.Size { w: ww, h: wh }, { mut ctx, _ =>
-                                                paint_cava_part(mut ctx, v2, w2, ww, wh, 0.5, 0.75, t)
-                                            })
-                                            v.canvas("cava-d", ui.Size { w: ww, h: wh }, { mut ctx, _ =>
-                                                paint_cava_part(mut ctx, v3, w3, ww, wh, 0.75, 1.0, t)
-                                            })
-                                        }
+                                    if s.viz_levels.len() > 0 && s.state == "playing" {
+                                        let vl = s.viz_levels.clone()
+                                        let ws = s.wave.clone()
+                                        let wp = wave_part
+                                        let wh = wave_h
+                                        v.canvas("cava-all", ui.Size { w: wave_w, h: wh }, { mut ctx, _ =>
+                                            paint_cava_full(mut ctx, vl, ws, wp, wh, t)
+                                        })
                                     }
                                     let clamped_p = if progress < 0.0 { 0.0 } else if progress > 1.0 { 1.0 } else { progress }
                                     let head_w: f32 = 1.5
@@ -4038,12 +4050,9 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if s.open_name.len() > 0 && (s.view == "artists" || s.view == "albums" || s.view == "labels" || s.view == "genres" || s.view == "years") {
+        if s.open_name.len() > 0 && s.view == "albums" && s.tracks.len() > 0 {
             v.row("pagehead", ui.Box { gap: 6.0 }) { mut v =>
-                if s.view == "albums" && s.tracks.len() > 0 {
-                    v.button_styled("editalbum", "Edit album", quiet, Msg.OpenAlbumEdit)
-                }
-                v.button_styled("editfield", "Edit tag", quiet, Msg.OpenFieldEdit)
+                v.button_styled("editalbum", "Edit album", quiet, Msg.OpenAlbumEdit)
             }
         }
         if s.view == "discover" && s.discover_seed.len() > 0 {
@@ -4273,7 +4282,7 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
                                                 let meta_st = if filled { row_meta_on } else if selected || picked { row_meta_sel } else { row_meta }
                                                 v.text_box("qart-$i", elide_line(mut v, upper, meta_font, text_w), ui.Sizing.Fill, ui.Sizing.Fixed { pt: 15.0 }, meta_st)
                                             }
-                                            let title_font = if filled { ui_font_bold(TYPE_TRACK) } else { ui_font(TYPE_TRACK) }
+                                            let title_font = if filled { ui_font_bold(TYPE_TERM) } else { ui_font(TYPE_TERM) }
                                             v.text_box("qtit-$i", elide_line(mut v, row.title.clone(), title_font, text_w), ui.Sizing.Fill, ui.Sizing.Fixed { pt: 23.0 }, if filled { row_title_on } else { row_title })
                                         }
                                         v.row("qright-$i", ui.Box { gap: 7.0, w: ui.Sizing.Hug, align: ui.Align.Center }) { mut v =>
@@ -4413,22 +4422,18 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn send_eq(s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
-    let bands = "["
+    let bands: Vec<std.json.Value> = Vec.with_capacity(s.eq_gains.len())
     loop (i: u64 = 0) {
         if i >= s.eq_gains.len() {
             break
         }
-        if i > 0 {
-            bands.push(",")
-        }
-        std.text.push_i64(mut bands, s.eq_gains[i])
+        bands.push(std.json.Value.from_i64(s.eq_gains[i]))
         continue(i + 1)
     }
-    bands.push("]")
     let params = std.json.object()
     params.push("enabled", std.json.Value.Bool(s.eq_enabled))
     params.push("preamp", std.json.Value.from_i64(s.eq_preamp))
-    params.push("bands", std.json.Value.parse(bands) ?? std.json.Value.Null)
+    params.push("bands", std.json.Value.List { items: bands.items })
     let _ = call("eq.set", params.finish())
 }
 
@@ -4647,8 +4652,12 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             } else if id != 0 || id_text.len() > 0 || url.len() > 0 {
                                 play_remote_or_toggle(st, source, row_remote_id(id, id_text), url)
                             }
-                            apply_transport(mut st)
-                            follow_queue(mut st)
+                            if st.view == "queue" || st.view == "discover" {
+                                apply_transport(mut st)
+                                follow_queue(mut st)
+                            } else {
+                                go_now_playing(mut st)
+                            }
                         } else {
                             st.sel = index
                             st.last_click_idx = index
@@ -5008,8 +5017,14 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                         st.sel = list_start(st)
                         warm_visible(mut st)
                     },
-                    Msg.PlayPage => play_visible_page(st),
-                    Msg.AddPage => add_visible_page(st),
+                    Msg.PlayPage => {
+                        play_visible_page(st)
+                        go_now_playing(mut st)
+                    },
+                    Msg.AddPage => {
+                        add_visible_page(st)
+                        go_now_playing(mut st)
+                    },
                     Msg.QueueUp { index } => {
                         if can_reorder_queue(st) {
                             let params = std.json.object()
@@ -5257,14 +5272,17 @@ pub fn main() -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, 
                             }
                         }
                     },
-                    Msg.PlayGrid { name } => play_grid(st, name),
-                    Msg.AddGrid { name } => add_grid(st, name),
+                    Msg.PlayGrid { name } => {
+                        play_grid(st, name)
+                        go_now_playing(mut st)
+                    },
+                    Msg.AddGrid { name } => {
+                        add_grid(st, name)
+                        go_now_playing(mut st)
+                    },
                     Msg.QueueAppend { path } => {
-                        let encoded = "["
-                        encoded.push(std.json.Value.Str(path).encode())
-                        encoded.push("]")
                         let params = std.json.object()
-                        params.push("paths", std.json.Value.parse(encoded) ?? std.json.Value.Null)
+                        params.push("paths", paths_value([path]))
                         let _ = call("queue.append", params.finish())
                     },
                     Msg.SetIncoming { path, folder } => {

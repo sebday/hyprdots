@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch Brave after the session notification server (evoshell/quickshell) is up.
+# Launch Brave after the session notification server (evoshell) is up.
 # Chromium probes org.freedesktop.Notifications at startup; if missing, it uses
 # in-browser popup windows for the whole session instead of dbus toasts.
 

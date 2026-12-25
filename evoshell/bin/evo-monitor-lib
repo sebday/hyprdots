@@ -38,13 +38,10 @@ evo_monitor_request() {
     [[ "$path" == /* ]] || path="/${path}"
     base="$(evo_monitor_url)"
     url="${base}${path}"
-    case "$url" in
-        https://*|http://127.0.0.1*|http://localhost*) ;;
-        *)
-            echo "evo-monitor-lib: unsupported URL scheme" >&2
-            return 1
-            ;;
-    esac
+    if [[ ! "$url" =~ ^https://[^[:space:]]+$ && ! "$url" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?(/.*)?$ ]]; then
+        echo "evo-monitor-lib: unsupported URL scheme" >&2
+        return 1
+    fi
 
     token="$(_evo_monitor_resolve_secret MONITOR_API_TOKEN)" || {
         echo "evo-monitor-lib: invalid MONITOR_API_TOKEN" >&2
@@ -79,7 +76,7 @@ evo_monitor_request() {
         -X "$method"
     )
     if [[ "$url" == https://* ]]; then
-        curl_args+=(--proto '=https' --proto-redir '=https')
+        curl_args+=(--proto '=https' --proto-redir '=https' --noproxy '*')
     fi
     if [[ -n "$body" ]]; then
         curl_args+=(--data-binary "$body")

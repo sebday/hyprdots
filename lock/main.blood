@@ -180,10 +180,36 @@ priv fn load_blurred_wallpaper(state_dir: str) -> (Vec<u8>, u32, u32) needs { st
     (b3, small.w, small.h)
 }
 
+priv fn passwd_field(field_idx: u64) -> str needs { std.sys.Process } {
+    let (ok_u, uid_raw, _) = try { proc.capture_output("id", ["-u"], 64u64, 1000000000u64)? } catch { _ => (false, "", "") }
+    if !ok_u { return "" }
+    let uid = uid_raw.trim().clone()
+    if uid.len() == 0u64 { return "" }
+    let (ok_p, line_raw, _) = try { proc.capture_output("getent", ["passwd", uid], 512u64, 1000000000u64)? } catch { _ => (false, "", "") }
+    if !ok_p { return "" }
+    let line = line_raw.trim().clone()
+    let cur: u64 = 0u64
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= line.len() {
+        if i == line.len() || line.byte(i) == 58u8 {
+            if cur == field_idx {
+                return line[start..i].clone()
+            }
+            cur += 1u64
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    ""
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, LockHost } {
-        let home = std.sys.Env.var("HOME") ?? "/home/seb"
-        let user = std.sys.Env.var("USER") ?? (std.sys.Env.var("LOGNAME") ?? "seb")
+        let env_home = std.sys.Env.var("HOME") ?? ""
+        let home = if env_home.len() > 0u64 { env_home } else { passwd_field(5u64) }
+        let env_user = std.sys.Env.var("USER") ?? (std.sys.Env.var("LOGNAME") ?? "")
+        let user = if env_user.len() > 0u64 { env_user } else { passwd_field(0u64) }
         let evoshell_root = std.sys.Env.var("EVOSHELL_ROOT") ?? "${home}/Projects/evoshell/evoshell"
         let theme_dir = "${home}/.themes/current"
         let state_dir = "${home}/.local/state/evoshell"
@@ -211,16 +237,18 @@ pub fn main() -> u8 {
         }
 
         // Notify evo-overlays that lock is engaged (clears open overlays/OSD/toasts)
-        let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
-        let ipc_sock = "${rt}/evoshell/ipc.sock"
-        let fd_opt: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(ipc_sock)?) } catch { _ => .None }
-        match move fd_opt {
-            .Some(fd) => {
-                let req: [u8] = "{\"cmd\":\"lock\"}\n"
-                let _ = try { std.sys.Net.send(fd, req)?; true } catch { _ => false }
-                std.sys.Net.close_quiet(move fd)
-            },
-            .None => {},
+        let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+        let ipc_sock = if rt.len() > 0u64 && rt.starts_with("/") { "${rt}/evoshell/ipc.sock" } else { "" }
+        if ipc_sock.len() > 0u64 {
+            let fd_opt: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(ipc_sock)?) } catch { _ => .None }
+            match move fd_opt {
+                .Some(fd) => {
+                    let req: [u8] = "{\"cmd\":\"lock\"}\n"
+                    let _ = try { std.sys.Net.send(fd, req)?; true } catch { _ => false }
+                    std.sys.Net.close_quiet(move fd)
+                },
+                .None => {},
+            }
         }
 
         let pal = theme.load_live_with_looks(theme_dir, state_dir, config_dir)
@@ -242,14 +270,16 @@ pub fn main() -> u8 {
         )
 
         // Notify evo-overlays that lock is released
-        let fd_opt2: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(ipc_sock)?) } catch { _ => .None }
-        match move fd_opt2 {
-            .Some(fd2) => {
-                let req2: [u8] = "{\"cmd\":\"unlock\"}\n"
-                let _ = try { std.sys.Net.send(fd2, req2)?; true } catch { _ => false }
-                std.sys.Net.close_quiet(move fd2)
-            },
-            .None => {},
+        if ipc_sock.len() > 0u64 {
+            let fd_opt2: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(ipc_sock)?) } catch { _ => .None }
+            match move fd_opt2 {
+                .Some(fd2) => {
+                    let req2: [u8] = "{\"cmd\":\"unlock\"}\n"
+                    let _ = try { std.sys.Net.send(fd2, req2)?; true } catch { _ => false }
+                    std.sys.Net.close_quiet(move fd2)
+                },
+                .None => {},
+            }
         }
 
         // Run monitor wake helper after clean unlock

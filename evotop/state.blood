@@ -7,8 +7,6 @@ pub enum Msg {
     SelectHost { idx: u64 }
     NextHost
     PrevHost
-    SetViewMode { mode: ViewMode }
-    ToggleViewMode
     StepInterval { delta: i32 }
     SetFilter { q: str }
     TypeFilterChar { ch: u32 }
@@ -36,7 +34,6 @@ pub enum Msg {
     SendSignalNum { sig: i32 }
     StepNice { delta: i32 }
     ReconnectAll
-    FocusHostAndProc { host_idx: u64, pid: i32 }
     Quit
 }
 
@@ -67,7 +64,6 @@ pub struct AppState {
     pub daemon_connected: bool,
     pub hosts: Vec<HostSlot>,
     pub active_host: u64,
-    pub view_mode: ViewMode,
     pub interval_ms: u64,
     pub history_len: u64,
     pub disk_warn_pct: u64,
@@ -101,7 +97,6 @@ pub fn new_state(p: config.Paths, pal: theme.Palette) -> AppState {
         daemon_connected: false,
         hosts: [],
         active_host: 0u64,
-        view_mode: ViewMode.Focus,
         interval_ms: 2000u64,
         history_len: 180u64,
         disk_warn_pct: 90u64,
@@ -141,7 +136,7 @@ pub fn active_proc_rows(s: AppState) -> Vec<DisplayProc> {
         per_core: s.per_core,
         core_count: cores,
     }
-    build_proc_view(hs.sample.procs.clone(), q)
+    build_proc_view(hs.sample.procs, q)
 }
 
 pub fn resolve_selected_proc(s: AppState, rows: Vec<DisplayProc>) -> Option<DisplayProc> {
@@ -344,23 +339,14 @@ priv fn append_ascii_char(s: str, ch: u32) -> str {
     let b = std.bytes.Bytes.with_capacity(s.len() + 1u64)
     b.push_str(s)
     b.push_byte(ch.to_u8())
-    try { std.bytes.to_str(b.view_of())? } catch { _ => s.clone() }
+    try { std.bytes.to_str(b.view_of())? } catch { std.Malformed { .. } => s.clone() }
 }
 
 priv fn pop_last_char(s: str) -> str {
     let n = s.len()
     if n <= 1u64 { return "" }
-    let end = n - 1u64
-    while end > 0u64 && (s.byte(end) & 192u8) == 128u8 {
-        end -= 1u64
-    }
-    let b = std.bytes.Bytes.with_capacity(end)
-    let i: u64 = 0u64
-    while i < end {
-        b.push_byte(s.byte(i))
-        i += 1u64
-    }
-    try { std.bytes.to_str(b.view_of())? } catch { _ => "" }
+    let end = s.floor_char_boundary(n - 1u64)
+    if end == 0u64 { "" } else { s[0..end].clone() }
 }
 
 pub fn update_state(mut s: AppState, move msg: Msg, now_ns: i64, mut cmds: ui.Cmds<Msg>) {
@@ -375,7 +361,6 @@ pub fn update_state(mut s: AppState, move msg: Msg, now_ns: i64, mut cmds: ui.Cm
         .SelectHost { idx } => {
             if idx < s.hosts.len() {
                 s.active_host = idx
-                s.view_mode = ViewMode.Focus
                 s.selected_pid = 0
                 s.selected_idx = 0
                 s.modal = ModalKind.None
@@ -399,16 +384,6 @@ pub fn update_state(mut s: AppState, move msg: Msg, now_ns: i64, mut cmds: ui.Cm
                 s.modal = ModalKind.None
                 s.ui_rev = s.ui_rev.wrapping_add(1u64)
             }
-        },
-        .SetViewMode { mode } => {
-            s.view_mode = mode
-            s.modal = ModalKind.None
-            s.ui_rev = s.ui_rev.wrapping_add(1u64)
-        },
-        .ToggleViewMode => {
-            s.view_mode = if s.view_mode == ViewMode.Focus { ViewMode.All } else { ViewMode.Focus }
-            s.modal = ModalKind.None
-            s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
         .StepInterval { delta } => {
             let next = step_interval_ms(s.interval_ms, delta)
@@ -456,7 +431,6 @@ pub fn update_state(mut s: AppState, move msg: Msg, now_ns: i64, mut cmds: ui.Cm
         .FocusFilter => {
             s.filter_focused = true
             s.want_focus_filter = true
-            s.view_mode = ViewMode.Focus
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
         .ClearFilterOrClose => {
@@ -556,16 +530,6 @@ pub fn update_state(mut s: AppState, move msg: Msg, now_ns: i64, mut cmds: ui.Cm
             s.toast_ok = true
             s.toast_until_ns = now_ns + 2500000000
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
-        },
-        .FocusHostAndProc { host_idx, pid } => {
-            if host_idx < s.hosts.len() {
-                s.active_host = host_idx
-                s.view_mode = ViewMode.Focus
-                s.selected_pid = pid
-                s.show_proc_detail = true
-                s.modal = ModalKind.None
-                s.ui_rev = s.ui_rev.wrapping_add(1u64)
-            }
         },
         .Quit => { cmds.quit() },
     }

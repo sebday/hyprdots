@@ -11,6 +11,7 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <security/pam_appl.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -87,6 +88,8 @@ struct LockApp {
     /* PAM worker thread + wakeup pipe */
     int wake_pipe[2];
     pthread_mutex_t mu;
+    pthread_t auth_thread;
+    bool auth_thread_valid;
     bool auth_running;
     int auth_result; /* 0 = pending, 1 = ok, -1 = failed */
 };
@@ -135,6 +138,16 @@ static int pam_conv_cb(int num_msg, const struct pam_message **msg,
     for (int i = 0; i < num_msg; i++) {
         if (msg[i]->msg_style == PAM_PROMPT_ECHO_OFF || msg[i]->msg_style == PAM_PROMPT_ECHO_ON) {
             r[i].resp = strdup(d->pw);
+            if (!r[i].resp) {
+                for (int j = 0; j < i; j++) {
+                    if (r[j].resp) {
+                        explicit_bzero(r[j].resp, strlen(r[j].resp));
+                        free(r[j].resp);
+                    }
+                }
+                free(r);
+                return PAM_BUF_ERR;
+            }
             r[i].resp_retcode = 0;
         }
     }
@@ -199,6 +212,18 @@ static void start_auth(LockApp *app) {
         pthread_mutex_unlock(&app->mu);
         return;
     }
+    pthread_mutex_unlock(&app->mu);
+
+    if (app->auth_thread_valid) {
+        pthread_join(app->auth_thread, NULL);
+        app->auth_thread_valid = false;
+    }
+
+    pthread_mutex_lock(&app->mu);
+    if (app->auth_running || app->pw_len == 0) {
+        pthread_mutex_unlock(&app->mu);
+        return;
+    }
     AuthThreadArg *ta = calloc(1, sizeof(AuthThreadArg));
     if (!ta) {
         pthread_mutex_unlock(&app->mu);
@@ -215,9 +240,8 @@ static void start_auth(LockApp *app) {
     app->auth_result = 0;
     pthread_mutex_unlock(&app->mu);
 
-    pthread_t th;
-    if (pthread_create(&th, NULL, auth_worker, ta) == 0) {
-        pthread_detach(th);
+    if (pthread_create(&app->auth_thread, NULL, auth_worker, ta) == 0) {
+        app->auth_thread_valid = true;
     } else {
         explicit_bzero(ta->pw, sizeof(ta->pw));
         free(ta);
@@ -607,13 +631,19 @@ int32_t evo_lock_run(
     const uint8_t *bg_rgba, uint64_t bg_rgba_len,
     uint32_t bg_w, uint32_t bg_h
 ) {
-    if (!user || user_len == 0 || user_len >= 120) return -1;
     if (!evo_lock_pam_ready(pam_dir, pam_dir_len)) return -2;
 
     LockApp app;
     memset(&app, 0, sizeof(app));
-    memcpy(app.user, user, (size_t)user_len);
-    app.user[user_len] = '\0';
+    struct passwd *pw = getpwuid(geteuid());
+    if (pw && pw->pw_name && pw->pw_name[0]) {
+        snprintf(app.user, sizeof(app.user), "%s", pw->pw_name);
+    } else if (user && user_len > 0 && user_len < 120) {
+        memcpy(app.user, user, (size_t)user_len);
+        app.user[user_len] = '\0';
+    } else {
+        return -1;
+    }
     if (pam_dir && pam_dir_len > 0 && pam_dir_len < sizeof(app.pam_dir) - 1) {
         memcpy(app.pam_dir, pam_dir, (size_t)pam_dir_len);
         app.pam_dir[pam_dir_len] = '\0';
@@ -677,6 +707,11 @@ int32_t evo_lock_run(
         if (res != 0) app.auth_result = 0;
         pthread_mutex_unlock(&app.mu);
 
+        if (res != 0 && app.auth_thread_valid) {
+            pthread_join(app.auth_thread, NULL);
+            app.auth_thread_valid = false;
+        }
+
         if (res == 1) {
             app.unlocked = true;
             break;
@@ -738,6 +773,10 @@ cleanup:
     if (app.xkb_state) xkb_state_unref(app.xkb_state);
     if (app.xkb_keymap) xkb_keymap_unref(app.xkb_keymap);
     if (app.xkb_ctx) xkb_context_unref(app.xkb_ctx);
+    if (app.auth_thread_valid) {
+        pthread_join(app.auth_thread, NULL);
+        app.auth_thread_valid = false;
+    }
     close(app.wake_pipe[0]);
     close(app.wake_pipe[1]);
     pthread_mutex_destroy(&app.mu);

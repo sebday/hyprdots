@@ -27,13 +27,14 @@ panel_pids() {
 }
 
 daemon_ready() {
-	[[ -S "$SOCKET" ]]
+	[[ -S "$SOCKET" ]] && pgrep -f '[e]votop serve' >/dev/null 2>&1
 }
 
 start_daemon() {
 	if daemon_ready; then
 		return 0
 	fi
+	rm -f "$SOCKET"
 	if [[ ! -x "$DAEMON_BIN" ]]; then
 		echo "evotop: missing ${DAEMON_BIN}" >&2
 		return 1

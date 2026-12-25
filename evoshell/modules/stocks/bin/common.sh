@@ -231,9 +231,18 @@ evo_bar_merge_history() {
   done <<<"$stdin_data"
 
   merged=$(jq -c --argjson keep "$keep" 'sort_by(.date) | .[-$keep:]' <<<"$existing")
-  tmp="$(mktemp)"
-  printf '%s\n' "$merged" | jq '.' >"$tmp"
-  mv "$tmp" "$path"
+  local dir
+  dir="$(dirname "$path")"
+  mkdir -p -m 700 "$dir"
+  (
+    umask 077
+    tmp="$(/usr/bin/mktemp -p "$dir" .history.XXXXXXXXXX)" || exit 1
+    if ! printf '%s\n' "$merged" | jq '.' >"$tmp"; then
+      rm -f -- "$tmp"
+      exit 1
+    fi
+    mv -f -T -- "$tmp" "$path"
+  )
   jq -r '
     .[]
     | if (.open != null and .high != null and .low != null and .close != null) then

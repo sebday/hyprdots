@@ -3,9 +3,9 @@ namespace overlays
 // ---- System Helpers (Hyprland focus, wpctl audio, desktop scan, icons, IPC) ----
 
 priv fn hypr_sock1_path() -> str needs { std.sys.Env } {
-    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/run/user/1000"
+    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
     let sig = std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") ?? ""
-    if sig.len() == 0u64 { return "" }
+    if rt.len() == 0u64 || sig.len() == 0u64 { return "" }
     "${rt}/hypr/${sig}/.socket.sock"
 }
 
@@ -110,7 +110,7 @@ priv fn read_notif_output(config_dir: str, evoshell_root: str) -> str needs { st
     let u = try { std.sys.Fs.read_text("${config_dir}/shell.json")? } catch { _ => "" }
     let b = try { std.sys.Fs.read_text("${evoshell_root}/shell.json")? } catch { _ => "" }
     let src = if u.contains("\"notifications\"") { u } else { b }
-    let doc = try { std.json.Value.parse(src.trim())? } catch { _ => return "HDMI-A-1" }
+    let doc = try { std.json.Value.parse(src.trim())? } catch { _ => return "" }
     match doc.get_view("notifications") {
         .Some(n) => match n.get_view("output") {
             .Some(v) => {
@@ -121,7 +121,7 @@ priv fn read_notif_output(config_dir: str, evoshell_root: str) -> str needs { st
         },
         .None => {},
     }
-    "HDMI-A-1"
+    ""
 }
 
 priv fn focused_monitor_info() -> (str, i64, i64) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
@@ -167,6 +167,40 @@ priv fn capture_quick(program: str, args: Vec<str>, limit: u64, timeout_ms: u64)
         std.sys.IoError { .. } => (false, "", ""),
     }
     if ok { out } else { "" }
+}
+
+priv fn passwd_field(field_idx: u64) -> str needs { std.sys.Process } {
+    let uid = capture_quick("id", ["-u"], 64u64, 1000u64).trim().clone()
+    if uid.len() == 0u64 { return "" }
+    let line = capture_quick("getent", ["passwd", uid], 512u64, 1000u64).trim().clone()
+    let cur: u64 = 0u64
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= line.len() {
+        if i == line.len() || line.byte(i) == 58u8 {
+            if cur == field_idx {
+                return line[start..i].clone()
+            }
+            cur += 1u64
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn resolve_home_dir() -> str needs { std.sys.Env, std.sys.Process } {
+    let env_home = std.sys.Env.var("HOME") ?? ""
+    if env_home.len() > 0u64 { return env_home }
+    passwd_field(5u64)
+}
+
+priv fn resolve_username() -> str needs { std.sys.Env, std.sys.Process } {
+    let env_u = std.sys.Env.var("USER") ?? (std.sys.Env.var("LOGNAME") ?? "")
+    if env_u.len() > 0u64 { return env_u }
+    let pw_u = passwd_field(0u64)
+    if pw_u.len() > 0u64 { return pw_u }
+    "user"
 }
 
 priv fn parse_wpctl_volume(raw: str) -> (i64, bool) {
@@ -498,6 +532,44 @@ priv fn load_looks_live(config_dir: str) -> LooksState needs { std.sys.Fs } {
     parse_looks_json(raw)
 }
 
+priv fn load_bar_panels_live(config_dir: str) -> Vec<BarPanelEntry> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text("${config_dir}/shell.json")? } catch { _ => "" }
+    parse_bar_panels_json(raw)
+}
+
+priv fn load_bar_widgets_live(config_dir: str) -> Vec<BarPanelEntry> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text("${config_dir}/shell.json")? } catch { _ => "" }
+    parse_bar_widgets_json(raw)
+}
+
+priv fn save_bar_panels_disk(config_dir: str, panels: Vec<BarPanelEntry>, widgets: Vec<BarPanelEntry>) needs { std.sys.Process } {
+    let path = "${config_dir}/shell.json"
+    let order_csv = ""
+    let known_csv = ""
+    let hidden_csv = ""
+    let i: u64 = 0u64
+    while i < panels.len() {
+        let bp = panels[i]
+        order_csv = if order_csv.len() == 0u64 { bp.id.clone() } else { "${order_csv},${bp.id}" }
+        known_csv = if known_csv.len() == 0u64 { bp.id.clone() } else { "${known_csv},${bp.id}" }
+        if !bp.enabled {
+            hidden_csv = if hidden_csv.len() == 0u64 { bp.id.clone() } else { "${hidden_csv},${bp.id}" }
+        }
+        i += 1u64
+    }
+    let wi: u64 = 0u64
+    while wi < widgets.len() {
+        let bw = widgets[wi]
+        known_csv = if known_csv.len() == 0u64 { bw.id.clone() } else { "${known_csv},${bw.id}" }
+        if !bw.enabled {
+            hidden_csv = if hidden_csv.len() == 0u64 { bw.id.clone() } else { "${hidden_csv},${bw.id}" }
+        }
+        wi += 1u64
+    }
+    let py = "import json, os, sys; p, ord_s, kn_s, hid_s = sys.argv[1:5]; d = json.load(open(p)) if os.path.exists(p) else {'version': 1}; b = d.setdefault('bar', {}); b['order'] = [x for x in ord_s.split(',') if x]; known = set(x for x in kn_s.split(',') if x); prev_hid = [x for x in b.get('hidden', []) if x not in known]; b['hidden'] = prev_hid + [x for x in hid_s.split(',') if x]; tmp = p + '.tmp'; open(tmp, 'w').write(json.dumps(d, indent=2) + '\\n'); os.replace(tmp, p)"
+    let _ = capture_quick("/usr/bin/python3", ["-c", py, path, order_csv, known_csv, hidden_csv], 512u64, 2000u64)
+}
+
 priv fn sync_dock_textures(mut win: ui.Window, mut s: OverlayUiState) needs { std.sys.Fs, ui.WindowHost } {
     if !win.is_open() { return }
     let n = s.dock_apps.len()
@@ -650,6 +722,118 @@ priv fn sync_clip_thumbs(mut win: ui.Window, mut s: OverlayUiState, evoshell_roo
     }
 }
 
+priv fn hex_nibble(n: u8) -> str {
+    if n == 0u8 { return "0" }
+    if n == 1u8 { return "1" }
+    if n == 2u8 { return "2" }
+    if n == 3u8 { return "3" }
+    if n == 4u8 { return "4" }
+    if n == 5u8 { return "5" }
+    if n == 6u8 { return "6" }
+    if n == 7u8 { return "7" }
+    if n == 8u8 { return "8" }
+    if n == 9u8 { return "9" }
+    if n == 10u8 { return "a" }
+    if n == 11u8 { return "b" }
+    if n == 12u8 { return "c" }
+    if n == 13u8 { return "d" }
+    if n == 14u8 { return "e" }
+    "f"
+}
+
+priv fn emoji_hex_key(glyph: str) -> str {
+    let out = ""
+    let i: u64 = 0u64
+    while i < glyph.len() {
+        let b = glyph.byte(i)
+        out = "${out}${hex_nibble(b >> 4u8)}${hex_nibble(b & 0x0Fu8)}"
+        i += 1u64
+    }
+    out
+}
+
+priv fn sync_emoji_textures(mut win: ui.Window, mut s: OverlayUiState, evoshell_root: str, home: str) needs { std.sys.Fs, std.sys.Process, ui.WindowHost } {
+    if !win.is_open() || s.clip_tab != 1u8 { return }
+    let idxs = filter_emoji_indices(s.emoji_items, s.clip_query, 160u64)
+    if idxs.len() == 0u64 { return }
+    let cols: u64 = 8u64
+    let safe_sel = if s.clip_sel < idxs.len() { s.clip_sel } else { 0u64 }
+    let sel_row = safe_sel / cols
+    let start_row: u64 = if sel_row >= 8u64 { sel_row - 7u64 } else { 0u64 }
+    let start_flat = start_row * cols
+    let end_flat = if start_flat + 64u64 < idxs.len() { start_flat + 64u64 } else { idxs.len() }
+    let cache_dir = "${home}/.cache/evoshell/emoji"
+
+    // Collect any visible glyphs missing from the disk PNG cache and extract them in one batch.
+    let batch_args: Vec<str> = [cache_dir.clone()]
+    let flat = start_flat
+    while flat < end_flat {
+        let g = s.emoji_items[idxs[flat]].glyph
+        let have = false
+        let k: u64 = 0u64
+        while k < s.emoji_img_glyphs.len() {
+            if s.emoji_img_glyphs[k] == g { have = true; break }
+            k += 1u64
+        }
+        if !have {
+            let hx = emoji_hex_key(g)
+            let p = "${cache_dir}/${hx}.png"
+            if !(std.sys.Fs.exists(p) ?? false) {
+                batch_args.push(hx)
+            }
+        }
+        flat += 1u64
+    }
+    if batch_args.len() > 1u64 {
+        let _ = capture_quick("${evoshell_root}/bin/evo-emoji-cache", batch_args, 256u64, 3000u64)
+    }
+
+    // Decode and upload up to 32 visible emoji PNGs per tick (2 ticks for a full 8x8 page).
+    let uploaded: u64 = 0u64
+    let changed = false
+    flat = start_flat
+    while flat < end_flat && uploaded < 32u64 {
+        let g = s.emoji_items[idxs[flat]].glyph
+        let have = false
+        let k: u64 = 0u64
+        while k < s.emoji_img_glyphs.len() {
+            if s.emoji_img_glyphs[k] == g { have = true; break }
+            k += 1u64
+        }
+        if !have {
+            uploaded += 1u64
+            let hx = emoji_hex_key(g)
+            let p = "${cache_dir}/${hx}.png"
+            let ok_img: Option<ui.ImageId> = .None
+            if std.sys.Fs.exists(p) ?? false {
+                let raw_opt: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(p)?) } catch { _ => .None }
+                match raw_opt {
+                    .Some(raw) => {
+                        let dec_opt: Option<image.Image> = try { .Some(image.decode(raw.view_of(), image.Caps.default())?) } catch { _ => .None }
+                        match move dec_opt {
+                            .Some(img) => {
+                                if img.w > 0u32 && img.h > 0u32 {
+                                    let id = win.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+                                    ok_img = .Some(id)
+                                }
+                            },
+                            .None => {},
+                        }
+                    },
+                    .None => {},
+                }
+            }
+            s.emoji_img_glyphs.push(g.clone())
+            s.emoji_imgs.push(ok_img)
+            changed = true
+        }
+        flat += 1u64
+    }
+    if changed {
+        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+    }
+}
+
 priv fn load_or_cache_thumb(src_path: str, home: str) -> Option<image.Image> needs { std.sys.Fs } {
     if src_path.len() == 0u64 { return .None }
     let cache_dir = "${home}/.cache/evo-icons/thumbs"
@@ -742,17 +926,6 @@ priv fn sync_menu_thumbs(mut win: ui.Window, mut s: OverlayUiState, home: str) n
     }
 }
 
-priv fn load_calc_history_disk(state_dir: str) -> Vec<CalcEntry> needs { std.sys.Fs } {
-    let raw = try { std.sys.Fs.read_text("${state_dir}/apps/calc-history.json")? } catch { _ => "" }
-    parse_calc_history(raw)
-}
-
-priv fn save_calc_history_disk(state_dir: str, entries: Vec<CalcEntry>) needs { std.sys.Fs } {
-    let dir = "${state_dir}/apps"
-    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
-    let _ = try { std.sys.write_text("${dir}/calc-history.json", serialize_calc_history(entries))?; true } catch { _ => false }
-}
-
 priv fn run_power_action(idx: u64, home: str) needs { std.sys.Process } {
     let evo = "${home}/.local/bin/evo"
     if idx == 0u64 {
@@ -760,7 +933,7 @@ priv fn run_power_action(idx: u64, home: str) needs { std.sys.Process } {
     } else if idx == 1u64 {
         proc.spawn_detached("systemctl", ["suspend"])
     } else if idx == 2u64 {
-        proc.spawn_detached("hyprctl", ["dispatch", "hl.dsp.exit()"])
+        proc.spawn_detached("hyprctl", ["dispatch", "exit"])
     } else if idx == 3u64 {
         proc.spawn_detached(evo, ["system", "reboot"])
     } else if idx == 4u64 {
@@ -782,9 +955,21 @@ priv fn copy_to_clipboard(text: str) needs { std.sys.Process } {
     proc.spawn_detached("wl-copy", ["-n", "--", text.clone()])
 }
 
-priv fn send_polkit_reply(line: str) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
-    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
-    let sock = "${rt}/evoshell/polkit-reply.sock"
+priv fn runtime_evoshell_dir(home: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var("XDG_RUNTIME_DIR") {
+        .Some(rt) => if rt.len() > 0u64 && rt.starts_with("/") { return "${rt}/evoshell" },
+        .None => {},
+    }
+    if home.len() > 0u64 && home.starts_with("/") {
+        return "${home}/.local/state/evoshell"
+    }
+    ""
+}
+
+priv fn send_polkit_reply(line: str, home: str) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let dir = runtime_evoshell_dir(home)
+    if dir.len() == 0u64 { return }
+    let sock = "${dir}/polkit-reply.sock"
     let fd_opt: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(sock)?) } catch { _ => .None }
     match move fd_opt {
         .Some(fd) => {
@@ -803,7 +988,7 @@ priv fn apply_msg(mut s: OverlayUiState, msg: Msg, home: str, evoshell_root: str
                 let ck = s.polkit.cookie.clone()
                 s.polkit.password = ""
                 s.polkit.cookie = ""
-                send_polkit_reply("CANCEL\t${ck}\n")
+                send_polkit_reply("CANCEL\t${ck}\n", home)
             }
             if s.ctrl.dismiss(OV_NONE) {
                 s.ui_rev = s.ui_rev.wrapping_add(1u64)
@@ -819,49 +1004,6 @@ priv fn apply_msg(mut s: OverlayUiState, msg: Msg, home: str, evoshell_root: str
             let _ = s.ctrl.dismiss(OV_NONE)
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
             run_power_action(idx, home)
-        },
-        Msg.CalcSubmit => {
-            let expr = clean_calc_input(s.calc_input).trim().clone()
-            if expr.len() == 0u64 { return }
-            match eval_math_expr(expr) {
-                .Some(res) => {
-                    s.calc_err = false
-                    s.calc_history.push(CalcEntry { expr, result: res.clone() })
-                    while s.calc_history.len() > 5u64 {
-                        let next: Vec<CalcEntry> = []
-                        let k: u64 = 1u64
-                        while k < s.calc_history.len() {
-                            next.push(CalcEntry { expr: s.calc_history[k].expr.clone(), result: s.calc_history[k].result.clone() })
-                            k += 1u64
-                        }
-                        s.calc_history = next
-                    }
-                    save_calc_history_disk(state_dir, s.calc_history)
-                    copy_to_clipboard(res)
-                    s.calc_input = res.clone()
-                    s.calc_recall_idx = -1
-                    s.osd = osd_for_brief("calculator", "Copied ${res}", now_ns)
-                    let _ = s.ctrl.show_osd()
-                    s.osd_rev = s.osd_rev.wrapping_add(1u64)
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                },
-                .None => {
-                    s.calc_err = true
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                },
-            }
-        },
-        Msg.CalcCopyResult { result } => {
-            copy_to_clipboard(result)
-            s.osd = osd_for_brief("calculator", "Copied ${result}", now_ns)
-            let _ = s.ctrl.show_osd()
-            s.osd_rev = s.osd_rev.wrapping_add(1u64)
-        },
-        Msg.CalcClearHistory => {
-            s.calc_history = []
-            s.calc_recall_idx = -1
-            save_calc_history_disk(state_dir, s.calc_history)
-            s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
         Msg.DockSelect { idx } => {
             s.dock_sel = idx
@@ -898,11 +1040,6 @@ priv fn apply_msg(mut s: OverlayUiState, msg: Msg, home: str, evoshell_root: str
             s.osd = osd_for_brief("copy", "Copied from clipboard", now_ns)
             let _ = s.ctrl.show_osd()
             s.osd_rev = s.osd_rev.wrapping_add(1u64)
-        },
-        Msg.ClipTogglePin { id } => {
-            let _ = capture_quick("${evoshell_root}/bin/evo-clipboard", ["toggle-pin", id.clone()], 512u64, 2000u64)
-            s.clip_items = load_clip_items_live(evoshell_root)
-            s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
         Msg.ClipDelete { id } => {
             let _ = capture_quick("${evoshell_root}/bin/evo-clipboard", ["delete", id.clone()], 512u64, 2000u64)
@@ -941,6 +1078,26 @@ priv fn apply_msg(mut s: OverlayUiState, msg: Msg, home: str, evoshell_root: str
                 }
             }
         },
+        Msg.StartAction { action } => {
+            if action == "files" {
+                let _ = s.ctrl.dismiss(OV_NONE)
+                s.runner_query = ""
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                proc.spawn_detached("thunar", [])
+            } else if action == "settings" {
+                s.runner_query = ""
+                if s.ctrl.summon(OV_MENU) {
+                    prepare_overlay_open(mut s, OV_MENU, "", home, evoshell_root, state_dir, config_dir)
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                }
+            } else if action == "power" {
+                s.runner_query = ""
+                if s.ctrl.summon(OV_POWER) {
+                    prepare_overlay_open(mut s, OV_POWER, "", home, evoshell_root, state_dir, config_dir)
+                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                }
+            }
+        },
         Msg.MenuSetTab { tab } => {
             if s.menu_tab != tab {
                 s.menu_tab = tab
@@ -952,6 +1109,9 @@ priv fn apply_msg(mut s: OverlayUiState, msg: Msg, home: str, evoshell_root: str
                     s.menu_wallpapers = load_wallpapers_disk(home, state_dir, s.menu_themes)
                 } else {
                     s.looks = load_looks_live(config_dir)
+                    s.bar_panels = load_bar_panels_live(config_dir)
+                    s.bar_widgets = load_bar_widgets_live(config_dir)
+                    s.bar_drag_id = ""
                 }
                 s.ui_rev = s.ui_rev.wrapping_add(1u64)
             }
@@ -981,12 +1141,76 @@ priv fn apply_msg(mut s: OverlayUiState, msg: Msg, home: str, evoshell_root: str
             s.looks = if raw.trim().len() > 0u64 { parse_looks_json(raw) } else { load_looks_live(config_dir) }
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
-        Msg.NotifClick { id, exec_json } => {
-            let _ = s.notifs.dismiss(id)
-            match parse_exec_argv_cmd(exec_json) {
-                .Some(cmd) => proc.spawn_detached("bash", ["-c", cmd]),
-                .None => {},
+        Msg.BarPanelToggle { id } => {
+            let changed = false
+            let i: u64 = 0u64
+            while i < s.bar_panels.len() {
+                if s.bar_panels[i].id == id {
+                    s.bar_panels[i].enabled = !s.bar_panels[i].enabled
+                    changed = true
+                    break
+                }
+                i += 1u64
             }
+            if !changed {
+                let wi: u64 = 0u64
+                while wi < s.bar_widgets.len() {
+                    if s.bar_widgets[wi].id == id {
+                        s.bar_widgets[wi].enabled = !s.bar_widgets[wi].enabled
+                        changed = true
+                        break
+                    }
+                    wi += 1u64
+                }
+            }
+            if changed {
+                save_bar_panels_disk(config_dir, s.bar_panels, s.bar_widgets)
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.BarPanelDragStart { id } => {
+            s.bar_drag_id = id.clone()
+            let i: u64 = 0u64
+            while i < s.bar_panels.len() {
+                if s.bar_panels[i].id == id {
+                    s.bar_drag_origin = i
+                    break
+                }
+                i += 1u64
+            }
+            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        },
+        Msg.BarPanelDragMove { id, dy } => {
+            if s.bar_drag_id != id {
+                s.bar_drag_id = id.clone()
+                let i: u64 = 0u64
+                while i < s.bar_panels.len() {
+                    if s.bar_panels[i].id == id {
+                        s.bar_drag_origin = i
+                        break
+                    }
+                    i += 1u64
+                }
+            }
+            let step: f32 = 33.0
+            let shifted = dy / step
+            let delta: i64 = if shifted >= 0.0 { (shifted + 0.5).to_i64() } else { (shifted - 0.5).to_i64() }
+            let raw_t = s.bar_drag_origin.to_i64() + delta
+            let max_i = if s.bar_panels.len() > 0u64 { (s.bar_panels.len() - 1u64).to_i64() } else { 0 }
+            let clamped: u64 = if raw_t < 0 { 0u64 } else if raw_t > max_i { max_i.to_u64() } else { raw_t.to_u64() }
+            if reorder_bar_panel(mut s.bar_panels, id, clamped) {
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.BarPanelDragEnd => {
+            if s.bar_drag_id.len() > 0u64 {
+                s.bar_drag_id = ""
+                save_bar_panels_disk(config_dir, s.bar_panels, s.bar_widgets)
+                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            }
+        },
+        Msg.NotifClick { id } => {
+            let _ = s.notifs.dismiss(id)
         },
         Msg.PolkitSubmit => {
             if s.polkit.cookie.len() > 0u64 && s.polkit.password.len() > 0u64 {
@@ -995,7 +1219,7 @@ priv fn apply_msg(mut s: OverlayUiState, msg: Msg, home: str, evoshell_root: str
                 s.polkit.password = ""
                 s.polkit.error = ""
                 s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                send_polkit_reply("OK\t${ck}\t${pw}\n")
+                send_polkit_reply("OK\t${ck}\t${pw}\n", home)
             }
         },
         Msg.PolkitCancel => {
@@ -1003,7 +1227,7 @@ priv fn apply_msg(mut s: OverlayUiState, msg: Msg, home: str, evoshell_root: str
                 let ck = s.polkit.cookie.clone()
                 s.polkit.password = ""
                 s.polkit.cookie = ""
-                send_polkit_reply("CANCEL\t${ck}\n")
+                send_polkit_reply("CANCEL\t${ck}\n", home)
             }
             let _ = s.ctrl.dismiss(OV_POLKIT)
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
@@ -1058,13 +1282,7 @@ priv fn kp_keysym_to_str(code: i32) -> str {
 
 priv fn append_overlay_text(mut s: OverlayUiState, chunk: str, home: str) {
     if chunk.len() == 0u64 { return }
-    if s.ctrl.active == OV_CALC {
-        let next = s.calc_input.clone()
-        next.push(chunk)
-        s.calc_input = clean_calc_input(next)
-        s.calc_err = false
-        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-    } else if s.ctrl.active == OV_DOCK {
+    if s.ctrl.active == OV_DOCK {
         let next = s.dock_filter.clone()
         next.push(chunk)
         s.dock_filter = next
@@ -1131,11 +1349,7 @@ priv fn pump_overlay(
                             },
                             ui.KeyIn.Char { ch } => {
                                 if mods.ctrl && (ch == 117u32 || ch == 85u32) {
-                                    if s.ctrl.active == OV_CALC {
-                                        s.calc_input = ""
-                                        s.calc_err = false
-                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                                    } else if s.ctrl.active == OV_CLIPBOARD {
+                                    if s.ctrl.active == OV_CLIPBOARD {
                                         s.clip_query = ""
                                         s.clip_sel = 0u64
                                         s.ui_rev = s.ui_rev.wrapping_add(1u64)
@@ -1155,8 +1369,15 @@ priv fn pump_overlay(
                                         append_overlay_text(mut s, kp, home)
                                     } else if ch == 65421u32 {
                                         // XKB KP_Enter
-                                        if s.ctrl.active == OV_CALC {
-                                            apply_msg(mut s, Msg.CalcSubmit, home, evoshell_root, state_dir, config_dir, now_ns)
+                                        if s.ctrl.active == OV_RUNNER {
+                                            if runner_is_start_menu(s.looks.window_mode, s.runner_query) {
+                                                if s.dock_apps.len() > 0u64 {
+                                                    let safe = if s.runner_sel < s.dock_apps.len() { s.runner_sel } else { 0u64 }
+                                                    apply_msg(mut s, Msg.DockLaunch { idx: safe }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                                }
+                                            } else if s.runner_results.len() > 0u64 {
+                                                apply_msg(mut s, Msg.RunnerRun { idx: s.runner_sel }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                            }
                                         }
                                     } else {
                                         let buf = ""
@@ -1174,11 +1395,7 @@ priv fn pump_overlay(
                                 }
                             },
                             ui.KeyIn.Backspace => {
-                                if s.ctrl.active == OV_CALC {
-                                    s.calc_input = pop_last_utf8_char(mut s.calc_input)
-                                    s.calc_err = false
-                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                                } else if s.ctrl.active == OV_DOCK {
+                                if s.ctrl.active == OV_DOCK {
                                     s.dock_filter = pop_last_utf8_char(mut s.dock_filter)
                                     s.dock_sel = 0u64
                                     s.ui_rev = s.ui_rev.wrapping_add(1u64)
@@ -1201,8 +1418,6 @@ priv fn pump_overlay(
                                 if s.ctrl.active == OV_POWER {
                                     apply_msg(mut s, Msg.PowerRun { idx: s.power_sel }, home, evoshell_root, state_dir, config_dir, now_ns)
                                     return
-                                } else if s.ctrl.active == OV_CALC {
-                                    apply_msg(mut s, Msg.CalcSubmit, home, evoshell_root, state_dir, config_dir, now_ns)
                                 } else if s.ctrl.active == OV_DOCK {
                                     let shown = filtered_dock_indices(s)
                                     if shown.len() > 0u64 {
@@ -1229,7 +1444,13 @@ priv fn pump_overlay(
                                         }
                                     }
                                 } else if s.ctrl.active == OV_RUNNER {
-                                    if s.runner_results.len() > 0u64 {
+                                    if runner_is_start_menu(s.looks.window_mode, s.runner_query) {
+                                        if s.dock_apps.len() > 0u64 {
+                                            let safe = if s.runner_sel < s.dock_apps.len() { s.runner_sel } else { 0u64 }
+                                            apply_msg(mut s, Msg.DockLaunch { idx: safe }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                            return
+                                        }
+                                    } else if s.runner_results.len() > 0u64 {
                                         let safe = if s.runner_sel < s.runner_results.len() { s.runner_sel } else { 0u64 }
                                         apply_msg(mut s, Msg.RunnerRun { idx: safe }, home, evoshell_root, state_dir, config_dir, now_ns)
                                         return
@@ -1263,25 +1484,23 @@ priv fn pump_overlay(
                                 } else if s.ctrl.active == OV_CLIPBOARD {
                                     let next_tab: u8 = if s.clip_tab == 0u8 { 1u8 } else { 0u8 }
                                     apply_msg(mut s, Msg.ClipSetTab { tab: next_tab }, home, evoshell_root, state_dir, config_dir, now_ns)
-                                } else if s.ctrl.active == OV_RUNNER && s.runner_results.len() > 0u64 {
-                                    s.runner_sel = (s.runner_sel + 1u64) % s.runner_results.len()
-                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_RUNNER {
+                                    if runner_is_start_menu(s.looks.window_mode, s.runner_query) {
+                                        if s.dock_apps.len() > 0u64 {
+                                            s.runner_sel = (s.runner_sel + 1u64) % s.dock_apps.len()
+                                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                        }
+                                    } else if s.runner_results.len() > 0u64 {
+                                        s.runner_sel = (s.runner_sel + 1u64) % s.runner_results.len()
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
                                 } else if s.ctrl.active == OV_MENU {
                                     let next_tab: u8 = (s.menu_tab + 1u8) % 3u8
                                     apply_msg(mut s, Msg.MenuSetTab { tab: next_tab }, home, evoshell_root, state_dir, config_dir, now_ns)
                                 }
                             },
                             ui.KeyIn.Up => {
-                                if s.ctrl.active == OV_CALC {
-                                    let hlen = s.calc_history.len().to_i64()
-                                    if hlen > 0 {
-                                        if s.calc_recall_idx < 0 { s.calc_recall_idx = hlen - 1 }
-                                        else if s.calc_recall_idx > 0 { s.calc_recall_idx -= 1 }
-                                        s.calc_input = s.calc_history[s.calc_recall_idx.to_u64()].expr.clone()
-                                        s.calc_err = false
-                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                                    }
-                                } else if s.ctrl.active == OV_CLIPBOARD {
+                                if s.ctrl.active == OV_CLIPBOARD {
                                     if s.clip_tab == 0u8 {
                                         let idxs = filter_clip_indices(s.clip_items, s.clip_query)
                                         if idxs.len() > 0u64 {
@@ -1295,9 +1514,16 @@ priv fn pump_overlay(
                                             s.ui_rev = s.ui_rev.wrapping_add(1u64)
                                         }
                                     }
-                                } else if s.ctrl.active == OV_RUNNER && s.runner_results.len() > 0u64 {
-                                    s.runner_sel = if s.runner_sel == 0u64 { s.runner_results.len() - 1u64 } else { s.runner_sel - 1u64 }
-                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_RUNNER {
+                                    if runner_is_start_menu(s.looks.window_mode, s.runner_query) {
+                                        if s.dock_apps.len() > 0u64 {
+                                            s.runner_sel = if s.runner_sel >= 4u64 { s.runner_sel - 4u64 } else { 0u64 }
+                                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                        }
+                                    } else if s.runner_results.len() > 0u64 {
+                                        s.runner_sel = if s.runner_sel == 0u64 { s.runner_results.len() - 1u64 } else { s.runner_sel - 1u64 }
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
                                 } else if s.ctrl.active == OV_MENU {
                                     if s.menu_tab == 0u8 && s.menu_themes.len() > 0u64 {
                                         s.menu_sel = if s.menu_sel >= 3u64 { s.menu_sel - 3u64 } else { 0u64 }
@@ -1309,20 +1535,7 @@ priv fn pump_overlay(
                                 }
                             },
                             ui.KeyIn.Down => {
-                                if s.ctrl.active == OV_CALC {
-                                    let hlen = s.calc_history.len().to_i64()
-                                    if hlen > 0 && s.calc_recall_idx >= 0 {
-                                        s.calc_recall_idx += 1
-                                        if s.calc_recall_idx >= hlen {
-                                            s.calc_recall_idx = -1
-                                            s.calc_input = ""
-                                        } else {
-                                            s.calc_input = s.calc_history[s.calc_recall_idx.to_u64()].expr.clone()
-                                        }
-                                        s.calc_err = false
-                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                                    }
-                                } else if s.ctrl.active == OV_CLIPBOARD {
+                                if s.ctrl.active == OV_CLIPBOARD {
                                     if s.clip_tab == 0u8 {
                                         let idxs = filter_clip_indices(s.clip_items, s.clip_query)
                                         if idxs.len() > 0u64 {
@@ -1336,9 +1549,16 @@ priv fn pump_overlay(
                                             s.ui_rev = s.ui_rev.wrapping_add(1u64)
                                         }
                                     }
-                                } else if s.ctrl.active == OV_RUNNER && s.runner_results.len() > 0u64 {
-                                    s.runner_sel = (s.runner_sel + 1u64) % s.runner_results.len()
-                                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                } else if s.ctrl.active == OV_RUNNER {
+                                    if runner_is_start_menu(s.looks.window_mode, s.runner_query) {
+                                        if s.dock_apps.len() > 0u64 {
+                                            s.runner_sel = if s.runner_sel + 4u64 < s.dock_apps.len() { s.runner_sel + 4u64 } else { s.dock_apps.len() - 1u64 }
+                                            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                        }
+                                    } else if s.runner_results.len() > 0u64 {
+                                        s.runner_sel = (s.runner_sel + 1u64) % s.runner_results.len()
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
                                 } else if s.ctrl.active == OV_MENU {
                                     if s.menu_tab == 0u8 && s.menu_themes.len() > 0u64 {
                                         s.menu_sel = if s.menu_sel + 3u64 < s.menu_themes.len() { s.menu_sel + 3u64 } else { s.menu_themes.len() - 1u64 }
@@ -1363,6 +1583,11 @@ priv fn pump_overlay(
                                     let idxs = filter_emoji_indices(s.emoji_items, s.clip_query, 160u64)
                                     if idxs.len() > 0u64 {
                                         s.clip_sel = if s.clip_sel == 0u64 { idxs.len() - 1u64 } else { s.clip_sel - 1u64 }
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
+                                } else if s.ctrl.active == OV_RUNNER && runner_is_start_menu(s.looks.window_mode, s.runner_query) {
+                                    if s.dock_apps.len() > 0u64 {
+                                        s.runner_sel = if s.runner_sel == 0u64 { s.dock_apps.len() - 1u64 } else { s.runner_sel - 1u64 }
                                         s.ui_rev = s.ui_rev.wrapping_add(1u64)
                                     }
                                 } else if s.ctrl.active == OV_MENU {
@@ -1391,6 +1616,11 @@ priv fn pump_overlay(
                                         s.clip_sel = (s.clip_sel + 1u64) % idxs.len()
                                         s.ui_rev = s.ui_rev.wrapping_add(1u64)
                                     }
+                                } else if s.ctrl.active == OV_RUNNER && runner_is_start_menu(s.looks.window_mode, s.runner_query) {
+                                    if s.dock_apps.len() > 0u64 {
+                                        s.runner_sel = (s.runner_sel + 1u64) % s.dock_apps.len()
+                                        s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                                    }
                                 } else if s.ctrl.active == OV_MENU {
                                     if s.menu_tab == 0u8 && s.menu_themes.len() > 0u64 {
                                         s.menu_sel = (s.menu_sel + 1u64) % s.menu_themes.len()
@@ -1411,8 +1641,15 @@ priv fn pump_overlay(
                         let kp = kp_keysym_to_str(ev.a)
                         if kp.len() > 0u64 {
                             append_overlay_text(mut s, kp, home)
-                        } else if ev.a == 65421 && s.ctrl.active == OV_CALC {
-                            apply_msg(mut s, Msg.CalcSubmit, home, evoshell_root, state_dir, config_dir, now_ns)
+                        } else if ev.a == 65421 && s.ctrl.active == OV_RUNNER {
+                            if runner_is_start_menu(s.looks.window_mode, s.runner_query) {
+                                if s.dock_apps.len() > 0u64 {
+                                    let safe = if s.runner_sel < s.dock_apps.len() { s.runner_sel } else { 0u64 }
+                                    apply_msg(mut s, Msg.DockLaunch { idx: safe }, home, evoshell_root, state_dir, config_dir, now_ns)
+                                }
+                            } else if s.runner_results.len() > 0u64 {
+                                apply_msg(mut s, Msg.RunnerRun { idx: s.runner_sel }, home, evoshell_root, state_dir, config_dir, now_ns)
+                            }
                         }
                     } else if ev.kind == ui.engine.EV_TEXT && ev.a >= 32 {
                         let buf = ""
@@ -1424,7 +1661,6 @@ priv fn pump_overlay(
         } else {
             let _ = ui.engine.dispatch_host_event_with(ev, mut scene, mut s, { st, mut v =>
                 if st.ctrl.active == OV_POWER { draw_power(st, mut v) }
-                else if st.ctrl.active == OV_CALC { draw_calculator(st, mut v) }
                 else if st.ctrl.active == OV_DOCK { draw_dock(st, mut v) }
                 else if st.ctrl.active == OV_CLIPBOARD { draw_clipboard(st, mut v) }
                 else if st.ctrl.active == OV_RUNNER { draw_runner(st, mut v) }
@@ -1484,6 +1720,20 @@ priv fn open_centered_overlay(w: f32, h: f32, title: str, out_idx: Option<u32>) 
     win
 }
 
+priv fn open_bottom_left_overlay(w: f32, h: f32, margin_l: i32, margin_b: i32, title: str, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    let opts = ui.WaylandOptions {
+        layer: .Some(.Overlay),
+        bottom: .Some(margin_b),
+        left: .Some(margin_l),
+        exclusive_zone: -1,
+        keyboard: .Exclusive,
+        output: out_idx,
+    }
+    let win = ui.Window.open_layer(w, h, title, .Dark, .FloatingPanel { focus: ui.PanelFocus.Activating }, opts)
+    if win.is_open() { theme.register_window_fonts(mut win) }
+    win
+}
+
 priv fn open_bottom_overlay(w: f32, h: f32, margin_b: i32, title: str, exclusive_kbd: bool, ignores_mouse: bool, out_idx: Option<u32>) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
     let opts = ui.WaylandOptions {
         layer: .Some(.Overlay),
@@ -1513,22 +1763,19 @@ priv fn parent_dir(path: str) -> str {
     if last <= 0 { "/" } else { path[0u64..last.to_u64()].clone() }
 }
 
-priv fn ipc_socket_path() -> str needs { std.sys.Env } {
+priv fn ipc_socket_path(home: str) -> str needs { std.sys.Env } {
     match std.sys.Env.var("EVOSHELL_IPC_SOCK") {
         .Some(v) => if v.len() > 0u64 { return v },
         .None => {},
     }
-    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
-    "${rt}/evoshell/ipc.sock"
+    let dir = runtime_evoshell_dir(home)
+    if dir.len() == 0u64 { return "" }
+    "${dir}/ipc.sock"
 }
 
 priv fn prepare_overlay_open(mut s: OverlayUiState, id: u8, payload: str, home: str, evoshell_root: str, state_dir: str, config_dir: str) needs { std.sys.Fs, std.sys.Process } {
     if id == OV_POWER {
         s.power_sel = 0u64
-    } else if id == OV_CALC {
-        s.calc_history = load_calc_history_disk(state_dir)
-        s.calc_recall_idx = -1
-        s.calc_err = false
     } else if id == OV_DOCK {
         s.dock_apps = load_dock_apps(home, evoshell_root)
         s.dock_filter = ""
@@ -1542,6 +1789,8 @@ priv fn prepare_overlay_open(mut s: OverlayUiState, id: u8, payload: str, home: 
         s.clip_thumb_imgs = []
         s.clip_thumb_w = []
         s.clip_thumb_h = []
+        s.emoji_img_glyphs = []
+        s.emoji_imgs = []
         if s.clip_tab == 0u8 {
             s.clip_items = load_clip_items_live(evoshell_root)
             proc.spawn_detached("${evoshell_root}/bin/evo-clipboard", ["cache-previews", "30"])
@@ -1551,7 +1800,15 @@ priv fn prepare_overlay_open(mut s: OverlayUiState, id: u8, payload: str, home: 
             s.emoji_loaded = true
         }
     } else if id == OV_RUNNER {
+        s.looks = load_looks_live(config_dir)
         s.all_apps = load_all_desktop_apps(home)
+        if s.looks.window_mode {
+            let pins_raw = try { std.sys.Fs.read_text("${evoshell_root}/modules/dock/pins.json")? } catch { _ => "" }
+            let pins = parse_pins_json(pins_raw)
+            let cache_dir = "${home}/.cache/evo-icons/dock"
+            let idx_raw = try { std.sys.Fs.read_text("${cache_dir}/index.json")? } catch { _ => "" }
+            s.dock_apps = resolve_dock_pins(pins, s.all_apps, idx_raw, cache_dir)
+        }
         s.menu_themes = load_themes_disk(home)
         s.runner_runs_json = try { std.sys.Fs.read_text("${state_dir}/menu-program-runs.json")? } catch { _ => "" }
         s.runner_query = ""
@@ -1566,12 +1823,70 @@ priv fn prepare_overlay_open(mut s: OverlayUiState, id: u8, payload: str, home: 
             s.menu_wallpapers = load_wallpapers_disk(home, state_dir, s.menu_themes)
         } else if s.menu_tab == 2u8 {
             s.looks = load_looks_live(config_dir)
+            s.bar_panels = load_bar_panels_live(config_dir)
+            s.bar_widgets = load_bar_widgets_live(config_dir)
+            s.bar_drag_id = ""
         }
     }
 }
 
 priv fn is_supported_overlay(id: u8) -> bool {
-    id == OV_POWER || id == OV_CALC || id == OV_DOCK || id == OV_CLIPBOARD || id == OV_RUNNER || id == OV_MENU
+    id == OV_POWER || id == OV_DOCK || id == OV_CLIPBOARD || id == OV_RUNNER || id == OV_MENU
+}
+
+priv fn recv_line_bounded(conn_raw: i32, max_bytes: u64, timeout_ns: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let f0 = std.os.from_raw(conn_raw)
+    let _ = try { std.sys.Net.set_nonblocking(f0, true)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = std.os.into_raw(move f0)
+
+    let req_buf: Vec<u8> = Vec.with_capacity<u8>(512u64)
+    let deadline_ns = std.sys.Clock.now() + timeout_ns
+    let done = false
+    while !done && req_buf.len() < max_bytes {
+        let chunk = std.bytes.Bytes.with_capacity(512u64)
+        let f = std.os.from_raw(conn_raw)
+        let res: i64 = try {
+            std.sys.Net.recv(f, mut chunk)?.to_i64()
+        } catch {
+            std.sys.IoError { kind, .. } => if kind == std.sys.IoKind.WouldBlock { -1 } else { -2 },
+        }
+        let _ = std.os.into_raw(move f)
+        if res == -2 || res == 0 { break }
+        if res == -1 {
+            let now = std.sys.Clock.now()
+            if now >= deadline_ns { break }
+            let rem = deadline_ns - now
+            let poll_opt: Option<std.sys.Poller> = try { Option.Some(std.sys.Poll.open()?) } catch { std.sys.IoError { .. } => Option.None }
+            let .Some(poll) = move poll_opt else { break }
+            let reg_ok = try {
+                std.sys.Poll.register(mut poll, conn_raw, std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            let ready = Vec.with_capacity<std.sys.PollEvent>(4u64)
+            let wait_ok = if reg_ok {
+                try {
+                    let _ = std.sys.Poll.wait(mut poll, mut ready, Option.Some(rem))?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+            } else { false }
+            std.sys.Poll.deregister(mut poll, conn_raw) ?? ()
+            std.sys.Poll.close(mut poll) ?? ()
+            if !wait_ok || ready.len() == 0u64 { break }
+            continue
+        }
+        let i: u64 = 0u64
+        while i < chunk.len() && req_buf.len() < max_bytes {
+            let b = chunk.view_of()[i]
+            req_buf.push(b)
+            if b == 10u8 { done = true; break }
+            i += 1u64
+        }
+    }
+    try { std.bytes.to_str(req_buf.view_of())? } catch { std.Malformed { .. } => "" }
 }
 
 priv fn handle_ipc_clients(
@@ -1582,8 +1897,9 @@ priv fn handle_ipc_clients(
     state_dir: str,
     config_dir: str,
     now_ns: u64,
-) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Env } {
-    loop {
+) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let handled: u64 = 0u64
+    while handled < 16u64 {
         let l = std.os.from_raw(listen_fd)
         let conn_opt: Option<std.os.Fd> = try {
             .Some(std.sys.Unix.accept(l)?)
@@ -1595,23 +1911,11 @@ priv fn handle_ipc_clients(
             .Some(c) => move c,
             .None => break,
         }
-        defer std.sys.Net.close_quiet(move conn)
+        handled += 1u64
+        let conn_raw = std.os.into_raw(move conn)
+        defer std.sys.Net.close_quiet(std.os.from_raw(conn_raw))
 
-        let req_buf: Vec<u8> = Vec.with_capacity<u8>(512u64)
-        let done = false
-        while !done && req_buf.len() < 16384u64 {
-            let chunk = std.bytes.Bytes.with_capacity(512u64)
-            let n = try { std.sys.Net.recv(conn, mut chunk)? } catch { std.sys.IoError { .. } => 0u64 }
-            if n == 0u64 { break }
-            let i: u64 = 0u64
-            while i < chunk.len() && req_buf.len() < 16384u64 {
-                let b = chunk.view_of()[i]
-                req_buf.push(b)
-                if b == 10u8 { done = true; break }
-                i += 1u64
-            }
-        }
-        let line: str = try { std.bytes.to_str(req_buf.view_of())? } catch { std.Malformed { .. } => "" }
+        let line = recv_line_bounded(conn_raw, 16384u64, 150000000u64)
         let reply = match parse_ipc_cmd(line) {
             IpcRequest.Ping => "{\"ok\":true,\"pong\":true}\n",
             IpcRequest.Status => {
@@ -1715,12 +2019,14 @@ priv fn handle_ipc_clients(
                     "{\"ok\":false,\"error\":\"wallpaper_not_found\"}\n"
                 }
             },
-            IpcRequest.PolkitPrompt { cookie, message, user, error } => {
+            IpcRequest.PolkitPrompt { cookie, message, user, program, command_line, error } => {
                 let (mn, mw, mh) = focused_monitor_info()
                 s.mon_name = mn; s.mon_w = mw; s.mon_h = mh
                 s.polkit.cookie = cookie
                 s.polkit.message = message
-                s.polkit.user = if user.len() > 0u64 { user } else { "seb" }
+                s.polkit.user = if user.len() > 0u64 { user } else { resolve_username() }
+                s.polkit.program = program
+                s.polkit.command_line = command_line
                 s.polkit.error = error
                 s.polkit.password = ""
                 if s.polkit.expected_until_ns > 0u64 && now_ns > s.polkit.expected_until_ns {
@@ -1736,8 +2042,12 @@ priv fn handle_ipc_clients(
                 if cookie.len() == 0u64 || s.polkit.cookie == cookie {
                     s.polkit.password = ""
                     s.polkit.cookie = ""
+                    s.polkit.program = ""
+                    s.polkit.command_line = ""
                     s.polkit.error = ""
                     s.polkit.expected_label = ""
+                    s.polkit.expected_program = ""
+                    s.polkit.expected_until_ns = 0u64
                     let _ = s.ctrl.dismiss(OV_POLKIT)
                     s.ui_rev = s.ui_rev.wrapping_add(1u64)
                 }
@@ -1769,21 +2079,24 @@ priv fn handle_ipc_clients(
             IpcRequest.Invalid { reason } => "{\"ok\":false,\"error\":\"${reason}\"}\n",
         }
         let rb: [u8] = reply
-        let _ = try { std.sys.Net.send(conn, rb)?; true } catch { std.sys.IoError { .. } => false }
+        let cf = std.os.from_raw(conn_raw)
+        let _ = try { std.sys.Net.send(cf, rb)?; true } catch { std.sys.IoError { .. } => false }
+        let _ = std.os.into_raw(move cf)
     }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, ui.WaylandHost, sys.SysHost } {
         std.sys.Process.ignore_sigpipe()
-        let home = std.sys.Env.var("HOME") ?? "/home/seb"
+        let home = resolve_home_dir()
         let evoshell_root = std.sys.Env.var("EVOSHELL_ROOT") ?? "${home}/Projects/evoshell/evoshell"
         let theme_dir = "${home}/.themes/current"
         let state_dir = "${home}/.local/state/evoshell"
         let config_dir = "${home}/.config/evoshell"
 
         // Bind IPC Unix socket
-        let sock_path = ipc_socket_path()
+        let sock_path = ipc_socket_path(home)
+        if sock_path.len() == 0u64 { return 1u8 }
         let _ = try { std.sys.Fs.make_dir_all(parent_dir(sock_path))?; true } catch { _ => false }
         let probe: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(sock_path)?) } catch { _ => .None }
         let already = match move probe {
@@ -1842,10 +2155,6 @@ pub fn main() -> u8 {
             osd_rev: 0u64,
             quit: false,
             power_sel: 0u64,
-            calc_input: "",
-            calc_err: false,
-            calc_history: load_calc_history_disk(state_dir),
-            calc_recall_idx: -1,
             dock_apps: load_dock_apps(home, evoshell_root),
             dock_filter: "",
             dock_sel: 0u64,
@@ -1861,6 +2170,8 @@ pub fn main() -> u8 {
             clip_thumb_h: [],
             emoji_items: [],
             emoji_loaded: false,
+            emoji_img_glyphs: [],
+            emoji_imgs: [],
             all_apps: [],
             runner_query: "",
             runner_sel: 0u64,
@@ -1875,6 +2186,10 @@ pub fn main() -> u8 {
             menu_thumb_paths: [],
             menu_thumb_imgs: [],
             looks: LooksState.default(),
+            bar_panels: load_bar_panels_live(config_dir),
+            bar_widgets: load_bar_widgets_live(config_dir),
+            bar_drag_id: "",
+            bar_drag_origin: 0u64,
             osd: OsdData.empty(),
             notifs: NotifQueue.new(),
             notif_output: read_notif_output(config_dir, evoshell_root),
@@ -1925,7 +2240,6 @@ pub fn main() -> u8 {
         let ov_win = ui.Window.headless(.Dark)
         let ov_scene = ui.Scene.open<Msg>(1024u64, 310.0, 280.0)
         let opened_ov: u8 = OV_NONE
-        let calc_open_hist_len: u64 = 0u64
         let last_ov_rev: u64 = 0u64
 
         let osd_win = ui.Window.headless(.Dark)
@@ -2003,10 +2317,9 @@ pub fn main() -> u8 {
             }
 
             // Reconcile interactive overlay window + dismiss scrim
-            let calc_resized = (opened_ov == OV_CALC && s.ctrl.active == OV_CALC && calc_open_hist_len != s.calc_history.len())
-            if opened_ov != s.ctrl.active || calc_resized {
+            if opened_ov != s.ctrl.active {
                 if opened_ov != OV_NONE && ov_win.is_open() { ov_win.close() }
-                if !calc_resized && scrim_open && scrim_win.is_open() { scrim_win.close(); scrim_open = false }
+                if scrim_open && scrim_win.is_open() { scrim_win.close(); scrim_open = false }
                 opened_ov = s.ctrl.active
                 s.dock_imgs = []
                 s.dock_img_paths = []
@@ -2016,6 +2329,8 @@ pub fn main() -> u8 {
                 s.clip_thumb_imgs = []
                 s.clip_thumb_w = []
                 s.clip_thumb_h = []
+                s.emoji_img_glyphs = []
+                s.emoji_imgs = []
                 s.menu_thumb_paths = []
                 s.menu_thumb_imgs = []
                 last_ov_rev = 0u64
@@ -2030,11 +2345,6 @@ pub fn main() -> u8 {
                         let (pw, ph) = power_window_size()
                         ov_win = open_centered_overlay(pw, ph, "evo-panels-power", out_idx)
                         ov_scene = ui.Scene.open<Msg>(512u64, pw, ph)
-                    } else if opened_ov == OV_CALC {
-                        let (cw, ch) = calc_window_size(s)
-                        calc_open_hist_len = s.calc_history.len()
-                        ov_win = open_centered_overlay(cw, ch, "evo-calculator", out_idx)
-                        ov_scene = ui.Scene.open<Msg>(1024u64, cw, ch)
                     } else if opened_ov == OV_DOCK {
                         let (dw, dh) = dock_window_size(s)
                         ov_win = open_centered_overlay(dw, dh, "evo-dock", out_idx)
@@ -2045,7 +2355,11 @@ pub fn main() -> u8 {
                         ov_scene = ui.Scene.open<Msg>(2048u64, cw, ch)
                     } else if opened_ov == OV_RUNNER {
                         let (rw, rh) = runner_window_size()
-                        ov_win = open_centered_overlay(rw, rh, "evo-runner", out_idx)
+                        ov_win = if s.looks.window_mode {
+                            open_bottom_left_overlay(rw, rh, 8, 48, "evo-runner", out_idx)
+                        } else {
+                            open_centered_overlay(rw, rh, "evo-runner", out_idx)
+                        }
                         ov_scene = ui.Scene.open<Msg>(2048u64, rw, rh)
                     } else if opened_ov == OV_MENU {
                         let (mw2, mh2) = menu_window_size()
@@ -2061,9 +2375,13 @@ pub fn main() -> u8 {
             if opened_ov == OV_DOCK && ov_win.is_open() {
                 sync_dock_textures(mut ov_win, mut s)
             } else if opened_ov == OV_RUNNER && ov_win.is_open() {
+                if s.looks.window_mode {
+                    sync_dock_textures(mut ov_win, mut s)
+                }
                 sync_runner_textures(mut ov_win, mut s)
             } else if opened_ov == OV_CLIPBOARD && ov_win.is_open() {
                 sync_clip_thumbs(mut ov_win, mut s, evoshell_root, state_dir)
+                sync_emoji_textures(mut ov_win, mut s, evoshell_root, home)
             } else if opened_ov == OV_MENU && ov_win.is_open() {
                 sync_menu_thumbs(mut ov_win, mut s, home)
             }
@@ -2111,8 +2429,6 @@ pub fn main() -> u8 {
                 }
                 let ov_k = if opened_ov == OV_POWER {
                     ov_scene.step_host_with(s, mut ov_win, draw_power)
-                } else if opened_ov == OV_CALC {
-                    ov_scene.step_host_with(s, mut ov_win, draw_calculator)
                 } else if opened_ov == OV_DOCK {
                     ov_scene.step_host_with(s, mut ov_win, draw_dock)
                 } else if opened_ov == OV_CLIPBOARD {

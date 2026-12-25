@@ -46,7 +46,7 @@ priv fn encode_rpc(id: i64, method: str, params: std.json.Value) -> str {
     o.push("id", std.json.Value.from_i64(id))
     o.push("method", std.json.Value.Str(method.clone()))
     if !params.is_null() {
-        o.push("params", params.clone())
+        o.push("params", params)
     }
     o.finish().encode()
 }
@@ -60,7 +60,7 @@ priv fn send_line_quiet(conn: std.os.Fd, line: str) -> bool needs { std.sys.Net 
         let n = try {
             std.sys.Net.send_from(conn, tx, at)?
         } catch {
-            _ => return false,
+            std.sys.IoError { .. } => return false,
         }
         if n == 0u64 { return false }
         at += n
@@ -69,18 +69,27 @@ priv fn send_line_quiet(conn: std.os.Fd, line: str) -> bool needs { std.sys.Net 
 }
 
 priv fn take_line(mut buf: std.bytes.Bytes) -> Option<str> {
-    let nl = std.bytes.find_byte(buf.view_of(), 0u64, buf.len(), 10u8)
-    if nl >= buf.len() { return .None }
-    let span = std.bytes.Span { off: 0u32, len: nl.to_u32() }
-    let line = try { std.bytes.to_str(buf.view_span(span))? } catch { _ => "" }
-    let rem = buf.len() - nl - 1u64
-    let rest = std.bytes.Bytes.with_capacity(rem)
-    if rem > 0u64 {
-        let tail = std.bytes.Span { off: (nl + 1u64).to_u32(), len: rem.to_u32() }
-        rest.push_bytes(buf.view_span(tail))
+    loop {
+        let nl = std.bytes.find_byte(buf.view_of(), 0u64, buf.len(), 10u8)
+        if nl >= buf.len() { return .None }
+        let span = std.bytes.Span { off: 0u32, len: nl.to_u32() }
+        let line_opt: Option<str> = try {
+            Option.Some(std.bytes.to_str(buf.view_span(span))?)
+        } catch {
+            std.Malformed { .. } => Option.None,
+        }
+        let rem = buf.len() - nl - 1u64
+        let rest = std.bytes.Bytes.with_capacity(rem)
+        if rem > 0u64 {
+            let tail = std.bytes.Span { off: (nl + 1u64).to_u32(), len: rem.to_u32() }
+            rest.push_bytes(buf.view_span(tail))
+        }
+        buf = rest
+        match line_opt {
+            .Some(line) => return .Some(line),
+            .None => continue,
+        }
     }
-    buf = rest
-    .Some(line)
 }
 
 pub fn Stream.ensure_connected(move s: Stream, sock_path: str) -> Stream needs { std.sys.Unix, std.sys.Net } {
@@ -89,7 +98,7 @@ pub fn Stream.ensure_connected(move s: Stream, sock_path: str) -> Stream needs {
     let opened: Option<std.os.Fd> = try {
         Option.Some(std.sys.Unix.connect(sock_path)?)
     } catch {
-        _ => Option.None,
+        std.sys.IoError { .. } => Option.None,
     }
     match move opened {
         .None => Stream.disconnected(),
@@ -98,7 +107,7 @@ pub fn Stream.ensure_connected(move s: Stream, sock_path: str) -> Stream needs {
                 std.sys.Net.set_nonblocking(conn, true)?
                 true
             } catch {
-                _ => false,
+                std.sys.IoError { .. } => false,
             }
             if !nb_ok {
                 std.sys.Net.close_quiet(move conn)
@@ -138,7 +147,7 @@ pub fn Stream.send_rpc(move s: Stream, method: str, params: std.json.Value) -> (
 priv fn parse_event_line(line: str) -> Option<StreamEvent> {
     let t = line.trim()
     if !t.starts_with("{") { return .None }
-    let v = try { std.json.Value.parse(t)? } catch { _ => return .None }
+    let v = try { std.json.Value.parse(t)? } catch { std.json.Bad { .. } => return .None }
     let ev = match v.get_view("event") { .Some(x) => x.as_str() ?? "", .None => "" }
     if ev.len() == 0u64 { return .None }
     let data = v.get("data") ?? std.json.Value.Null

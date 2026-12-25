@@ -10,6 +10,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -34,14 +35,14 @@ typedef struct {
     struct ext_idle_notifier_v1 *notifier;
     struct ext_idle_notification_v1 *notif;
     uint32_t timeout_ms;
-    char lock_cmd[512];
+    char evo_path[512];
 } IdleCtx;
 
-static void spawn_lock(const char *cmd) {
+static void spawn_lock(const char *evo_path) {
     pid_t pid = fork();
     if (pid == 0) {
         setsid();
-        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        execl(evo_path, "evo", "system", "lock", (char *)NULL);
         _exit(127);
     }
     /* Reap zombies non-blockingly */
@@ -51,8 +52,8 @@ static void spawn_lock(const char *cmd) {
 static void on_idled(void *data, struct ext_idle_notification_v1 *n) {
     (void)n;
     IdleCtx *ctx = (IdleCtx *)data;
-    if (ctx && ctx->lock_cmd[0]) {
-        spawn_lock(ctx->lock_cmd);
+    if (ctx && ctx->evo_path[0]) {
+        spawn_lock(ctx->evo_path);
     }
 }
 
@@ -99,12 +100,19 @@ int main(int argc, char **argv) {
     }
 
     const char *home = getenv("HOME");
-    if (!home || !home[0]) home = "/home/seb";
+    if (!home || !home[0]) {
+        struct passwd *pw = getpwuid(geteuid());
+        if (pw && pw->pw_dir && pw->pw_dir[0]) home = pw->pw_dir;
+    }
+    if (!home || !home[0]) {
+        fprintf(stderr, "evo-idle-bridge: cannot determine HOME directory\n");
+        return 1;
+    }
 
     IdleCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.timeout_ms = secs * 1000u;
-    snprintf(ctx.lock_cmd, sizeof(ctx.lock_cmd), "%s/.local/bin/evo system lock", home);
+    snprintf(ctx.evo_path, sizeof(ctx.evo_path), "%s/.local/bin/evo", home);
 
     struct wl_display *dpy = wl_display_connect(NULL);
     if (!dpy) {

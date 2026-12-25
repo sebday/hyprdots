@@ -1,12 +1,6 @@
 namespace evotop
 
 @derive(Copy, Eq)
-pub enum ViewMode {
-    Focus
-    All
-}
-
-@derive(Copy, Eq)
 pub enum SortField {
     Cpu
     Mem
@@ -355,8 +349,9 @@ pub fn RingBuf.get(r: RingBuf, idx: u64) -> f64 {
 @budget(max_heap_allocs: 0)
 pub fn RingBuf.max_val(r: RingBuf) -> f64 {
     let best: f64 = 0.0
+    let n = r.len()
     let i: u64 = 0u64
-    while i < r.len {
+    while i < n {
         let v = r.get(i)
         if v > best { best = v }
         i += 1u64
@@ -630,10 +625,10 @@ priv fn append_tree_order(sorted: Vec<ProcRow>, per_core: bool, core_count: u32)
             }
         }
         while s_idx.len() > 0u64 {
-            let idx = try { s_idx.pop()? } catch { _ => break }
-            let depth = try { s_dep.pop()? } catch { _ => break }
-            let pfx = try { s_pfx.pop()? } catch { _ => break }
-            let cpfx = try { s_cpfx.pop()? } catch { _ => break }
+            let idx = try { s_idx.pop()? } catch { std.NotFound { .. } => break }
+            let depth = try { s_dep.pop()? } catch { std.NotFound { .. } => break }
+            let pfx = try { s_pfx.pop()? } catch { std.NotFound { .. } => break }
+            let cpfx = try { s_cpfx.pop()? } catch { std.NotFound { .. } => break }
             if visited[idx] { continue }
             visited[idx] = true
             let row = sorted[idx]

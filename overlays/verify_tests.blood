@@ -5,7 +5,7 @@ namespace overlays
 @derive(Copy, Eq, Ord, Hash)
 priv enum OvAction {
     TogglePower
-    ToggleCalc
+    ToggleRunner
     ToggleDock
     Dismiss
     ShowOsd
@@ -24,7 +24,7 @@ impl verify.Named<OvAction> for OvModel {
     fn action_name(_m: Self, a: OvAction) -> str {
         match a {
             OvAction.TogglePower => "toggle_power",
-            OvAction.ToggleCalc => "toggle_calc",
+            OvAction.ToggleRunner => "toggle_runner",
             OvAction.ToggleDock => "toggle_dock",
             OvAction.Dismiss => "dismiss",
             OvAction.ShowOsd => "show_osd",
@@ -43,7 +43,7 @@ impl verify.Model<OverlayController, OvAction> for OvModel {
     fn actions(_m: Self, s: OverlayController, mut out: Vec<OvAction>) {
         if !s.locked {
             out.push(OvAction.TogglePower)
-            out.push(OvAction.ToggleCalc)
+            out.push(OvAction.ToggleRunner)
             out.push(OvAction.ToggleDock)
             out.push(OvAction.ShowOsd)
             out.push(OvAction.Lock)
@@ -62,7 +62,7 @@ impl verify.Model<OverlayController, OvAction> for OvModel {
         let next = s
         match a {
             OvAction.TogglePower => { if !next.toggle(OV_POWER) { return .None } },
-            OvAction.ToggleCalc => { if !next.toggle(OV_CALC) { return .None } },
+            OvAction.ToggleRunner => { if !next.toggle(OV_RUNNER) { return .None } },
             OvAction.ToggleDock => { if !next.toggle(OV_DOCK) { return .None } },
             OvAction.Dismiss => { if !next.dismiss(OV_NONE) { return .None } },
             OvAction.ShowOsd => { if !next.show_osd() { return .None } },
@@ -170,10 +170,10 @@ test "OSD parser and icon lookup match OsdModel parity" {
 }
 
 test "Step 3 parsers: clipboard list, emoji JSON, looks JSON, and runner math/fuzzy search" {
-    let clips = parse_clip_list("101\thello world\t1\n102\t[[ binary data 22 KiB png 292x218 ]]\t0\n")
+    let clips = parse_clip_list("101\thello world\n102\t[[ binary data 22 KiB png 292x218 ]]\n")
     assert clips.len() == 2u64
-    assert clips[0].id == "101" && clips[0].pinned && clips[0].preview == "hello world" && !clips[0].is_image
-    assert clips[1].id == "102" && !clips[1].pinned && clips[1].is_image && clips[1].image_ext == "png" && clips[1].preview == "Image 292×218"
+    assert clips[0].id == "101" && clips[0].preview == "hello world" && !clips[0].is_image
+    assert clips[1].id == "102" && clips[1].is_image && clips[1].image_ext == "png" && clips[1].preview == "Image 292×218"
 
     let ems = parse_emoji_json("[{\"c\":\"😀\",\"n\":\"grinning face\",\"k\":[\"smile\",\"happy\"]}]")
     assert ems.len() == 1u64 && ems[0].glyph == "😀"
@@ -183,19 +183,45 @@ test "Step 3 parsers: clipboard list, emoji JSON, looks JSON, and runner math/fu
     let lk = parse_looks_json("{\"roundingOn\":true,\"gapsOn\":true,\"animationsOn\":false,\"activeOpacity\":0.92,\"inactiveOpacity\":0.85}")
     assert lk.rounding_on && lk.gaps_on && !lk.animations_on && lk.active_opacity == 92 && lk.inactive_opacity == 85
 
+    let bp = parse_bar_panels_json("{\"bar\":{\"order\":[\"audio\",\"github\"],\"hidden\":[\"steam\",\"wifi\",\"evo.wifi\"]}}")
+    assert bp.len() == 11u64
+    assert bp[0].id == "audio" && bp[0].enabled
+    assert bp[1].id == "github" && bp[1].enabled
+    assert bp[2].id == "steam" && !bp[2].enabled
+    let saw_wifi = false
+    let saw_batt = false
+    let bpi: u64 = 0u64
+    while bpi < bp.len() {
+        if bp[bpi].id == "wifi" { saw_wifi = true; assert !bp[bpi].enabled }
+        if bp[bpi].id == "battery" { saw_batt = true; assert bp[bpi].enabled }
+        bpi += 1u64
+    }
+    assert saw_wifi && saw_batt
+    assert reorder_bar_panel(mut bp, "audio", 2u64)
+    assert bp[0].id == "github" && bp[1].id == "steam" && bp[2].id == "audio"
+
+    let bw = parse_bar_widgets_json("{\"bar\":{\"hidden\":[\"btc\",\"clock\"]}}")
+    assert bw.len() == 5u64
+    assert !bw[0].enabled && bw[1].enabled && bw[2].enabled && bw[3].enabled && !bw[4].enabled
+
     assert parse_payload_view("{\"view\":\"looks\"}") == "looks"
     assert parse_payload_view("{\"view\":\"emoji\"}") == "emoji"
 
-    let rr = build_runner_results("12*12", [], [], "/home/seb", "")
+    assert runner_is_start_menu(true, "")
+    assert runner_is_start_menu(true, "   ")
+    assert !runner_is_start_menu(true, "brav")
+    assert !runner_is_start_menu(false, "")
+
+    let rr = build_runner_results("12*12", [], [], "/home/user", "")
     assert rr.len() > 0u64 && rr[0].kind == "math" && rr[0].name == "= 144"
 
     let apps: Vec<DesktopApp> = [
         DesktopApp { id: "brave-browser", name: "Brave", exec_cmd: "brave", icon: "brave-desktop", icon_png_path: "/usr/share/icons/hicolor/48x48/apps/brave-desktop.png", terminal: false, keywords: "web;browser" },
         DesktopApp { id: "evotop", name: "Evotop", exec_cmd: "evotop", icon: "utilities-system-monitor", icon_png_path: "/usr/share/icons/AdwaitaLegacy/48x48/legacy/utilities-system-monitor.png", terminal: false, keywords: "monitor" },
     ]
-    let rr2 = build_runner_results("brav", apps, [], "/home/seb", "")
+    let rr2 = build_runner_results("brav", apps, [], "/home/user", "")
     assert rr2.len() > 0u64 && rr2[0].id == "brave-browser" && rr2[0].icon_png_path == "/usr/share/icons/hicolor/48x48/apps/brave-desktop.png"
-    let rr3 = build_runner_results("evotop", apps, [], "/home/seb", "")
+    let rr3 = build_runner_results("evotop", apps, [], "/home/user", "")
     assert rr3.len() == 1u64 && rr3[0].kind == "app" && rr3[0].id == "evotop"
 }
 
@@ -205,7 +231,7 @@ test "Step 4 NotifQueue enforces max-4 bound, replacement IDs, expiration, and D
     while i <= 6 {
         let ok = q.push(NotifToast {
             id: i, app: "test", summary: "Msg ${i}", body: "", glyph: "󰂚",
-            urgency: 1, exec_json: "", deadline_ns: (i * 1000).to_u64(),
+            urgency: 1, deadline_ns: (i * 1000).to_u64(),
         })
         assert ok
         i += 1
@@ -216,7 +242,7 @@ test "Step 4 NotifQueue enforces max-4 bound, replacement IDs, expiration, and D
     // Replacement ID updates in place without growing
     assert q.push(NotifToast {
         id: 5, app: "test", summary: "Updated 5", body: "", glyph: "󰂚",
-        urgency: 1, exec_json: "", deadline_ns: 9000u64,
+        urgency: 1, deadline_ns: 9000u64,
     })
     assert q.items.len() == NOTIF_MAX_VISIBLE
 
@@ -228,10 +254,20 @@ test "Step 4 NotifQueue enforces max-4 bound, replacement IDs, expiration, and D
     q.dnd = true
     assert !q.push(NotifToast {
         id: 10, app: "test", summary: "Normal", body: "", glyph: "󰂚",
-        urgency: 1, exec_json: "", deadline_ns: 20000u64,
+        urgency: 1, deadline_ns: 20000u64,
     })
     assert q.push(NotifToast {
         id: 11, app: "test", summary: "Critical", body: "", glyph: "",
-        urgency: 2, exec_json: "", deadline_ns: 20000u64,
+        urgency: 2, deadline_ns: 20000u64,
     })
+}
+
+test "Polkit expected_program verification enforces exact command/binary match" {
+    assert polkit_expected_matches("/usr/bin/pacman -S valkey", "/usr/bin/pacman", "/usr/bin/pacman -S valkey")
+    assert polkit_expected_matches("/usr/bin/pacman", "/usr/bin/pacman", "/usr/bin/pacman -S valkey")
+    assert polkit_expected_matches("pacman -S valkey", "/usr/bin/pacman", "/usr/bin/pacman -S valkey")
+    assert !polkit_expected_matches("pacman -S valkey", "/usr/bin/unpacman", "/usr/bin/unpacman -S valkey")
+    assert !polkit_expected_matches("pacman -S valkey", "/usr/bin/echo", "/usr/bin/echo /usr/bin/pacman -S valkey")
+    assert !polkit_expected_matches("/usr/bin/pacman", "", "")
+    assert !polkit_expected_matches("", "/usr/bin/pacman", "/usr/bin/pacman")
 }

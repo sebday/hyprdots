@@ -122,6 +122,7 @@ link_core_binaries
 link_path "${LOCAL_BIN}/evo" "${EVOSHELL_ROOT}/bin/evo"
 link_path "${LOCAL_BIN}/clean" "${EVOSHELL_ROOT}/bin/clean"
 link_path "${LOCAL_BIN}/fastfetch-hyprdots" "${EVOSHELL_ROOT}/bin/fastfetch-hyprdots"
+link_path "${LOCAL_BIN}/evolaptop" "${repo}/scripts/evolaptop"
 
 # Remove legacy public symlinks.
 rm -f "${LOCAL_BIN}/evoshell" "${LOCAL_BIN}/omarchy-shell"
@@ -133,7 +134,10 @@ done
 rm -f "${LOCAL_BIN}/evo-system" "${LOCAL_BIN}/evo-ipc" "${LOCAL_BIN}/evo-nvim-open"
 
 # Remove stale legacy wrapper links in private lib bin.
-rm -f "${EVOSHELL_LIB}/evo-blood-player" "${EVOSHELL_LIB}/evo-blood-top"
+rm -f "${EVOSHELL_LIB}/evo-blood-player" "${EVOSHELL_LIB}/evo-blood-top" \
+      "${EVOSHELL_LIB}/evo-panel-hypr" "${EVOSHELL_LIB}/evo-modules" \
+      "${EVOSHELL_LIB}/evo-bar-network" "${EVOSHELL_LIB}/evo-menu-list" \
+      "${EVOSHELL_LIB}/evo-menu-thumb"
 
 # Link built Blood shell binaries when present.
 BUILD_DIR="${repo}/.build"

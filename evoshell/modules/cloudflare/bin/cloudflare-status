@@ -61,9 +61,16 @@ esac
 cf_curl() {
   local token="$1" url="$2" max_time="${3:-15}"
   shift 3 || true
-  printf 'silent\nshow-error\nmax-time = %s\nheader = "Authorization: Bearer %s"\nheader = "Accept: application/json"\nurl = "%s"\n' \
-    "$max_time" "$token" "$url" \
-    | curl -q --config - "$@"
+  case "$token" in ''|*'"'*|*\\*|*$'\n'*|*$'\r'*) return 1 ;; esac
+  case "$url" in https://api.cloudflare.com/*) ;; *) return 1 ;; esac
+  case "$url" in *'"'*|*\\*|*$'\n'*|*$'\r'*|*[[:space:]]*) return 1 ;; esac
+  [[ "$max_time" =~ ^[0-9]+$ ]] || max_time=15
+  printf 'silent\nshow-error\nmax-time = %s\nheader = "Authorization: Bearer %s"\nheader = "Accept: application/json"\n' \
+    "$max_time" "$token" \
+    | /usr/bin/curl -q --config - \
+      --proto '=https' --proto-redir '=https' \
+      --noproxy '*' --connect-timeout 5 --max-filesize 1048576 \
+      "$@" -- "$url"
 }
 
 enrich_billing() {
@@ -75,6 +82,12 @@ enrich_billing() {
     token="$(evo_secrets_get CLOUDFLARE_API_TOKEN 2>/dev/null | head -n1 || true)"
     account="$(evo_secrets_get CLOUDFLARE_ACCOUNT_ID 2>/dev/null | head -n1 || true)"
   fi
+  token="${token%$'\r'}"
+  account="${account%$'\r'}"
+  case "$token" in ''|*'"'*|*\\*|*$'\n'*|*$'\r'*) token="" ;; esac
+  if [[ ! "$account" =~ ^[0-9a-fA-F]{32}$ ]]; then
+    account=""
+  fi
   payload="$(
     /usr/bin/jq -c --arg id "$account" '
       .account = (.account // {})
@@ -84,6 +97,7 @@ enrich_billing() {
   [[ -n $token && -n $account ]] || { printf '%s\n' "$payload"; return 0; }
   day="$(date -u +%Y-%m-%d)"
   to="$day"
+  [[ "$to" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { printf '%s\n' "$payload"; return 0; }
 
   neurons="$(
     cf_curl "$token" "https://api.cloudflare.com/client/v4/graphql" 15 \
@@ -99,7 +113,7 @@ enrich_billing() {
   from="$(
     /usr/bin/jq -r '[.result[]?.current_state.billing_period_start // empty] | map(.[0:10]) | .[0] // empty' <<<"$policies" 2>/dev/null || true
   )"
-  [[ -n $from ]] || from="$day"
+  [[ "$from" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || from="$day"
 
   usage="$(
     cf_curl "$token" "https://api.cloudflare.com/client/v4/accounts/${account}/billable-usage?from=${from}&to=${to}" 20 2>/dev/null || true

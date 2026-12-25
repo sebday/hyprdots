@@ -16,6 +16,7 @@
 #include <glib-unix.h>
 #include <polkit/polkit.h>
 #include <polkitagent/polkitagent.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,9 +35,14 @@ typedef struct {
     GTask *task;
     PolkitAgentSession *session;
     PolkitIdentity *identity;
+    GCancellable *cancellable;
+    gulong cancel_id;
+    guint cancel_idle_id;
     gchar *cookie;
     gchar *message;
     gchar *user;
+    gchar *program;
+    gchar *command_line;
     gboolean cancelled;
     gboolean completed;
 } AuthReq;
@@ -71,7 +77,7 @@ static void send_ipc_json(const char *line) {
         snprintf(path, sizeof(path), "%s", override);
     } else {
         const char *rt = getenv("XDG_RUNTIME_DIR");
-        if (!rt || !rt[0]) rt = "/tmp";
+        if (!rt || rt[0] != '/') return;
         snprintf(path, sizeof(path), "%s/evoshell/ipc.sock", rt);
     }
 
@@ -101,13 +107,18 @@ static void send_ipc_json(const char *line) {
     close(fd);
 }
 
-static void notify_ui_begin(const char *cookie, const char *message, const char *user, const char *err_msg) {
+static void notify_ui_begin(const char *cookie, const char *message, const char *user,
+                            const char *program, const char *command_line, const char *err_msg) {
     GString *s = g_string_new("{\"cmd\":\"polkit_prompt\",\"cookie\":\"");
     json_escape_append(s, cookie);
     g_string_append(s, "\",\"message\":\"");
     json_escape_append(s, message);
     g_string_append(s, "\",\"user\":\"");
     json_escape_append(s, user);
+    g_string_append(s, "\",\"program\":\"");
+    json_escape_append(s, program ? program : "");
+    g_string_append(s, "\",\"command_line\":\"");
+    json_escape_append(s, command_line ? command_line : "");
     g_string_append(s, "\",\"error\":\"");
     json_escape_append(s, err_msg ? err_msg : "");
     g_string_append(s, "\"}\n");
@@ -126,6 +137,18 @@ static void notify_ui_finish(const char *cookie) {
 static void auth_req_free(AuthReq *req) {
     if (!req) return;
     if (g_active == req) g_active = NULL;
+    if (req->cancel_idle_id) {
+        g_source_remove(req->cancel_idle_id);
+        req->cancel_idle_id = 0;
+    }
+    if (req->cancellable) {
+        if (req->cancel_id) {
+            g_cancellable_disconnect(req->cancellable, req->cancel_id);
+            req->cancel_id = 0;
+        }
+        g_object_unref(req->cancellable);
+        req->cancellable = NULL;
+    }
     if (req->session) {
         g_signal_handlers_disconnect_by_data(req->session, req);
         g_object_unref(req->session);
@@ -135,10 +158,38 @@ static void auth_req_free(AuthReq *req) {
     g_free(req->cookie);
     g_free(req->message);
     g_free(req->user);
+    g_free(req->program);
+    g_free(req->command_line);
     g_free(req);
 }
 
 static void start_polkit_session(AuthReq *req, const char *err_msg);
+
+static gboolean on_auth_cancel_idle(gpointer user_data) {
+    AuthReq *req = (AuthReq *)user_data;
+    if (req != g_active || req->completed) return G_SOURCE_REMOVE;
+    req->cancel_idle_id = 0;
+    req->cancelled = TRUE;
+    notify_ui_finish(req->cookie);
+    if (req->session) {
+        polkit_agent_session_cancel(req->session);
+    } else {
+        req->completed = TRUE;
+        g_task_return_new_error(req->task, POLKIT_ERROR, POLKIT_ERROR_CANCELLED, "Authentication cancelled");
+        auth_req_free(req);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void on_auth_cancelled(GCancellable *cancellable, gpointer user_data) {
+    (void)cancellable;
+    AuthReq *req = (AuthReq *)user_data;
+    if (!req || req->completed) return;
+    req->cancelled = TRUE;
+    if (!req->cancel_idle_id) {
+        req->cancel_idle_id = g_idle_add(on_auth_cancel_idle, req);
+    }
+}
 
 static void on_session_request(PolkitAgentSession *session, gchar *request, gboolean echo_on, gpointer user_data) {
     (void)session;
@@ -146,7 +197,7 @@ static void on_session_request(PolkitAgentSession *session, gchar *request, gboo
     (void)echo_on;
     AuthReq *req = (AuthReq *)user_data;
     if (!req || req->completed) return;
-    notify_ui_begin(req->cookie, req->message, req->user, NULL);
+    notify_ui_begin(req->cookie, req->message, req->user, req->program, req->command_line, NULL);
 }
 
 static void on_session_completed(PolkitAgentSession *session, gboolean gained_auth, gpointer user_data) {
@@ -176,7 +227,7 @@ static void on_session_show_error(PolkitAgentSession *session, gchar *text, gpoi
     (void)session;
     AuthReq *req = (AuthReq *)user_data;
     if (!req || req->completed) return;
-    notify_ui_begin(req->cookie, req->message, req->user, text ? text : "Authentication failed");
+    notify_ui_begin(req->cookie, req->message, req->user, req->program, req->command_line, text ? text : "Authentication failed");
 }
 
 static void on_session_show_info(PolkitAgentSession *session, gchar *text, gpointer user_data) {
@@ -190,7 +241,7 @@ static void start_polkit_session(AuthReq *req, const char *err_msg) {
     g_signal_connect(req->session, "show-error", G_CALLBACK(on_session_show_error), req);
     g_signal_connect(req->session, "show-info", G_CALLBACK(on_session_show_info), req);
     if (err_msg && err_msg[0]) {
-        notify_ui_begin(req->cookie, req->message, req->user, err_msg);
+        notify_ui_begin(req->cookie, req->message, req->user, req->program, req->command_line, err_msg);
     }
     polkit_agent_session_initiate(req->session);
 }
@@ -204,6 +255,14 @@ static gboolean on_reply_readable(gint fd, GIOCondition cond, gpointer user_data
         if (c < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             break;
+        }
+        struct timeval rtv = { .tv_sec = 0, .tv_usec = 500000 };
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+        struct ucred cred;
+        socklen_t cred_len = sizeof(cred);
+        if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0 || cred.uid != geteuid()) {
+            close(c);
+            continue;
         }
         char buf[1024];
         memset(buf, 0, sizeof(buf));
@@ -260,6 +319,22 @@ struct _EvoPolkitListener {
 
 G_DEFINE_TYPE(EvoPolkitListener, evo_polkit_listener, POLKIT_AGENT_TYPE_LISTENER)
 
+static gchar *identity_to_username(PolkitIdentity *id) {
+    if (POLKIT_IS_UNIX_USER(id)) {
+        const gchar *name = polkit_unix_user_get_name(POLKIT_UNIX_USER(id));
+        if (name && name[0]) return g_strdup(name);
+        uid_t uid = (uid_t)polkit_unix_user_get_uid(POLKIT_UNIX_USER(id));
+        struct passwd *pw = getpwuid(uid);
+        if (pw && pw->pw_name && pw->pw_name[0]) return g_strdup(pw->pw_name);
+        return g_strdup_printf("%u", (unsigned)uid);
+    }
+    struct passwd *pw = getpwuid(geteuid());
+    if (pw && pw->pw_name && pw->pw_name[0]) return g_strdup(pw->pw_name);
+    const char *env_u = getenv("USER");
+    if (env_u && env_u[0]) return g_strdup(env_u);
+    return g_strdup("unknown");
+}
+
 static void evo_polkit_init_auth(
     PolkitAgentListener *listener,
     const gchar *action_id,
@@ -272,8 +347,13 @@ static void evo_polkit_init_auth(
     GAsyncReadyCallback callback,
     gpointer user_data
 ) {
-    (void)action_id; (void)icon_name; (void)details;
+    (void)action_id; (void)icon_name;
     GTask *task = g_task_new(listener, cancellable, callback, user_data);
+    if (cancellable && g_cancellable_is_cancelled(cancellable)) {
+        g_task_return_new_error(task, POLKIT_ERROR, POLKIT_ERROR_CANCELLED, "Authentication cancelled");
+        g_object_unref(task);
+        return;
+    }
     if (!identities || !identities->data) {
         g_task_return_new_error(task, POLKIT_ERROR, POLKIT_ERROR_FAILED, "No identities provided");
         g_object_unref(task);
@@ -286,16 +366,27 @@ static void evo_polkit_init_auth(
     }
 
     PolkitIdentity *id = POLKIT_IDENTITY(g_object_ref(identities->data));
-    const char *uname = getenv("USER");
-    if (!uname || !uname[0]) uname = "seb";
+    const char *detail_prog = details ? polkit_details_lookup(details, "program") : NULL;
+    const char *detail_cmd = details ? polkit_details_lookup(details, "command_line") : NULL;
 
     AuthReq *req = g_new0(AuthReq, 1);
     req->task = task;
     req->identity = id;
     req->cookie = g_strdup(cookie ? cookie : "");
     req->message = g_strdup(message ? message : "Authentication required");
-    req->user = g_strdup(uname);
+    req->user = identity_to_username(id);
+    req->program = g_strdup(detail_prog ? detail_prog : "");
+    req->command_line = g_strdup(detail_cmd ? detail_cmd : "");
     g_active = req;
+
+    if (cancellable) {
+        req->cancellable = g_object_ref(cancellable);
+        req->cancel_id = g_cancellable_connect(cancellable, G_CALLBACK(on_auth_cancelled), req, NULL);
+    }
+
+    if (req->cancelled) {
+        return;
+    }
 
     start_polkit_session(req, NULL);
 }
@@ -326,23 +417,32 @@ int main(void) {
     signal(SIGPIPE, SIG_IGN);
 
     const char *rt = getenv("XDG_RUNTIME_DIR");
-    if (!rt || !rt[0]) rt = "/tmp";
+    if (!rt || rt[0] != '/') {
+        fprintf(stderr, "evo-polkit-bridge: XDG_RUNTIME_DIR is unset or invalid; refusing /tmp fallback\n");
+        return 1;
+    }
     char dir[256];
     snprintf(dir, sizeof(dir), "%s/evoshell", rt);
+    mode_t old_mask = umask(0077);
     mkdir(dir, 0700);
     snprintf(g_reply_sock_path, sizeof(g_reply_sock_path), "%s/polkit-reply.sock", dir);
     unlink(g_reply_sock_path);
 
     g_reply_listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (g_reply_listen_fd < 0) return 1;
+    if (g_reply_listen_fd < 0) {
+        umask(old_mask);
+        return 1;
+    }
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     strncpy(addr.sun_path, g_reply_sock_path, sizeof(addr.sun_path) - 1);
     if (bind(g_reply_listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        umask(old_mask);
         close(g_reply_listen_fd);
         return 1;
     }
+    umask(old_mask);
     chmod(g_reply_sock_path, 0600);
     if (listen(g_reply_listen_fd, 8) < 0) {
         unlink(g_reply_sock_path);

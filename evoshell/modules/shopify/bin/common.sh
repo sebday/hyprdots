@@ -32,7 +32,12 @@ evo_shopify_config() {
     return 0
   fi
   local base="${EVOSHELL_ROOT:-$HOME/Projects/evoshell/evoshell}/shell.json"
-  if [[ -f "$base" ]]; then
+  local user="${EVOSHELL_CONFIG:-$HOME/.config/evoshell}/shell.json"
+  if [[ -f "$base" && -f "$user" ]]; then
+    /usr/bin/jq -sc '{shopify: ((.[0].shopify // {}) * (.[1].shopify // {}))}' "$base" "$user" 2>/dev/null || echo '{}'
+  elif [[ -f "$user" ]]; then
+    /usr/bin/jq -c '{shopify: (.shopify // {})}' "$user" 2>/dev/null || echo '{}'
+  elif [[ -f "$base" ]]; then
     /usr/bin/jq -c '{shopify: (.shopify // {})}' "$base" 2>/dev/null || echo '{}'
   else
     echo '{}'

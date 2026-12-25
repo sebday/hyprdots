@@ -6,7 +6,7 @@
   "notifications": {
     "durationMs": 3000,
     "position": "bottom",
-    "output": "HDMI-A-1",
+    "output": "",
     "align": "center"
   },
   "bar": {
@@ -38,16 +38,7 @@
         },
         {
           "id": "evo.github",
-          "repoRoots": [
-            {
-              "path": "/home/seb/Projects",
-              "label": "projects"
-            },
-            {
-              "path": "/home/seb/Work",
-              "label": "work"
-            }
-          ]
+          "repoRoots": []
         },
         {
           "id": "evo.secmon"
@@ -92,7 +83,7 @@
       "notifications",
       "network"
     ],
-    "output": "HDMI-A-1",
+    "output": "",
     "trayWidgets": {
       "audio": {},
       "media": {}
@@ -114,14 +105,14 @@
     ],
     "notificationPlacements": [
       {
-        "output": "HDMI-A-1",
+        "output": "",
         "position": "bottom",
         "align": "center"
       }
     ],
     "placements": [
       {
-        "output": "HDMI-A-1",
+        "output": "",
         "position": "bottom"
       }
     ]
@@ -133,7 +124,6 @@
     "evo.grok",
     "evo.bar",
     "evo.power",
-    "evo.calculator",
     "evo.dock",
     "evo.osd",
     "evo.sys.media.audio",
@@ -145,17 +135,8 @@
     "evo.sys.notifications"
   ],
   "shopify": {
-    "timezone": "Europe/London",
-    "apiUrl": "https://data.day.marketing",
-    "stores": [
-      {
-        "key": "TGS",
-        "title": "TGS"
-      },
-      {
-        "key": "IN",
-        "title": "IN"
-      }
-    ]
+    "timezone": "UTC",
+    "apiUrl": "",
+    "stores": []
   }
 }

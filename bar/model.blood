@@ -17,7 +17,9 @@ pub const POPOUT_NOWPLAYING: u8 = 11u8
 pub const POPOUT_BTC: u8 = 12u8
 pub const POPOUT_SPCX: u8 = 13u8
 pub const POPOUT_CALENDAR: u8 = 14u8
-pub const POPOUT_MAX: u8 = 14u8
+pub const POPOUT_BATTERY: u8 = 15u8
+pub const POPOUT_WIFI: u8 = 16u8
+pub const POPOUT_MAX: u8 = 16u8
 
 pub fn popout_slug(id: u8) -> str {
     if id == POPOUT_STEAM { return "steam" }
@@ -34,6 +36,8 @@ pub fn popout_slug(id: u8) -> str {
     if id == POPOUT_BTC { return "btc" }
     if id == POPOUT_SPCX { return "spcx" }
     if id == POPOUT_CALENDAR { return "calendar" }
+    if id == POPOUT_BATTERY { return "battery" }
+    if id == POPOUT_WIFI { return "wifi" }
     ""
 }
 
@@ -52,6 +56,8 @@ pub fn parse_popout_slug(slug: str) -> u8 {
     if slug == "btc" { return POPOUT_BTC }
     if slug == "spcx" { return POPOUT_SPCX }
     if slug == "calendar" || slug == "clock" { return POPOUT_CALENDAR }
+    if slug == "battery" || slug == "evo.battery" { return POPOUT_BATTERY }
+    if slug == "wifi" || slug == "evo.wifi" { return POPOUT_WIFI }
     POPOUT_NONE
 }
 
@@ -70,6 +76,8 @@ pub fn popout_title(id: u8) -> str {
     if id == POPOUT_BTC { return "BTC" }
     if id == POPOUT_SPCX { return "SPCX" }
     if id == POPOUT_CALENDAR { return "Calendar" }
+    if id == POPOUT_BATTERY { return "Battery" }
+    if id == POPOUT_WIFI { return "Wi-Fi" }
     "Panel"
 }
 
@@ -2530,4 +2538,478 @@ pub fn compute_drop_preview(
         mi += 1u64
     }
     empty_drop_preview()
+}
+
+// ---- Window Mode & Default Monitor Helpers ----
+
+/// Parses `"windowMode"` boolean from `${config_dir}/hypr-looks.json` (defaults to `false`).
+pub fn parse_window_mode(raw: str) -> bool {
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return false }
+    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return false }
+    if !doc.is_object() { return false }
+    j_bool(doc, "windowMode")
+}
+
+/// Returns the first enabled (non-disabled) connected monitor name, or `""` if none.
+pub fn first_connected_monitor(mons: Vec<MonitorItem>) -> str {
+    let i: u64 = 0u64
+    while i < mons.len() {
+        if !mons[i].disabled && mons[i].name.len() > 0u64 {
+            return mons[i].name.clone()
+        }
+        i += 1u64
+    }
+    if mons.len() > 0u64 { return mons[0].name.clone() }
+    ""
+}
+
+// ---- Battery Model & Pure Sysfs Parser ----
+
+pub struct BatterySysfsRaw {
+    pub device_name: str,
+    pub present: str,
+    pub capacity: str,
+    pub status: str,
+    pub power_now: str,
+    pub energy_now: str,
+    pub energy_full: str,
+    pub energy_full_design: str,
+    pub charge_now: str,
+    pub charge_full: str,
+    pub charge_full_design: str,
+    pub current_now: str,
+    pub voltage_now: str,
+    pub cycle_count: str,
+    pub ac_online: bool,
+    pub power_profile: str,
+}
+
+pub struct BatterySnapshot {
+    pub present: bool,
+    pub device_name: str,
+    pub capacity: i64,
+    pub status: str,
+    pub ac_online: bool,
+    pub power_uw: i64,
+    pub power_watts_tenths: i64,
+    pub energy_now_uwh: i64,
+    pub energy_full_uwh: i64,
+    pub energy_design_uwh: i64,
+    pub minutes_remaining: i64,
+    pub health_pct: i64,
+    pub cycle_count: i64,
+    pub power_profile: str,
+}
+
+pub fn BatterySnapshot.absent() -> BatterySnapshot {
+    BatterySnapshot {
+        present: false,
+        device_name: "",
+        capacity: 0,
+        status: "",
+        ac_online: false,
+        power_uw: 0,
+        power_watts_tenths: 0,
+        energy_now_uwh: 0,
+        energy_full_uwh: 0,
+        energy_design_uwh: 0,
+        minutes_remaining: 0,
+        health_pct: 0,
+        cycle_count: 0,
+        power_profile: "",
+    }
+}
+
+priv fn parse_sysfs_i64(raw: str) -> Option<i64> {
+    let t = raw.trim()
+    if t.len() == 0u64 { return .None }
+    try { .Some(t.parse_i64()?) } catch { _ => .None }
+}
+
+priv fn abs_i64(v: i64) -> i64 {
+    if v < 0 { -v } else { v }
+}
+
+/// Parses Linux `/sys/class/power_supply/BAT*` files into a `BatterySnapshot`.
+/// Supports both energy-based (`energy_*`/`power_now`) and charge-based (`charge_*`/`current_now`/`voltage_now`) kernels.
+pub fn parse_battery_sysfs(raw: BatterySysfsRaw) -> BatterySnapshot {
+    let dev = config.plain_text(raw.device_name, 32u64)
+    if dev.len() == 0u64 {
+        return BatterySnapshot.absent()
+    }
+    let pres_s = raw.present.trim()
+    if pres_s == "0" {
+        return BatterySnapshot.absent()
+    }
+
+    let volt_uv = abs_i64(parse_sysfs_i64(raw.voltage_now) ?? 0)
+    let e_now = abs_i64(parse_sysfs_i64(raw.energy_now) ?? 0)
+    let e_full = abs_i64(parse_sysfs_i64(raw.energy_full) ?? 0)
+    let e_des = abs_i64(parse_sysfs_i64(raw.energy_full_design) ?? 0)
+    if e_now <= 0 && volt_uv > 0 {
+        let c_now = abs_i64(parse_sysfs_i64(raw.charge_now) ?? 0)
+        if c_now > 0 { e_now = (c_now / 1000) * (volt_uv / 1000) }
+    }
+    if e_full <= 0 && volt_uv > 0 {
+        let c_full = abs_i64(parse_sysfs_i64(raw.charge_full) ?? 0)
+        if c_full > 0 { e_full = (c_full / 1000) * (volt_uv / 1000) }
+    }
+    if e_des <= 0 && volt_uv > 0 {
+        let c_des = abs_i64(parse_sysfs_i64(raw.charge_full_design) ?? 0)
+        if c_des > 0 { e_des = (c_des / 1000) * (volt_uv / 1000) }
+    }
+
+    let p_uw = abs_i64(parse_sysfs_i64(raw.power_now) ?? 0)
+    if p_uw <= 0 && volt_uv > 0 {
+        let cur_ua = abs_i64(parse_sysfs_i64(raw.current_now) ?? 0)
+        if cur_ua > 0 { p_uw = (cur_ua / 1000) * (volt_uv / 1000) }
+    }
+    let watts_tenths = if p_uw >= 50000 { (p_uw + 50000) / 100000 } else { 0 }
+
+    let cap_raw = match parse_sysfs_i64(raw.capacity) {
+        .Some(c) => c,
+        .None => if e_full > 0 { (e_now * 100 + e_full / 2) / e_full } else { 0 },
+    }
+    let cap = if cap_raw < 0 { 0 } else if cap_raw > 100 { 100 } else { cap_raw }
+
+    let st_clean = config.plain_text(raw.status, 24u64)
+    let status = if st_clean.len() > 0u64 { st_clean } else { "Unknown" }
+
+    let mins: i64 = 0
+    if p_uw >= 100000 {
+        if status == "Discharging" && e_now > 0 {
+            let m = (e_now * 60 + p_uw / 2) / p_uw
+            mins = if m > 6000 { 6000 } else { m }
+        } else if status == "Charging" && e_full > e_now {
+            let m = ((e_full - e_now) * 60 + p_uw / 2) / p_uw
+            mins = if m > 6000 { 6000 } else { m }
+        }
+    }
+
+    let health: i64 = if e_full > 0 && e_des > 0 {
+        let h = (e_full * 100 + e_des / 2) / e_des
+        if h < 1 { 1 } else if h > 100 { 100 } else { h }
+    } else {
+        0
+    }
+
+    let cyc_raw = parse_sysfs_i64(raw.cycle_count) ?? 0
+    let cycles = if cyc_raw > 0 { cyc_raw } else { 0 }
+
+    let prof_raw = config.plain_text(raw.power_profile, 24u64)
+    let profile = if prof_raw == "power-saver" || prof_raw == "balanced" || prof_raw == "performance" {
+        prof_raw
+    } else {
+        ""
+    }
+
+    BatterySnapshot {
+        present: true,
+        device_name: dev,
+        capacity: cap,
+        status,
+        ac_online: raw.ac_online,
+        power_uw: p_uw,
+        power_watts_tenths: watts_tenths,
+        energy_now_uwh: e_now,
+        energy_full_uwh: e_full,
+        energy_design_uwh: e_des,
+        minutes_remaining: mins,
+        health_pct: health,
+        cycle_count: cycles,
+        power_profile: profile,
+    }
+}
+
+pub fn battery_is_charging(b: BatterySnapshot) -> bool {
+    b.status == "Charging" || (b.status == "Full" && b.ac_online)
+}
+
+pub fn battery_is_urgent(b: BatterySnapshot) -> bool {
+    b.present && b.status == "Discharging" && b.capacity < 15
+}
+
+pub fn battery_icon(b: BatterySnapshot) -> str {
+    if !b.present { return "󰂑" }
+    if battery_is_charging(b) { return "󰂄" }
+    if b.status == "Discharging" && b.capacity < 15 { return "󰂃" }
+    if b.capacity >= 95 { return "󰁹" }
+    if b.capacity >= 85 { return "󰂂" }
+    if b.capacity >= 75 { return "󰂁" }
+    if b.capacity >= 65 { return "󰂀" }
+    if b.capacity >= 55 { return "󰁿" }
+    if b.capacity >= 45 { return "󰁾" }
+    if b.capacity >= 35 { return "󰁽" }
+    if b.capacity >= 25 { return "󰁼" }
+    if b.capacity >= 15 { return "󰁻" }
+    "󰁺"
+}
+
+pub fn format_battery_watts(tenths: i64) -> str {
+    if tenths <= 0 { return "—" }
+    let rem = tenths % 10
+    if rem == 0 { "${tenths / 10} W" } else { "${tenths / 10}.${rem} W" }
+}
+
+pub fn format_battery_duration(minutes: i64) -> str {
+    if minutes <= 0 { return "—" }
+    let h = minutes / 60
+    let m = minutes % 60
+    if h <= 0 { return "${m}m" }
+    if m == 0 { return "${h}h" }
+    "${h}h ${m}m"
+}
+
+// ---- Wi-Fi Model & Pure nmcli Parser ----
+
+pub struct WifiNetwork {
+    pub ssid: str,
+    pub signal: i64,
+    pub freq: str,
+    pub security: str,
+    pub active: bool,
+    pub saved: bool,
+}
+
+pub struct WifiSnapshot {
+    pub has_device: bool,
+    pub device: str,
+    pub radio_on: bool,
+    pub active_ssid: str,
+    pub active_signal: i64,
+    pub active_freq: str,
+    pub active_ip: str,
+    pub networks: Vec<WifiNetwork>,
+}
+
+pub fn WifiSnapshot.absent() -> WifiSnapshot {
+    WifiSnapshot {
+        has_device: false,
+        device: "",
+        radio_on: false,
+        active_ssid: "",
+        active_signal: 0,
+        active_freq: "",
+        active_ip: "",
+        networks: [],
+    }
+}
+
+/// Splits a single `nmcli -t` (terse colon-delimited) line, unescaping `\:` and `\\`.
+pub fn split_nmcli_terse_line(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: Vec<u8> = []
+    let i: u64 = 0u64
+    let n = line.len()
+    while i < n {
+        let b = line.byte(i)
+        if b == 92u8 && i + 1u64 < n {
+            cur.push(line.byte(i + 1u64))
+            i += 2u64
+        } else if b == 58u8 {
+            let s = try { std.bytes.to_str(cur.view_of())? } catch { std.Malformed { .. } => "" }
+            out.push(s)
+            cur = []
+            i += 1u64
+        } else {
+            cur.push(b)
+            i += 1u64
+        }
+    }
+    let last = try { std.bytes.to_str(cur.view_of())? } catch { std.Malformed { .. } => "" }
+    out.push(last)
+    out
+}
+
+pub fn wifi_network_is_secured(sec: str) -> bool {
+    let t = sec.trim()
+    t.len() > 0u64 && t != "--" && t != "Open" && t != "open"
+}
+
+/// Parses terse `nmcli` outputs into a `WifiSnapshot`:
+/// - `radio_raw`: `nmcli radio wifi`
+/// - `dev_raw`: `nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device`
+/// - `list_raw`: `nmcli -t -f IN-USE,SSID,SIGNAL,FREQ,SECURITY device wifi list`
+/// - `ip_raw`: `nmcli -t -f IP4.ADDRESS device show <dev>`
+/// - `saved_raw`: `nmcli -t -f NAME,TYPE connection show`
+pub fn parse_wifi_nmcli(
+    radio_raw: str,
+    dev_raw: str,
+    list_raw: str,
+    ip_raw: str,
+    saved_raw: str,
+) -> WifiSnapshot {
+    let radio_t = radio_raw.trim()
+    let radio_on = radio_t == "enabled" || radio_t == "ENABLED"
+
+    let has_dev = false
+    let device = ""
+    for line_v in dev_raw.lines() {
+        let line = line_v.trim()
+        if line.len() == 0u64 { continue }
+        let parts = split_nmcli_terse_line(line)
+        if parts.len() >= 2u64 && parts[1] == "wifi" && parts[0].len() > 0u64 {
+            has_dev = true
+            device = config.plain_text(parts[0], 32u64)
+            break
+        }
+    }
+    if !has_dev {
+        return WifiSnapshot.absent()
+    }
+
+    let active_ip = ""
+    for line_v in ip_raw.lines() {
+        let line = line_v.trim()
+        if line.starts_with("IP4.ADDRESS") {
+            let parts = split_nmcli_terse_line(line)
+            if parts.len() >= 2u64 {
+                let raw_ip = parts[1].trim()
+                let slash = try { raw_ip.find("/")? } catch { std.NotFound { .. } => raw_ip.len() }
+                let ip_only = raw_ip[0u64..slash].trim()
+                if ip_only.len() > 0u64 {
+                    active_ip = config.plain_text(ip_only, 32u64)
+                    break
+                }
+            }
+        }
+    }
+
+    let saved_names: Vec<str> = []
+    for line_v in saved_raw.lines() {
+        let line = line_v.trim()
+        if line.len() == 0u64 { continue }
+        let parts = split_nmcli_terse_line(line)
+        if parts.len() >= 2u64 && parts[1] == "802-11-wireless" && parts[0].len() > 0u64 {
+            saved_names.push(config.plain_text(parts[0], 48u64))
+        }
+    }
+
+    let nets: Vec<WifiNetwork> = []
+    let active_ssid = ""
+    let active_signal: i64 = 0
+    let active_freq = ""
+
+    if radio_on {
+        for line_v in list_raw.lines() {
+            if line_v.trim().len() == 0u64 { continue }
+            let parts = split_nmcli_terse_line(line_v)
+            if parts.len() < 3u64 { continue }
+            let in_use = parts[0].trim() == "*"
+            let ssid = config.plain_text(parts[1], 48u64)
+            if ssid.len() == 0u64 || ssid == "--" { continue }
+            let sig_raw = parse_sysfs_i64(parts[2]) ?? 0
+            let signal = if sig_raw < 0 { 0 } else if sig_raw > 100 { 100 } else { sig_raw }
+            let freq = if parts.len() >= 4u64 { config.plain_text(parts[3], 20u64) } else { "" }
+            let sec_raw = if parts.len() >= 5u64 { config.plain_text(parts[4], 24u64) } else { "" }
+            let security = if !wifi_network_is_secured(sec_raw) { "Open" } else { sec_raw }
+
+            let is_saved = in_use
+            if !is_saved {
+                let si: u64 = 0u64
+                while si < saved_names.len() {
+                    if saved_names[si] == ssid { is_saved = true; break }
+                    si += 1u64
+                }
+            }
+
+            if in_use {
+                active_ssid = ssid.clone()
+                active_signal = signal
+                active_freq = freq.clone()
+            }
+
+            // Deduplicate by SSID (keep active entry or strongest BSSID)
+            let found_idx: i64 = -1
+            let ni: u64 = 0u64
+            while ni < nets.len() {
+                if nets[ni].ssid == ssid {
+                    found_idx = ni.to_i64()
+                    break
+                }
+                ni += 1u64
+            }
+            if found_idx >= 0 {
+                let fi = found_idx.to_u64()
+                if in_use || (!nets[fi].active && signal > nets[fi].signal) {
+                    nets[fi] = WifiNetwork {
+                        ssid,
+                        signal,
+                        freq,
+                        security,
+                        active: in_use || nets[fi].active,
+                        saved: is_saved || nets[fi].saved,
+                    }
+                }
+            } else {
+                nets.push(WifiNetwork {
+                    ssid,
+                    signal,
+                    freq,
+                    security,
+                    active: in_use,
+                    saved: is_saved,
+                })
+            }
+        }
+    }
+
+    // Insertion-sort: active first, then descending signal strength
+    let a: u64 = 1u64
+    while a < nets.len() {
+        let key = nets[a].clone()
+        let b = a
+        while b > 0u64 {
+            let prev = nets[b - 1u64]
+            let key_before = (key.active && !prev.active)
+                || (key.active == prev.active && key.signal > prev.signal)
+            if !key_before { break }
+            nets[b] = nets[b - 1u64].clone()
+            b -= 1u64
+        }
+        nets[b] = key
+        a += 1u64
+    }
+
+    let capped: Vec<WifiNetwork> = []
+    let lim = if nets.len() > 10u64 { 10u64 } else { nets.len() }
+    let ci: u64 = 0u64
+    while ci < lim {
+        capped.push(nets[ci].clone())
+        ci += 1u64
+    }
+
+    WifiSnapshot {
+        has_device: true,
+        device,
+        radio_on,
+        active_ssid,
+        active_signal,
+        active_freq,
+        active_ip,
+        networks: capped,
+    }
+}
+
+pub fn wifi_icon(w: WifiSnapshot) -> str {
+    if !w.has_device || !w.radio_on { return "󰤮" }
+    if w.active_ssid.len() == 0u64 { return "󰤯" }
+    if w.active_signal >= 75 { return "󰤨" }
+    if w.active_signal >= 50 { return "󰤥" }
+    if w.active_signal >= 25 { return "󰤢" }
+    "󰤟"
+}
+
+pub fn wifi_signal_icon(signal: i64, secured: bool) -> str {
+    if secured {
+        if signal >= 75 { return "󰤪" }
+        if signal >= 50 { return "󰤧" }
+        if signal >= 25 { return "󰤤" }
+        return "󰤡"
+    }
+    if signal >= 75 { return "󰤨" }
+    if signal >= 50 { return "󰤥" }
+    if signal >= 25 { return "󰤢" }
+    "󰤟"
 }

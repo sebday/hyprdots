@@ -54,8 +54,8 @@ cmd_status() {
 # Publish current findings without a collector run, so the panel can show accepts immediately.
 cmd_publish() {
   local host=${1:-zotac}
-  [[ $host =~ ^[A-Za-z0-9._-]+$ ]] || { /usr/bin/jq -nc '{ok:false, error:"Invalid secmon host"}'; return 1; }
-  if ! timeout 60 ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" "secmon publish" >/dev/null 2>&1; then
+  [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { /usr/bin/jq -nc '{ok:false, error:"Invalid secmon host"}'; return 1; }
+  if ! timeout 60 ssh -o BatchMode=yes -o ConnectTimeout=5 -- "$host" "secmon publish" >/dev/null 2>&1; then
     /usr/bin/jq -nc '{ok:false, error:"Couldn'\''t publish secmon findings"}'
     return 1
   fi
@@ -66,10 +66,10 @@ cmd_publish() {
 cmd_accept() {
   local host=${1:-zotac} t failed=()
   shift || true
-  [[ $host =~ ^[A-Za-z0-9._-]+$ ]] || { /usr/bin/jq -nc '{ok:false, error:"Invalid secmon host"}'; return 1; }
+  [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { /usr/bin/jq -nc '{ok:false, error:"Invalid secmon host"}'; return 1; }
   for t in "$@"; do
     if [[ ! $t =~ ^[A-Za-z0-9_-]{1,64}$ ]] \
-      || ! timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" "secmon baseline accept $t" >/dev/null 2>&1; then
+      || ! timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 -- "$host" "secmon baseline accept $t" >/dev/null 2>&1; then
       failed+=("$t")
     fi
   done

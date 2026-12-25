@@ -2,8 +2,8 @@ namespace bar
 
 priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
-    let repo_st = v.style(theme.body_style(pal, true))
-    let path_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+    let repo_st = v.style(theme.text_style(pal.fg, theme.TYPE_SUB, true))
+    let path_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
     let clean_txt = v.style(theme.text_style(pal.green, theme.TYPE_BODY, false))
 
     let user_hdr = if s.github.username.len() > 0u64 { "@${s.github.username}" } else { "GitHub" }
@@ -36,7 +36,7 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
 
         v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
             let day_unit = if s.github.streak == 1 { "day" } else { "days" }
-            theme.fieldset_stat_unit<Msg>(mut v, "st_str", "Streak", "${s.github.streak}", day_unit, pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_UNIT, pal)
+            theme.fieldset_stat_unit<Msg>(mut v, "st_str", "Streak", "${s.github.streak}", day_unit, pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_SUB, pal)
             theme.fieldset_stat_std<Msg>(mut v, "st_best", "Best day", "${s.github.best}", pal.accent, pal)
             let d_col = if dirty_n > 0 { pal.accent } else { pal.green }
             theme.fieldset_stat_std<Msg>(mut v, "st_dir", "Dirty repos", "${dirty_n}", d_col, pal)
@@ -100,10 +100,10 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
 
 priv fn draw_evosync_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
-    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_LABEL))
+    let sub_st = v.style(theme.muted_style(pal, theme.TYPE_SUB))
     let st_tint = if s.evosync.paused { pal.yellow } else if s.evosync.syncing_count > 0 { pal.accent } else { pal.green }
-    let name_st = v.style(theme.body_style(pal, true))
-    let acc_ico_st = v.style(theme.icon_style(pal.fg, theme.ICON_MD))
+    let name_st = v.style(theme.text_style(pal.fg, theme.TYPE_UI, true))
+    let acc_ico_st = v.style(theme.icon_style(pal.fg, theme.HEADER_ICON_PT))
     let acc_n = s.evosync.accounts.len()
     let cs_sub = if acc_n == 1u64 { "1 account connected" } else { "${acc_n} accounts connected" }
     let (sz_num, sz_unit) = format_storage_parts(s.evosync.synced_bytes)
@@ -117,7 +117,7 @@ priv fn draw_evosync_popout(mut v: ui.View<Msg>, s: BarState) {
             theme.fieldset_stat_std<Msg>(mut v, "es_syn", "Synced", format_commas_i64(s.evosync.synced_files), pal.accent, pal)
             let act_col = if s.evosync.syncing_count > 0 { pal.accent } else { pal.fg }
             theme.fieldset_stat_std<Msg>(mut v, "es_act", "Syncing", "${s.evosync.syncing_count}", act_col, pal)
-            theme.fieldset_stat_unit<Msg>(mut v, "es_sz", "Size", sz_num, sz_unit, pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_UNIT, pal)
+            theme.fieldset_stat_unit<Msg>(mut v, "es_sz", "Size", sz_num, sz_unit, pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_SUB, pal)
         }
         if s.evosync_cfg_pair.len() > 0u64 {
             let pair_id = s.evosync_cfg_pair.clone()
@@ -201,9 +201,9 @@ priv fn secmon_sev_color(worst: str, open: i64, pal: theme.Palette) -> ui.Color 
 
 priv fn draw_secmon_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
-    let name_st = v.style(theme.body_style(pal, true))
-    let ok_st = v.style(theme.text_style(pal.green, theme.TYPE_LABEL, true))
-    let warn_st = v.style(theme.text_style(pal.yellow, theme.TYPE_LABEL, true))
+    let name_st = v.style(theme.text_style(pal.fg, theme.TYPE_SUB, true))
+    let ok_st = v.style(theme.text_style(pal.green, theme.TYPE_SUB, true))
+    let warn_st = v.style(theme.text_style(pal.yellow, theme.TYPE_SUB, true))
     let sec_sub = if s.secmon.attacks_24h > 0 {
         "${format_commas_i64(s.secmon.attacks_24h)} attacks (24h)"
     } else if s.secmon.severe_count > 0 {

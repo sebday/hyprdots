@@ -218,9 +218,12 @@ int main(void) {
     prctl(PR_SET_PDEATHSIG, SIGTERM);
 
     const char *rt = getenv("XDG_RUNTIME_DIR");
-    if (!rt || !rt[0]) rt = "/tmp";
     char dir[256];
-    snprintf(dir, sizeof(dir), "%s/evoshell", rt);
+    if (!rt || rt[0] != '/') {
+        snprintf(dir, sizeof(dir), "/run/user/%u/evoshell", (unsigned)geteuid());
+    } else {
+        snprintf(dir, sizeof(dir), "%s/evoshell", rt);
+    }
     mkdir(dir, 0700);
     snprintf(g_out_path, sizeof(g_out_path), "%s/tray.json", dir);
     snprintf(g_tmp_path, sizeof(g_tmp_path), "%s/tray.json.tmp", dir);

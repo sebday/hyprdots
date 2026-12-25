@@ -4,7 +4,6 @@ namespace overlays
 
 pub const OV_NONE: u8 = 0u8
 pub const OV_POWER: u8 = 1u8
-pub const OV_CALC: u8 = 2u8
 pub const OV_DOCK: u8 = 3u8
 pub const OV_CLIPBOARD: u8 = 4u8
 pub const OV_RUNNER: u8 = 5u8
@@ -15,7 +14,6 @@ pub const OV_MAX: u8 = 7u8
 @budget(max_heap_allocs: 0)
 pub fn overlay_id_from_name(name: str) -> u8 {
     if name == "power" || name == "evo.power" { return OV_POWER }
-    if name == "calculator" || name == "calc" || name == "evo.calculator" { return OV_CALC }
     if name == "dock" || name == "evo.dock" { return OV_DOCK }
     if name == "clipboard" || name == "evo.sys.clipboard" || name == "evo.side.clipboard" { return OV_CLIPBOARD }
     if name == "runner" || name == "launcher" || name == "evo.sys.runner" { return OV_RUNNER }
@@ -27,7 +25,6 @@ pub fn overlay_id_from_name(name: str) -> u8 {
 @budget(max_heap_allocs: 0)
 pub fn overlay_name(id: u8) -> str {
     if id == OV_POWER { return "evo.power" }
-    if id == OV_CALC { return "evo.calculator" }
     if id == OV_DOCK { return "evo.dock" }
     if id == OV_CLIPBOARD { return "evo.sys.clipboard" }
     if id == OV_RUNNER { return "evo.sys.runner" }
@@ -780,7 +777,8 @@ pub fn resolve_dock_pins(pins: Vec<str>, apps: Vec<DesktopApp>, idx_raw: str, ca
         }
         if best >= 0 {
             let src = apps[best.to_u64()]
-            let png = lookup_icon_in_index(idx_raw, cache_dir, src.icon)
+            let png_idx = lookup_icon_in_index(idx_raw, cache_dir, src.icon)
+            let png = if png_idx.len() > 0u64 { png_idx } else { src.icon_png_path.clone() }
             out.push(DesktopApp {
                 id: src.id.clone(),
                 name: src.name.clone(),
@@ -809,7 +807,7 @@ pub enum IpcRequest {
     Notify { raw_json: str }
     NotifyClose { id: i64 }
     WallpaperSet { path: str }
-    PolkitPrompt { cookie: str, message: str, user: str, error: str }
+    PolkitPrompt { cookie: str, message: str, user: str, program: str, command_line: str, error: str }
     PolkitClose { cookie: str }
     PolkitExpect { program: str, label: str }
     LockEngage
@@ -852,6 +850,8 @@ pub fn parse_ipc_cmd(line: str) -> IpcRequest {
             cookie: j_str_field(doc, "cookie"),
             message: j_str_field(doc, "message"),
             user: j_str_field(doc, "user"),
+            program: j_str_field(doc, "program"),
+            command_line: j_str_field(doc, "command_line"),
             error: j_str_field(doc, "error"),
         }
     }

@@ -1,0 +1,961 @@
+#!/usr/bin/env bash
+# Remote manager for deploying and maintaining native Blood evoshell + dotfiles
+# from shed to laptop across one or more local user profiles.
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+EVOSHELL_REPO="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+PROJECTS_DIR="$(dirname "$EVOSHELL_REPO")"
+DOTFILES_REPO="${EVOLAPTOP_DOTFILES:-${PROJECTS_DIR}/dotfiles}"
+EVOSYNC_REPO="${EVOLAPTOP_EVOSYNC:-${PROJECTS_DIR}/evosync}"
+EVOPLAYER_REPO="${EVOLAPTOP_EVOPLAYER:-${PROJECTS_DIR}/evoplayer}"
+EVOTOP_REPO="${EVOLAPTOP_EVOTOP:-${PROJECTS_DIR}/evotop}"
+CONF_FILE="${EVOLAPTOP_CONF:-${XDG_CONFIG_HOME:-${HOME}/.config}/evoshell/laptop.conf}"
+WGPU_LIB="/usr/local/lib/libwgpu_native.so"
+
+HOST="laptop"
+USERS="seb"
+
+load_config() {
+  local line key val
+  if [[ -f "$CONF_FILE" && ! -L "$CONF_FILE" ]] || [[ -f "$CONF_FILE" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%%#*}"
+      line="${line#"${line%%[![:space:]]*}"}"
+      line="${line%"${line##*[![:space:]]}"}"
+      [[ -n "$line" && "$line" == *=* ]] || continue
+      key="${line%%=*}"
+      val="${line#*=}"
+      key="${key%"${key##*[![:space:]]}"}"
+      val="${val#"${val%%[![:space:]]*}"}"
+      val="${val%"${val##*[![:space:]]}"}"
+      if [[ "$val" == \"*\" && "$val" == *\" && ${#val} -ge 2 ]]; then
+        val="${val:1:${#val}-2}"
+      elif [[ "$val" == \'*\' && "$val" == *\' && ${#val} -ge 2 ]]; then
+        val="${val:1:${#val}-2}"
+      fi
+      case "$key" in
+        HOST) HOST="$val" ;;
+        USERS) USERS="$val" ;;
+      esac
+    done <"$CONF_FILE"
+  fi
+  if [[ -n "${EVOLAPTOP_HOST:-}" ]]; then
+    HOST="$EVOLAPTOP_HOST"
+  fi
+  if [[ -n "${EVOLAPTOP_USERS:-}" ]]; then
+    USERS="$EVOLAPTOP_USERS"
+  fi
+}
+
+validate_host() {
+  [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]] || {
+    echo "evolaptop: invalid HOST: ${HOST}" >&2
+    exit 2
+  }
+}
+
+validate_user() {
+  local u="$1"
+  [[ "$u" =~ ^[a-z_][a-z0-9_-]*$ ]] || {
+    echo "evolaptop: invalid user name: ${u}" >&2
+    exit 2
+  }
+}
+
+resolve_target_users() {
+  local target="${1:-all}"
+  local -a configured=()
+  local u
+  read -r -a configured <<<"$USERS"
+  if ((${#configured[@]} == 0)); then
+    configured=("seb")
+  fi
+  for u in "${configured[@]}"; do
+    validate_user "$u"
+  done
+  if [[ -z "$target" || "$target" == "all" ]]; then
+    TARGET_USERS=("${configured[@]}")
+    return 0
+  fi
+  validate_user "$target"
+  TARGET_USERS=("$target")
+}
+
+ssh_run() {
+  ssh -o ConnectTimeout=8 -- "$HOST" "$@"
+}
+
+ssh_tty() {
+  ssh -t -o ConnectTimeout=8 -- "$HOST" "$@"
+}
+
+usage() {
+  cat <<'EOF'
+usage: evolaptop <command> [args...]
+
+commands:
+  status
+      Show active laptop session, deployed git SHAs / binary timestamps,
+      systemd user service states, windowMode, and pending Arch/AUR updates.
+  upgrade
+      Run interactive `yay -Syu` on laptop and flag if a kernel reboot is needed.
+  push [user|all] [--no-build]
+      Build Blood release binaries locally (unless --no-build), sync
+      libwgpu_native.so, snapshot .build -> .build.prev, rsync binaries +
+      evoshell runtime + dotfiles + per-user host configs, run link-runtime,
+      disable legacy quickshell units, restart user services, and reload Hyprland.
+  sync-all
+      Run `upgrade` then `push all`.
+  profile <user> [show|pull|window-mode <on|off>]
+      Inspect remote profile, pull configs back into dotfiles/hosts/laptop/<user>/,
+      or toggle windowMode live.
+  rollback [user|all]
+      Swap .build.prev back into .build, re-link runtime, and restart services.
+
+config:
+  ~/.config/evoshell/laptop.conf (HOST=..., USERS="...")
+  Overrides: EVOLAPTOP_HOST, EVOLAPTOP_USERS, EVOLAPTOP_CONF
+EOF
+}
+
+build_local_binaries() {
+  local blood_bin blood_cc
+  export PATH="${HOME}/.blood/bin:${PATH}"
+  blood_bin="$(command -v blood 2>/dev/null || echo "${HOME}/.blood/bin/blood")"
+  blood_cc="${BLOOD_CC:-${HOME}/.local/libexec/blood-cc}"
+  if [[ ! -x "$blood_bin" ]]; then
+    echo "evolaptop: blood compiler not found (${blood_bin}); use --no-build to push existing binaries" >&2
+    exit 1
+  fi
+  export BLOOD_CC="$blood_cc"
+
+  echo "==> Building evoshell Blood release binaries on $(hostname)..."
+  mkdir -p "${EVOSHELL_REPO}/.build"
+  (
+    cd "$EVOSHELL_REPO"
+    local entry target out
+    for entry in \
+      "bar.main:evobar" \
+      "overlays.main:evo-overlays" \
+      "lock.main:evo-lock" \
+      "evoctl.main:evoctl" \
+      "evodash.main:evodash" \
+      "evoplayer.main:evoplayer-panel" \
+      "evotop.main:evotop-panel"
+    do
+      target="${entry%%:*}"
+      out="${entry#*:}"
+      echo "    blood build ${target} -> .build/${out}"
+      "$blood_bin" build --release --lto thin "$target" -o ".build/${out}.tmp"
+      mv -f ".build/${out}.tmp" ".build/${out}"
+    done
+
+    echo "==> Building evoshell C desktop bridges..."
+    clang -O2 -Wall -Wextra bridges/idle_bridge.c bridges/protocols/ext-idle-notify-v1-protocol.c \
+      -Ibridges/protocols -o .build/evo-idle-bridge.tmp $(pkg-config --cflags --libs wayland-client)
+    mv -f .build/evo-idle-bridge.tmp .build/evo-idle-bridge
+
+    clang -O2 -Wall -Wextra bridges/notify_bridge.c \
+      -o .build/evo-notify-bridge.tmp $(pkg-config --cflags --libs dbus-1)
+    mv -f .build/evo-notify-bridge.tmp .build/evo-notify-bridge
+
+    clang -O2 -Wall -Wextra bridges/polkit_bridge.c \
+      -o .build/evo-polkit-bridge.tmp $(pkg-config --cflags --libs polkit-agent-1)
+    mv -f .build/evo-polkit-bridge.tmp .build/evo-polkit-bridge
+
+    clang -O2 -Wall -Wextra bridges/tray_bridge.c \
+      -o .build/evo-tray-bridge.tmp $(pkg-config --cflags --libs dbus-1)
+    mv -f .build/evo-tray-bridge.tmp .build/evo-tray-bridge
+  )
+
+  if [[ -f "${EVOSYNC_REPO}/Makefile" ]]; then
+    echo "==> Building evosync..."
+    make -C "$EVOSYNC_REPO" BLOOD="$blood_bin" build
+  fi
+
+  if [[ -f "${EVOPLAYER_REPO}/workspace.blood" ]]; then
+    echo "==> Building evoplayer..."
+    mkdir -p "${EVOPLAYER_REPO}/.build"
+    (
+      cd "$EVOPLAYER_REPO"
+      "$blood_bin" build --release --lto thin player.main -o .build/evoplayer.tmp
+      mv -f .build/evoplayer.tmp .build/evoplayer
+      clang -O2 -Wall -Wextra mpris/bridge.c -o .build/evoplayer-mpris.tmp $(pkg-config --cflags --libs dbus-1)
+      mv -f .build/evoplayer-mpris.tmp .build/evoplayer-mpris
+    )
+  fi
+
+  if [[ -f "${EVOTOP_REPO}/Makefile" ]]; then
+    echo "==> Building evotop..."
+    make -C "$EVOTOP_REPO" BLOOD="$blood_bin" build
+  fi
+}
+
+sync_wgpu_lib() {
+  if [[ ! -f "$WGPU_LIB" ]]; then
+    echo "evolaptop: warning: local ${WGPU_LIB} not found; skipping libwgpu_native sync" >&2
+    return 0
+  fi
+  local local_sha remote_sha
+  local_sha="$(sha256sum "$WGPU_LIB" | awk '{print $1}')"
+  remote_sha="$(ssh_run "sha256sum '${WGPU_LIB}' 2>/dev/null | awk '{print \$1}'" || true)"
+  if [[ "$local_sha" == "$remote_sha" ]]; then
+    echo "==> ${WGPU_LIB} already up to date on ${HOST} (${local_sha:0:12})"
+    return 0
+  fi
+  echo "==> Syncing ${WGPU_LIB} to ${HOST}..."
+  rsync -az -- "$WGPU_LIB" "${HOST}:/tmp/libwgpu_native.so.evolaptop"
+  ssh_tty "sudo install -m 0755 /tmp/libwgpu_native.so.evolaptop '${WGPU_LIB}' && rm -f /tmp/libwgpu_native.so.evolaptop && sudo ldconfig"
+}
+
+repo_sha() {
+  local dir="$1"
+  if [[ -d "${dir}/.git" ]]; then
+    git -C "$dir" rev-parse --short HEAD 2>/dev/null || echo "unknown"
+  else
+    echo "none"
+  fi
+}
+
+cmd_status() {
+  resolve_target_users "all"
+  echo "==> Checking status on ${HOST} (users: ${TARGET_USERS[*]})..."
+  ssh_run bash -s -- "${TARGET_USERS[@]}" <<'REMOTE_STATUS'
+set -euo pipefail
+ssh_user="$(id -un)"
+echo "Host:     $(hostname) ($(uname -m))"
+echo "Kernel:   $(uname -r)"
+echo "Uptime:   $(uptime -p 2>/dev/null || uptime)"
+if [[ -f /usr/local/lib/libwgpu_native.so ]]; then
+  wgpu_sha="$(sha256sum /usr/local/lib/libwgpu_native.so | awk '{print substr($1,1,12)}')"
+  echo "libwgpu:  installed (${wgpu_sha})"
+else
+  echo "libwgpu:  MISSING (/usr/local/lib/libwgpu_native.so)"
+fi
+
+echo ""
+echo "Active sessions:"
+if command -v loginctl >/dev/null 2>&1; then
+  loginctl list-sessions --no-legend 2>/dev/null | sed 's/^/  /' || true
+else
+  who | sed 's/^/  /' || true
+fi
+
+for u in "$@"; do
+  echo ""
+  echo "=== Profile: ${u} ==="
+  entry="$(getent passwd "$u" || true)"
+  if [[ -z "$entry" ]]; then
+    echo "  user does not exist on $(hostname)"
+    continue
+  fi
+  uid="$(printf '%s' "$entry" | cut -d: -f3)"
+  uhome="$(printf '%s' "$entry" | cut -d: -f6)"
+
+  run_as() {
+    if [[ "$u" == "$ssh_user" ]]; then
+      "$@"
+    else
+      sudo -n -u "$u" "$@" 2>/dev/null || return 1
+    fi
+  }
+
+  looks="${uhome}/.config/evoshell/hypr-looks.json"
+  if [[ -r "$looks" ]]; then
+    wm="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("windowMode", False))' "$looks" 2>/dev/null || echo "unknown")"
+    echo "  windowMode: ${wm}"
+  else
+    wm="$(sudo -n python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("windowMode", False))' "$looks" 2>/dev/null || echo "unreadable/missing")"
+    echo "  windowMode: ${wm}"
+  fi
+
+  meta="${uhome}/Projects/evoshell/.build/.deploy-meta"
+  if [[ -r "$meta" ]]; then
+    echo "  deploy meta:"
+    sed 's/^/    /' "$meta"
+  elif sudo -n test -r "$meta" 2>/dev/null; then
+    echo "  deploy meta:"
+    sudo -n cat "$meta" | sed 's/^/    /'
+  elif [[ -d "${uhome}/Projects/evoshell/.git" ]]; then
+    sha="$(git -C "${uhome}/Projects/evoshell" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+    echo "  evoshell git: ${sha}"
+  else
+    echo "  deploy meta: none"
+  fi
+
+  echo "  binaries (${uhome}/Projects/evoshell/.build):"
+  for b in evobar evo-overlays evo-lock evoctl evodash evoplayer-panel evotop-panel; do
+    p="${uhome}/Projects/evoshell/.build/${b}"
+    if [[ -e "$p" ]]; then
+      ts="$(stat -c '%y' "$p" 2>/dev/null | cut -d. -f1)"
+      printf '    %-16s %s\n' "$b" "$ts"
+    elif sudo -n test -e "$p" 2>/dev/null; then
+      ts="$(sudo -n stat -c '%y' "$p" 2>/dev/null | cut -d. -f1)"
+      printf '    %-16s %s\n' "$b" "$ts"
+    else
+      printf '    %-16s %s\n' "$b" "missing"
+    fi
+  done
+  if [[ -d "${uhome}/Projects/evoshell/.build.prev" ]] || sudo -n test -d "${uhome}/Projects/evoshell/.build.prev" 2>/dev/null; then
+    echo "  rollback:   .build.prev available"
+  else
+    echo "  rollback:   none"
+  fi
+
+  if [[ -S "/run/user/${uid}/bus" ]]; then
+    echo "  services (uid ${uid}):"
+    for svc in evoshell.service evobar.service evo-overlays.service evosync.service quickshell.service; do
+      state="$(run_as env XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/bus" systemctl --user is-active "$svc" 2>/dev/null || true)"
+      [[ -n "$state" ]] || state="inactive"
+      enabled="$(run_as env XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/bus" systemctl --user is-enabled "$svc" 2>/dev/null || true)"
+      [[ -n "$enabled" ]] || enabled="not-found"
+      printf '    %-22s active=%-10s enabled=%s\n' "$svc" "$state" "$enabled"
+    done
+  else
+    echo "  services:   no active user session (/run/user/${uid}/bus absent)"
+  fi
+done
+
+echo ""
+echo "Pending updates:"
+if command -v checkupdates >/dev/null 2>&1; then
+  repo_cnt="$(checkupdates 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
+  echo "  Arch repo (checkupdates): ${repo_cnt}"
+else
+  echo "  Arch repo (checkupdates): unavailable (install pacman-contrib)"
+fi
+if command -v yay >/dev/null 2>&1; then
+  aur_cnt="$(yay -Qua 2>/dev/null | wc -l | tr -d ' ' || echo 0)"
+  echo "  AUR (yay -Qua):           ${aur_cnt}"
+else
+  echo "  AUR (yay -Qua):           yay not installed"
+fi
+REMOTE_STATUS
+}
+
+cmd_upgrade() {
+  echo "==> Upgrading packages on ${HOST} via yay -Syu..."
+  ssh_tty 'yay -Syu'
+
+  echo "==> Checking kernel version on ${HOST}..."
+  ssh_run bash -s <<'REMOTE_KERNEL_CHECK'
+set -euo pipefail
+running="$(uname -r)"
+echo "Running kernel: ${running}"
+installed_kernels="$(pacman -Q linux linux-lts linux-zen linux-hardened 2>/dev/null || true)"
+if [[ -n "$installed_kernels" ]]; then
+  echo "Installed kernel package(s):"
+  printf '%s\n' "$installed_kernels" | sed 's/^/  /'
+fi
+need_reboot=0
+if [[ ! -d "/usr/lib/modules/${running}" ]]; then
+  need_reboot=1
+else
+  # Compare running kernel against installed module dirs
+  while IFS= read -r moddir; do
+    kver="$(basename "$moddir")"
+    if [[ "$kver" != "$running" ]]; then
+      echo "Additional installed kernel modules: ${kver}"
+    fi
+  done < <(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
+fi
+if (( need_reboot == 1 )); then
+  echo "WARNING: Running kernel (${running}) modules are no longer on disk — REBOOT REQUIRED on $(hostname)!"
+else
+  echo "Kernel matches on-disk modules (no kernel reboot required)."
+fi
+REMOTE_KERNEL_CHECK
+}
+
+cmd_push() {
+  local target="" no_build=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --no-build) no_build=1 ;;
+      -h|--help) usage; exit 0 ;;
+      -*)
+        echo "evolaptop push: unknown option: $arg" >&2
+        exit 2
+        ;;
+      *)
+        if [[ -n "$target" ]]; then
+          echo "evolaptop push: unexpected argument: $arg" >&2
+          exit 2
+        fi
+        target="$arg"
+        ;;
+    esac
+  done
+  resolve_target_users "${target:-all}"
+
+  if (( no_build == 0 )); then
+    build_local_binaries
+  else
+    echo "==> Skipping local build (--no-build)"
+  fi
+
+  sync_wgpu_lib
+
+  local stage_local stage_remote ssh_user need_sudo=0 u
+  stage_local="$(mktemp -d "${TMPDIR:-/tmp}/evolaptop-stage.XXXXXXXXXX")"
+  stage_remote="/tmp/evolaptop-stage.$$"
+  trap 'rm -rf -- "${stage_local:-}"; ssh_run "rm -rf -- ${stage_remote}" >/dev/null 2>&1 || true' EXIT
+
+  mkdir -p "${stage_local}/evoshell/.build" \
+           "${stage_local}/evoshell/evoshell" \
+           "${stage_local}/evoshell/scripts" \
+           "${stage_local}/dotfiles" \
+           "${stage_local}/companions"
+
+  echo "==> Staging release payload locally..."
+  # Evoshell binaries & C bridges
+  for bin in evobar evo-overlays evo-lock evoctl evodash evoplayer-panel evotop-panel \
+             evo-idle-bridge evo-notify-bridge evo-polkit-bridge evo-tray-bridge; do
+    if [[ -x "${EVOSHELL_REPO}/.build/${bin}" ]]; then
+      cp -a "${EVOSHELL_REPO}/.build/${bin}" "${stage_local}/evoshell/.build/${bin}"
+    fi
+  done
+
+  cat >"${stage_local}/evoshell/.build/.deploy-meta" <<EOF
+deployed_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+source_host=$(hostname)
+evoshell_sha=$(repo_sha "$EVOSHELL_REPO")
+dotfiles_sha=$(repo_sha "$DOTFILES_REPO")
+evosync_sha=$(repo_sha "$EVOSYNC_REPO")
+evoplayer_sha=$(repo_sha "$EVOPLAYER_REPO")
+evotop_sha=$(repo_sha "$EVOTOP_REPO")
+EOF
+
+  # Runtime assets, themes, scripts, modules (excluding vendor symlink)
+  rsync -a --exclude='vendor/' --exclude='.git/' "${EVOSHELL_REPO}/evoshell/" "${stage_local}/evoshell/evoshell/"
+  rsync -a "${EVOSHELL_REPO}/scripts/" "${stage_local}/evoshell/scripts/"
+
+  # Shared dotfiles + laptop host profiles
+  if [[ -d "$DOTFILES_REPO" ]]; then
+    if [[ -d "${DOTFILES_REPO}/.config" ]]; then
+      rsync -a "${DOTFILES_REPO}/.config/" "${stage_local}/dotfiles/.config/"
+    fi
+    if [[ -f "${DOTFILES_REPO}/.bashrc" ]]; then
+      cp -a "${DOTFILES_REPO}/.bashrc" "${stage_local}/dotfiles/.bashrc"
+    fi
+    if [[ -d "${DOTFILES_REPO}/scripts" ]]; then
+      rsync -a "${DOTFILES_REPO}/scripts/" "${stage_local}/dotfiles/scripts/"
+    fi
+    if [[ -d "${DOTFILES_REPO}/hosts/laptop" ]]; then
+      mkdir -p "${stage_local}/dotfiles/hosts"
+      rsync -a "${DOTFILES_REPO}/hosts/laptop/" "${stage_local}/dotfiles/hosts/laptop/"
+    fi
+  fi
+
+  # Companion prebuilt binaries
+  if [[ -x "${EVOSYNC_REPO}/bin/evosync" ]]; then
+    mkdir -p "${stage_local}/companions/evosync/bin" "${stage_local}/companions/evosync/share"
+    cp -a "${EVOSYNC_REPO}/bin/evosync" "${stage_local}/companions/evosync/bin/evosync"
+    if [[ -f "${EVOSYNC_REPO}/share/evosync.service" ]]; then
+      cp -a "${EVOSYNC_REPO}/share/evosync.service" "${stage_local}/companions/evosync/share/evosync.service"
+    fi
+  elif [[ -x "${EVOSYNC_REPO}/.build/evosync-blood" ]]; then
+    mkdir -p "${stage_local}/companions/evosync/bin" "${stage_local}/companions/evosync/share"
+    cp -a "${EVOSYNC_REPO}/.build/evosync-blood" "${stage_local}/companions/evosync/bin/evosync"
+    if [[ -f "${EVOSYNC_REPO}/share/evosync.service" ]]; then
+      cp -a "${EVOSYNC_REPO}/share/evosync.service" "${stage_local}/companions/evosync/share/evosync.service"
+    fi
+  fi
+  if [[ -x "${EVOPLAYER_REPO}/.build/evoplayer" ]]; then
+    mkdir -p "${stage_local}/companions/evoplayer/.build"
+    cp -a "${EVOPLAYER_REPO}/.build/evoplayer" "${stage_local}/companions/evoplayer/.build/evoplayer"
+    if [[ -x "${EVOPLAYER_REPO}/.build/evoplayer-mpris" ]]; then
+      cp -a "${EVOPLAYER_REPO}/.build/evoplayer-mpris" "${stage_local}/companions/evoplayer/.build/evoplayer-mpris"
+    fi
+    if [[ -d "${EVOPLAYER_REPO}/share" ]]; then
+      rsync -a "${EVOPLAYER_REPO}/share/" "${stage_local}/companions/evoplayer/share/"
+    fi
+  fi
+  if [[ -x "${EVOTOP_REPO}/.build/evotop" ]]; then
+    mkdir -p "${stage_local}/companions/evotop/.build"
+    cp -a "${EVOTOP_REPO}/.build/evotop" "${stage_local}/companions/evotop/.build/evotop"
+  fi
+
+  echo "==> Uploading staged payload to ${HOST}:${stage_remote}..."
+  ssh_run "mkdir -p '${stage_remote}' && chmod 755 '${stage_remote}'"
+  rsync -az --delete -- "${stage_local}/" "${HOST}:${stage_remote}/"
+
+  ssh_user="$(ssh_run 'id -un')"
+  for u in "${TARGET_USERS[@]}"; do
+    if [[ "$u" != "$ssh_user" ]]; then
+      need_sudo=1
+    fi
+  done
+
+  local remote_script
+  remote_script="$(cat <<'REMOTE_DEPLOY'
+set -euo pipefail
+stage="$1"
+shift
+ssh_user="$(id -un)"
+
+for u in "$@"; do
+  echo "==> Deploying to user: ${u}"
+  entry="$(getent passwd "$u" || true)"
+  if [[ -z "$entry" ]]; then
+    echo "evolaptop: remote user '${u}' does not exist; skipping" >&2
+    continue
+  fi
+  uid="$(printf '%s' "$entry" | cut -d: -f3)"
+  gid="$(printf '%s' "$entry" | cut -d: -f4)"
+  uhome="$(printf '%s' "$entry" | cut -d: -f6)"
+
+  run_root() {
+    if [[ "$u" == "$ssh_user" ]]; then
+      "$@"
+    else
+      sudo "$@"
+    fi
+  }
+
+  run_as() {
+    if [[ "$u" == "$ssh_user" ]]; then
+      "$@"
+    else
+      sudo -u "$u" -H "$@"
+    fi
+  }
+
+  evoshell_dst="${uhome}/Projects/evoshell"
+  dotfiles_dst="${uhome}/Projects/dotfiles"
+
+  run_root mkdir -p "${evoshell_dst}" "${dotfiles_dst}"
+
+  # Snapshot previous .build to .build.prev before overwriting
+  if run_root test -d "${evoshell_dst}/.build"; then
+    run_root rm -rf "${evoshell_dst}/.build.prev"
+    run_root cp -a "${evoshell_dst}/.build" "${evoshell_dst}/.build.prev"
+  fi
+
+  run_root rsync -a --delete "${stage}/evoshell/.build/" "${evoshell_dst}/.build/"
+  run_root rsync -a --delete --exclude='vendor/' "${stage}/evoshell/evoshell/" "${evoshell_dst}/evoshell/"
+  run_root rsync -a --delete "${stage}/evoshell/scripts/" "${evoshell_dst}/scripts/"
+
+  if [[ -d "${stage}/dotfiles/.config" ]]; then
+    run_root rsync -a --delete "${stage}/dotfiles/.config/" "${dotfiles_dst}/.config/"
+  fi
+  if [[ -f "${stage}/dotfiles/.bashrc" ]]; then
+    run_root cp -a "${stage}/dotfiles/.bashrc" "${dotfiles_dst}/.bashrc"
+  fi
+  if [[ -d "${stage}/dotfiles/scripts" ]]; then
+    run_root rsync -a --delete "${stage}/dotfiles/scripts/" "${dotfiles_dst}/scripts/"
+  fi
+  if [[ -d "${stage}/dotfiles/hosts/laptop" ]]; then
+    run_root mkdir -p "${dotfiles_dst}/hosts"
+    run_root rsync -a --delete "${stage}/dotfiles/hosts/laptop/" "${dotfiles_dst}/hosts/laptop/"
+  fi
+
+  # Companion prebuilt binaries
+  if [[ -d "${stage}/companions/evosync" ]]; then
+    run_root mkdir -p "${uhome}/Projects/evosync"
+    run_root rsync -a "${stage}/companions/evosync/" "${uhome}/Projects/evosync/"
+  fi
+  if [[ -d "${stage}/companions/evoplayer" ]]; then
+    run_root mkdir -p "${uhome}/Projects/evoplayer"
+    run_root rsync -a "${stage}/companions/evoplayer/" "${uhome}/Projects/evoplayer/"
+  fi
+  if [[ -d "${stage}/companions/evotop" ]]; then
+    run_root mkdir -p "${uhome}/Projects/evotop"
+    run_root rsync -a "${stage}/companions/evotop/" "${uhome}/Projects/evotop/"
+  fi
+
+  if [[ "$u" != "$ssh_user" ]]; then
+    sudo chown -R "${uid}:${gid}" "${uhome}/Projects"
+  fi
+
+  # Apply shared dotfiles (non-destructive if already linked) and per-user host profile
+  if [[ -x "${dotfiles_dst}/scripts/link-dotfiles" ]]; then
+    run_as bash "${dotfiles_dst}/scripts/link-dotfiles" || true
+  fi
+  if [[ -x "${dotfiles_dst}/scripts/apply-host" && -d "${dotfiles_dst}/hosts/laptop/${u}" ]]; then
+    run_as bash "${dotfiles_dst}/scripts/apply-host" --force laptop "$u"
+  fi
+
+  # Link evoshell runtime + companion binaries for target user
+  run_as env HOME="$uhome" bash "${evoshell_dst}/scripts/link-runtime"
+
+  run_as mkdir -p "${uhome}/.local/bin" "${uhome}/.local/lib/evoplayer" "${uhome}/.config/systemd/user/evosync.service.d"
+  if [[ -x "${uhome}/Projects/evosync/bin/evosync" ]]; then
+    run_as ln -sfn "${uhome}/Projects/evosync/bin/evosync" "${uhome}/.local/bin/evosync"
+    if [[ -f "${uhome}/Projects/evosync/share/evosync.service" ]]; then
+      run_as ln -sfn "${uhome}/Projects/evosync/share/evosync.service" "${uhome}/.config/systemd/user/evosync.service"
+      run_as bash -c "cat >'${uhome}/.config/systemd/user/evosync.service.d/override.conf' <<'UNITEOF'
+[Service]
+ExecStart=
+ExecStart=${uhome}/Projects/evosync/bin/evosync daemon
+UNITEOF"
+    fi
+  fi
+  if [[ -x "${uhome}/Projects/evoplayer/.build/evoplayer" ]]; then
+    run_as ln -sfn "${uhome}/Projects/evoplayer/.build/evoplayer" "${uhome}/.local/lib/evoplayer/evoplayer"
+    run_as ln -sfn "${uhome}/.local/lib/evoplayer/evoplayer" "${uhome}/.local/bin/evoplayer"
+    if [[ -x "${uhome}/Projects/evoplayer/.build/evoplayer-mpris" ]]; then
+      run_as ln -sfn "${uhome}/Projects/evoplayer/.build/evoplayer-mpris" "${uhome}/.local/lib/evoplayer/evoplayer-mpris"
+    fi
+  fi
+  if [[ -x "${uhome}/Projects/evotop/.build/evotop" ]]; then
+    run_as ln -sfn "${uhome}/Projects/evotop/.build/evotop" "${uhome}/.local/bin/evotop"
+  fi
+
+  # Reload systemd --user, disable legacy quickshell units, restart Blood services
+  if [[ -S "/run/user/${uid}/bus" ]]; then
+    sysu() {
+      run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/bus" systemctl --user "$@"
+    }
+    sysu daemon-reload || true
+    for legacy in quickshell.service hyprdots-shell.service qs.service; do
+      sysu disable --now "$legacy" >/dev/null 2>&1 || true
+    done
+    while IFS= read -r qs_unit; do
+      [[ -n "$qs_unit" ]] || continue
+      sysu disable --now "$qs_unit" >/dev/null 2>&1 || true
+    done < <(sysu list-unit-files '*quickshell*' --no-legend 2>/dev/null | awk '{print $1}' || true)
+
+    sysu enable evoshell.service evobar.service evo-overlays.service >/dev/null 2>&1 || true
+    sysu restart evobar.service evo-overlays.service || true
+    if [[ -e "${uhome}/.config/systemd/user/evosync.service" ]]; then
+      sysu enable evosync.service >/dev/null 2>&1 || true
+      sysu restart evosync.service >/dev/null 2>&1 || true
+    fi
+  else
+    echo "  (no active user systemd bus for ${u}; services will start on next login)"
+  fi
+
+  # Reload Hyprland if an instance is active for this user
+  if [[ -d "/run/user/${uid}/hypr" ]]; then
+    sig=""
+    for d in "/run/user/${uid}/hypr"/*; do
+      if [[ -S "${d}/.socket.sock" ]]; then
+        sig="$(basename "$d")"
+        break
+      fi
+    done
+    if [[ -n "$sig" ]] && command -v hyprctl >/dev/null 2>&1; then
+      echo "  reloading Hyprland for ${u} (${sig})"
+      run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl reload >/dev/null 2>&1 || true
+    fi
+  fi
+done
+REMOTE_DEPLOY
+)"
+
+  # Upload deploy script to stage and execute (with -t if sudo is needed for other users)
+  printf '%s\n' "$remote_script" | ssh_run "cat >'${stage_remote}/_deploy.sh' && chmod 700 '${stage_remote}/_deploy.sh'"
+  local q_args=""
+  for u in "${TARGET_USERS[@]}"; do
+    q_args+=" $(printf '%q' "$u")"
+  done
+  if (( need_sudo == 1 )); then
+    ssh_tty "bash '${stage_remote}/_deploy.sh' '${stage_remote}'${q_args}"
+  else
+    ssh_run "bash '${stage_remote}/_deploy.sh' '${stage_remote}'${q_args}"
+  fi
+
+  echo "==> Push complete for: ${TARGET_USERS[*]}"
+}
+
+cmd_sync_all() {
+  cmd_upgrade
+  cmd_push all
+}
+
+cmd_profile() {
+  local user="${1:-}" action="${2:-show}" val="${3:-}"
+  if [[ -z "$user" ]]; then
+    echo "usage: evolaptop profile <user> [show|pull|window-mode <on|off>]" >&2
+    exit 2
+  fi
+  validate_user "$user"
+
+  local ssh_user need_sudo=0
+  ssh_user="$(ssh_run 'id -un')"
+  if [[ "$user" != "$ssh_user" ]]; then
+    need_sudo=1
+  fi
+
+  case "$action" in
+    show)
+      local show_script
+      show_script="$(cat <<'REMOTE_SHOW'
+set -euo pipefail
+u="$1"
+ssh_user="$(id -un)"
+entry="$(getent passwd "$u" || true)"
+[[ -n "$entry" ]] || { echo "evolaptop: remote user '${u}' not found" >&2; exit 1; }
+uhome="$(printf '%s' "$entry" | cut -d: -f6)"
+read_file() {
+  local p="$1"
+  if [[ "$u" == "$ssh_user" ]]; then
+    [[ -f "$p" ]] && cat "$p"
+  else
+    sudo test -f "$p" && sudo cat "$p"
+  fi
+}
+for rel in evoshell/hypr-looks.json evoshell/shell.json evoshell/weather.json hypr-local/monitors.lua; do
+  p="${uhome}/.config/${rel}"
+  echo "--- ${u}: ~/.config/${rel} ---"
+  if ! read_file "$p"; then
+    echo "(missing)"
+  fi
+done
+REMOTE_SHOW
+)"
+      if (( need_sudo == 1 )); then
+        local rtmp="/tmp/evolaptop-show.$$"
+        printf '%s\n' "$show_script" | ssh_run "cat >'${rtmp}' && chmod 700 '${rtmp}'"
+        ssh_tty "bash '${rtmp}' $(printf '%q' "$user"); rc=\$?; rm -f '${rtmp}'; exit \$rc"
+      else
+        ssh_run bash -s -- "$user" <<<"$show_script"
+      fi
+      ;;
+    pull)
+      local dst="${DOTFILES_REPO}/hosts/laptop/${user}"
+      local pull_stage="/tmp/evolaptop-pull.$$"
+      mkdir -p "${dst}/evoshell"
+      echo "==> Pulling remote profile for ${user} into ${dst}..."
+      local pull_script
+      pull_script="$(cat <<'REMOTE_PULL'
+set -euo pipefail
+u="$1" stage="$2"
+ssh_user="$(id -un)"
+entry="$(getent passwd "$u" || true)"
+[[ -n "$entry" ]] || { echo "evolaptop: remote user '${u}' not found" >&2; exit 1; }
+uhome="$(printf '%s' "$entry" | cut -d: -f6)"
+rm -rf -- "$stage"
+mkdir -p -m 700 "$stage"
+for rel in evoshell/hypr-looks.json evoshell/shell.json evoshell/weather.json evoshell/pins.json hypr-local/monitors.lua; do
+  src="${uhome}/.config/${rel}"
+  if [[ "$u" == "$ssh_user" ]]; then
+    if [[ -f "$src" ]]; then
+      mkdir -p "$(dirname "${stage}/${rel}")"
+      cp -- "$src" "${stage}/${rel}"
+    fi
+  else
+    if sudo test -f "$src"; then
+      mkdir -p "$(dirname "${stage}/${rel}")"
+      sudo cp -- "$src" "${stage}/${rel}"
+      sudo chown "$(id -u):$(id -g)" "${stage}/${rel}"
+    fi
+  fi
+done
+REMOTE_PULL
+)"
+      if (( need_sudo == 1 )); then
+        local rtmp="/tmp/evolaptop-pull-script.$$"
+        printf '%s\n' "$pull_script" | ssh_run "cat >'${rtmp}' && chmod 700 '${rtmp}'"
+        ssh_tty "bash '${rtmp}' $(printf '%q' "$user") '${pull_stage}'; rc=\$?; rm -f '${rtmp}'; exit \$rc"
+      else
+        ssh_run bash -s -- "$user" "$pull_stage" <<<"$pull_script"
+      fi
+      rsync -az -- "${HOST}:${pull_stage}/" "${dst}/"
+      ssh_run "rm -rf -- '${pull_stage}'" >/dev/null 2>&1 || true
+      echo "==> Pulled remote configs into ${dst}"
+      ;;
+    window-mode)
+      local bool_val
+      case "$val" in
+        on|true|1) bool_val="True" ;;
+        off|false|0) bool_val="False" ;;
+        *)
+          echo "usage: evolaptop profile <user> window-mode <on|off>" >&2
+          exit 2
+          ;;
+      esac
+      echo "==> Setting windowMode=${val} for ${user} on ${HOST}..."
+      local wm_script
+      wm_script="$(cat <<'REMOTE_WM'
+set -euo pipefail
+u="$1" bool_val="$2"
+ssh_user="$(id -un)"
+entry="$(getent passwd "$u" || true)"
+[[ -n "$entry" ]] || { echo "evolaptop: remote user '${u}' not found" >&2; exit 1; }
+uid="$(printf '%s' "$entry" | cut -d: -f3)"
+uhome="$(printf '%s' "$entry" | cut -d: -f6)"
+looks="${uhome}/.config/evoshell/hypr-looks.json"
+
+run_as() {
+  if [[ "$u" == "$ssh_user" ]]; then
+    "$@"
+  else
+    sudo -u "$u" -H "$@"
+  fi
+}
+
+run_as mkdir -p "$(dirname "$looks")"
+run_as python3 - "$looks" "$bool_val" <<'PY'
+import json, os, sys
+path, val = sys.argv[1], sys.argv[2] == "True"
+data = {}
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+data["windowMode"] = val
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+os.replace(tmp, path)
+PY
+
+if [[ -d "/run/user/${uid}/hypr" ]]; then
+  for d in "/run/user/${uid}/hypr"/*; do
+    if [[ -S "${d}/.socket.sock" ]]; then
+      sig="$(basename "$d")"
+      run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl reload >/dev/null 2>&1 || true
+      break
+    fi
+  done
+fi
+echo "windowMode updated in ${looks}"
+REMOTE_WM
+)"
+      if (( need_sudo == 1 )); then
+        local rtmp="/tmp/evolaptop-wm.$$"
+        printf '%s\n' "$wm_script" | ssh_run "cat >'${rtmp}' && chmod 700 '${rtmp}'"
+        ssh_tty "bash '${rtmp}' $(printf '%q' "$user") '${bool_val}'; rc=\$?; rm -f '${rtmp}'; exit \$rc"
+      else
+        ssh_run bash -s -- "$user" "$bool_val" <<<"$wm_script"
+      fi
+      # Keep local dotfiles profile in sync if present
+      local local_looks="${DOTFILES_REPO}/hosts/laptop/${user}/evoshell/hypr-looks.json"
+      if [[ -f "$local_looks" ]]; then
+        python3 - "$local_looks" "$bool_val" <<'PY'
+import json, os, sys
+path, val = sys.argv[1], sys.argv[2] == "True"
+with open(path, encoding="utf-8") as f:
+    data = json.load(f)
+data["windowMode"] = val
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+os.replace(tmp, path)
+PY
+        echo "==> Synced local ${local_looks}"
+      fi
+      ;;
+    *)
+      echo "usage: evolaptop profile <user> [show|pull|window-mode <on|off>]" >&2
+      exit 2
+      ;;
+  esac
+}
+
+cmd_rollback() {
+  resolve_target_users "${1:-all}"
+  local ssh_user need_sudo=0 u
+  ssh_user="$(ssh_run 'id -un')"
+  for u in "${TARGET_USERS[@]}"; do
+    if [[ "$u" != "$ssh_user" ]]; then
+      need_sudo=1
+    fi
+  done
+
+  local script
+  script="$(cat <<'REMOTE_ROLLBACK'
+set -euo pipefail
+ssh_user="$(id -un)"
+
+for u in "$@"; do
+  echo "==> Rolling back user: ${u}"
+  entry="$(getent passwd "$u" || true)"
+  if [[ -z "$entry" ]]; then
+    echo "evolaptop: remote user '${u}' does not exist; skipping" >&2
+    continue
+  fi
+  uid="$(printf '%s' "$entry" | cut -d: -f3)"
+  uhome="$(printf '%s' "$entry" | cut -d: -f6)"
+  evoshell_dst="${uhome}/Projects/evoshell"
+
+  run_as() {
+    if [[ "$u" == "$ssh_user" ]]; then
+      "$@"
+    else
+      sudo -u "$u" -H "$@"
+    fi
+  }
+
+  if ! run_as test -d "${evoshell_dst}/.build.prev"; then
+    echo "evolaptop: no .build.prev snapshot for ${u}; skipping" >&2
+    continue
+  fi
+
+  run_as bash -c '
+    set -euo pipefail
+    dst="$1"
+    rm -rf "${dst}/.build.rollback-tmp"
+    if [[ -d "${dst}/.build" ]]; then
+      mv "${dst}/.build" "${dst}/.build.rollback-tmp"
+    fi
+    mv "${dst}/.build.prev" "${dst}/.build"
+    if [[ -d "${dst}/.build.rollback-tmp" ]]; then
+      mv "${dst}/.build.rollback-tmp" "${dst}/.build.prev"
+    fi
+  ' _ "$evoshell_dst"
+
+  run_as env HOME="$uhome" bash "${evoshell_dst}/scripts/link-runtime"
+
+  if [[ -S "/run/user/${uid}/bus" ]]; then
+    sysu() {
+      run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/bus" systemctl --user "$@"
+    }
+    sysu daemon-reload || true
+    sysu restart evobar.service evo-overlays.service || true
+    if [[ -e "${uhome}/.config/systemd/user/evosync.service" ]]; then
+      sysu restart evosync.service >/dev/null 2>&1 || true
+    fi
+  fi
+
+  if [[ -d "/run/user/${uid}/hypr" ]]; then
+    for d in "/run/user/${uid}/hypr"/*; do
+      if [[ -S "${d}/.socket.sock" ]]; then
+        sig="$(basename "$d")"
+        run_as env HOME="$uhome" XDG_RUNTIME_DIR="/run/user/${uid}" HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl reload >/dev/null 2>&1 || true
+        break
+      fi
+    done
+  fi
+  echo "  rolled back ${u} successfully"
+done
+REMOTE_ROLLBACK
+)"
+
+  if (( need_sudo == 1 )); then
+    local remote_rb="/tmp/evolaptop-rollback.$$"
+    printf '%s\n' "$script" | ssh_run "cat >'${remote_rb}' && chmod 700 '${remote_rb}'"
+    local q_args=""
+    for u in "${TARGET_USERS[@]}"; do
+      q_args+=" $(printf '%q' "$u")"
+    done
+    ssh_tty "bash '${remote_rb}'${q_args}; rc=\$?; rm -f '${remote_rb}'; exit \$rc"
+  else
+    ssh_run bash -s -- "${TARGET_USERS[@]}" <<<"$script"
+  fi
+}
+
+load_config
+validate_host
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+  status) cmd_status "$@" ;;
+  upgrade) cmd_upgrade "$@" ;;
+  push) cmd_push "$@" ;;
+  sync-all) cmd_sync_all "$@" ;;
+  profile) cmd_profile "$@" ;;
+  rollback) cmd_rollback "$@" ;;
+  -h|--help|help|"") usage ;;
+  *)
+    echo "evolaptop: unknown command: ${cmd}" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

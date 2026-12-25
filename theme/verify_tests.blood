@@ -52,14 +52,11 @@ test "parse_colors_toml and store_color map known theme tokens" {
 
 test "design tokens maintain strictly monotonic scales and legibility floor" {
     // Every text token >= 6.0pt (matches ui.LayoutLintConfig.check_text_below_6pt)
-    assert TYPE_MICRO >= 6.0
-    assert TYPE_MICRO < TYPE_LABEL
-    assert TYPE_LABEL < TYPE_BODY
-    assert TYPE_BODY < TYPE_META
-    assert TYPE_META < TYPE_UNIT
-    assert TYPE_UNIT < TYPE_TITLE
-    assert TYPE_TITLE < TYPE_TRACK
-    assert TYPE_TRACK < TYPE_KPI_SM
+    assert TYPE_BODY >= 6.0
+    assert TYPE_BODY < TYPE_SUB
+    assert TYPE_SUB < TYPE_UI
+    assert TYPE_UI < TYPE_TERM
+    assert TYPE_TERM < TYPE_KPI_SM
     assert TYPE_KPI_SM < TYPE_KPI
 
     // Luminance-aware on_fill contrast picks dark ink on bright accents and light ink on dark accents
@@ -84,7 +81,7 @@ test "design tokens maintain strictly monotonic scales and legibility floor" {
     assert ICON_BTN_SM < ICON_BTN_MD && ICON_BTN_MD < ICON_BTN_LG
     assert BORDER_THIN > 0.0 && BORDER_THIN < BORDER_PANEL
     assert COMPACT_STAT_H > 0.0 && COMPACT_STAT_H < STAT_BOX_H
-    assert HEADER_ICON_PT >= TYPE_TITLE && HEADER_ICON_BOX >= HEADER_ICON_PT && HEADER_BADGE_H >= HEADER_ICON_BOX
+    assert HEADER_ICON_PT >= TYPE_UI && HEADER_ICON_BOX >= HEADER_ICON_PT && HEADER_BADGE_H >= HEADER_ICON_BOX
     assert POPOUT_W_MD > 0.0 && POPOUT_W_MD < POPOUT_W_LG
 
     // UTF-8-safe truncation preserves multibyte symbols without panicking

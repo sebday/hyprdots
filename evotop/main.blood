@@ -63,11 +63,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) -> ui.PointerCursor {
 
     v.col_rev("root", layout_rev, ui.Box { style: root_st, w: .Fill, h: .Fill, gap: theme.SECTION_GAP }) { mut v =>
         draw_fleet_strip(mut v, s, eff_w)
-        if s.view_mode == ViewMode.All {
-            draw_split_view(mut v, s, eff_w)
-        } else {
-            draw_focus_view(mut v, s, eff_w, eff_h)
-        }
+        draw_focus_view(mut v, s, eff_w, eff_h)
     }
 
     if !hovered.is_none() { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default }
@@ -90,7 +86,7 @@ pub fn main() -> u8 {
         let p = config.load_paths()
         let pal = theme.load_live_with_looks(p.theme_dir, p.state_dir, p.config_dir)
         let sock_path = resolve_socket_path()
-        let s = new_state(p.clone(), pal)
+        let s = new_state(p, pal)
         s.clock_hms = format_hms_utc(std.sys.Clock.wall().ns)
 
         let watcher = setup_theme_watcher(p)
@@ -106,7 +102,7 @@ pub fn main() -> u8 {
         let want_cursor = ui.PointerCursor.Default
 
         while !r.should_exit() {
-            stream = Stream.ensure_connected(move stream, sock_path.clone())
+            stream = Stream.ensure_connected(move stream, sock_path)
             let (next_stream, batch) = Stream.drain(move stream)
             stream = next_stream
             if apply_stream_batch(mut s, batch, std.sys.Clock.now().to_i64()) {

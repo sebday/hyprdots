@@ -169,8 +169,13 @@ fi
 
 BASE_URL="${T212_BASE_URL:-https://live.trading212.com}"
 case "$BASE_URL" in https://live.trading212.com|https://demo.trading212.com) ;; *) BASE_URL="https://live.trading212.com" ;; esac
-case "$T212_API_KEY" in *'"'*|*\\*|$'\n'*) T212_API_KEY="" ;; esac
-case "$T212_API_SECRET" in *'"'*|*\\*|$'\n'*) T212_API_SECRET="" ;; esac
+case "$T212_API_KEY" in ''|*'"'*|*\\*|*$'\n'*|*$'\r'*) T212_API_KEY="" ;; esac
+case "$T212_API_SECRET" in ''|*'"'*|*\\*|*$'\n'*|*$'\r'*) T212_API_SECRET="" ;; esac
+if [[ -z "$T212_API_KEY" || -z "$T212_API_SECRET" ]]; then
+  bars_from_cache
+  json_out "SPCX —" "Invalid or empty Trading 212 credentials in pass (evoshell/trading212/*)" "" "$BARS_JSON" "Trading 212" "$(quote_json_from_bars)" "$PERIOD_JSON" '{}'
+  exit 0
+fi
 POSITION=$(
   printf '%s\n' "user = \"${T212_API_KEY}:${T212_API_SECRET}\"" \
     | /usr/bin/curl -q -sS --fail --config - \

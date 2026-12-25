@@ -4,25 +4,26 @@ pub enum Msg {
     Dismiss
     PowerSelect { idx: u64 }
     PowerRun { idx: u64 }
-    CalcSubmit
-    CalcCopyResult { result: str }
-    CalcClearHistory
     DockSelect { idx: u64 }
     DockLaunch { idx: u64 }
     ClipSetTab { tab: u8 }
     ClipCopy { id: str }
-    ClipTogglePin { id: str }
     ClipDelete { id: str }
     ClipClear
     EmojiCopy { glyph: str }
     RunnerRun { idx: u64 }
+    StartAction { action: str }
     MenuSetTab { tab: u8 }
     MenuApplyTheme { name: str }
     MenuApplyWallpaper { path: str }
     LooksToggle { key: str }
     LooksOpacity { which: str, pct: i64 }
     LooksReset
-    NotifClick { id: i64, exec_json: str }
+    BarPanelToggle { id: str }
+    BarPanelDragStart { id: str }
+    BarPanelDragMove { id: str, dy: f32 }
+    BarPanelDragEnd
+    NotifClick { id: i64 }
     PolkitSubmit
     PolkitCancel
 }
@@ -52,12 +53,6 @@ pub struct OverlayUiState {
     // Power overlay
     pub power_sel: u64,
 
-    // Calculator overlay
-    pub calc_input: str,
-    pub calc_err: bool,
-    pub calc_history: Vec<CalcEntry>,
-    pub calc_recall_idx: i64,
-
     // Dock overlay
     pub dock_apps: Vec<DesktopApp>,
     pub dock_filter: str,
@@ -76,6 +71,8 @@ pub struct OverlayUiState {
     pub clip_thumb_h: Vec<f32>,
     pub emoji_items: Vec<EmojiItem>,
     pub emoji_loaded: bool,
+    pub emoji_img_glyphs: Vec<str>,
+    pub emoji_imgs: Vec<Option<ui.ImageId>>,
 
     // Runner overlay
     pub all_apps: Vec<DesktopApp>,
@@ -94,6 +91,10 @@ pub struct OverlayUiState {
     pub menu_thumb_paths: Vec<str>,
     pub menu_thumb_imgs: Vec<ui.ImageId>,
     pub looks: LooksState,
+    pub bar_panels: Vec<BarPanelEntry>,
+    pub bar_widgets: Vec<BarPanelEntry>,
+    pub bar_drag_id: str,
+    pub bar_drag_origin: u64,
 
     // OSD
     pub osd: OsdData,
@@ -179,116 +180,14 @@ pub fn draw_power(s: OverlayUiState, mut v: ui.View<Msg>) {
     }
 }
 
-// ---- 2. Calculator Overlay (compact, height hugs history, bottom-right border labels) ----
-
-pub fn calc_window_size(s: OverlayUiState) -> (f32, f32) {
-    let n = s.calc_history.len()
-    let capped = if n > 5u64 { 5u64 } else { n }
-    let h: f32 = if capped == 0u64 {
-        172.0
-    } else {
-        156.0 + capped.to_f32() * 32.0
-    }
-    (310.0, h)
-}
-
-pub fn draw_calculator(s: OverlayUiState, mut v: ui.View<Msg>) {
-    let p = s.pal
-    let card_st = v.style(ui.Style {
-        pad: ui.Insets.all(14.0),
-        radius: p.corner_radius,
-        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
-        border_w: 2.0,
-        border: .Some(p.accent),
-        clip_children: true,
-    })
-    v.col("calc_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
-        // Input Fieldset
-        let g_in = theme.open_fieldset<Msg>(mut v, "calc_in_fs", 4.0, false, p)
-        let in_col = if s.calc_err { p.urgent } else { p.fg }
-        let in_st = v.style(theme.text_style(in_col, theme.TYPE_TITLE, true))
-        let ph_st = v.style(theme.muted_style(p, theme.TYPE_TITLE))
-        let cur_st = v.style(ui.Style { bg: .Some(p.accent), radius: 1.0 })
-        v.row("calc_expr_row", ui.Box { w: .Fill, h: .Fixed(38.0), align: .Center, gap: 2.0 }) { mut v =>
-            if s.calc_input.len() > 0u64 {
-                v.text("expr", theme.truncate_utf8(s.calc_input, 26u64), in_st)
-                v.rect("cur", ui.Box { style: cur_st, w: .Fixed(2.0), h: .Fixed(18.0) })
-            } else {
-                v.text("ph", "Type expression, press Enter…", ph_st)
-            }
-        }
-        theme.close_fieldset<Msg>(mut v, move g_in, "󰪚 Calculator", p)
-
-        // History Fieldset with bottom-right border labels (hint + clickable Clear)
-        let frame_pad = ui.Insets { left: theme.SPACE_MD, top: 12.0, right: theme.SPACE_MD, bottom: 12.0, specified: true }
-        let wrap_pad = ui.Insets { left: 0.0, top: theme.SPACE_SM, right: 0.0, bottom: theme.SPACE_SM, specified: true }
-        let frame_st = v.style(theme.fieldset_frame_style(p, frame_pad, false))
-        let chip_st = v.style(theme.fieldset_chip_style(p))
-        let clr_chip_st = v.style(ui.Style {
-            pad: ui.Insets.xy(5.0, 0.0),
-            bg: .Some(p.bg),
-            hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.18)),
-            radius: 3.0,
-        })
-        let bl_lbl_st = v.style(theme.fieldset_label_style(p))
-        let bl_act_st = v.style(theme.text_style(p.accent, theme.TYPE_LABEL, true))
-
-        v.stack("calc_hist_fs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: wrap_pad }) { mut v =>
-                v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
-                    if s.calc_history.len() == 0u64 {
-                        let empty_st = v.style(theme.muted_style(p, theme.TYPE_META))
-                        v.col("no_h", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                            v.text("eh", "No history yet", empty_st)
-                        }
-                    } else {
-                        let row_txt = v.style(theme.text_style(p.fg, theme.TYPE_TITLE, false))
-                        let res_txt = v.style(theme.text_style(p.accent, theme.TYPE_TITLE, true))
-                        let eq_txt = v.style(theme.muted_style(p, theme.TYPE_TITLE))
-                        let idx = s.calc_history.len()
-                        while idx > 0u64 {
-                            idx -= 1u64
-                            let entry = s.calc_history[idx]
-                            let r_st = v.style(theme.list_row_style(p, true))
-                            let res_copy = entry.result.clone()
-                            v.row("ch_${idx}", ui.Box { style: r_st, w: .Fill, h: .Fixed(28.0), gap: 5.0, align: .Center }) { mut v =>
-                                v.on_click(Msg.CalcCopyResult { result: res_copy })
-                                v.text("e", theme.truncate_utf8(entry.expr, 15u64), row_txt)
-                                v.text("eq", "=", eq_txt)
-                                v.text("r", theme.truncate_utf8(entry.result, 12u64), res_txt)
-                            }
-                        }
-                    }
-                }
-            }
-            // Top-left fieldset label
-            theme.fieldset_legend<Msg>(mut v, "󰋚 History", p)
-            // Bottom-right border fieldset labels
-            v.col("blcol", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-                v.row("blwrap", ui.Box { w: .Fill, h: .Hug, gap: 6.0, justify: .End, pad: ui.Insets { left: theme.SPACE_MD, top: 0.0, right: theme.SPACE_MD, bottom: 0.0, specified: true } }) { mut v =>
-                    v.row("blhint", ui.Box { style: chip_st, w: .Hug, h: .Hug }) { mut v =>
-                        v.text("t", "↑/↓ recall · click to copy", bl_lbl_st)
-                    }
-                    if s.calc_history.len() > 0u64 {
-                        v.row("blclr", ui.Box { style: clr_chip_st, w: .Hug, h: .Hug }) { mut v =>
-                            v.on_click(Msg.CalcClearHistory)
-                            v.text("c", "Clear", bl_act_st)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ---- 3. Dock Overlay (centered, icon + text underneath) ----
+// ---- 2. Dock Overlay (centered, icon + 11pt text underneath) ----
 
 pub fn dock_window_size(s: OverlayUiState) -> (f32, f32) {
     let shown = filtered_dock_indices(s)
     let count = if shown.len() == 0u64 { 1u64 } else { shown.len() }
-    let w = (count.to_f32() * 78.0) + ((count - 1u64).to_f32() * 8.0) + 36.0
-    let clamped_w = if w < 240.0 { 240.0 } else if w > 1280.0 { 1280.0 } else { w }
-    let h: f32 = if s.dock_filter.len() > 0u64 { 136.0 } else { 108.0 }
+    let w = (count.to_f32() * 98.0) + ((count - 1u64).to_f32() * 8.0) + 36.0
+    let clamped_w = if w < 260.0 { 260.0 } else if w > 1280.0 { 1280.0 } else { w }
+    let h: f32 = if s.dock_filter.len() > 0u64 { 150.0 } else { 122.0 }
     (clamped_w, h)
 }
 
@@ -306,7 +205,7 @@ pub fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
     v.col("dock_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
         if s.dock_filter.len() > 0u64 {
             let f_st = v.style(theme.pill_style(p, p.accent, 0.16))
-            let ft = v.style(theme.text_style(p.accent, theme.TYPE_LABEL, true))
+            let ft = v.style(theme.text_style(p.accent, theme.TYPE_BODY, true))
             v.row("dock_f", ui.Box { style: f_st, w: .Hug, h: .Hug }) { mut v =>
                 v.text("ft", "Filter: ${s.dock_filter}", ft)
             }
@@ -329,9 +228,9 @@ pub fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
                         border_w: 0.0,
                         border: .None,
                     })
-                    let lbl_st = v.style(theme.text_style(if hot { p.accent } else { p.fg }, theme.TYPE_MICRO, hot))
+                    let lbl_st = v.style(theme.text_style(if hot { p.accent } else { p.fg }, theme.TYPE_UI, hot))
                     let launch_i = app_idx
-                    v.col("dk_${si}", ui.Box { style: cell_st, w: .Fixed(78.0), h: .Fixed(80.0), gap: 5.0, align: .Center, justify: .Center }) { mut v =>
+                    v.col("dk_${si}", ui.Box { style: cell_st, w: .Fixed(98.0), h: .Fixed(94.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
                         v.on_click(Msg.DockLaunch { idx: launch_i })
                         let img_opt = if app_idx < s.dock_imgs.len() { s.dock_imgs[app_idx] } else { Option<ui.ImageId>.None }
                         match img_opt {

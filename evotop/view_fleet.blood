@@ -3,10 +3,8 @@ namespace evotop
 pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
     let pal = s.pal
     let base_pt = pal.font_size
-    let host_pt: f32 = theme.TYPE_TRACK
-    let muted_st = v.style(theme.muted_style(pal, theme.TYPE_UNIT))
-    let accent_st = v.style(theme.text_style(pal.accent, host_pt, true))
-    let is_all = s.view_mode == ViewMode.All
+    let host_pt: f32 = theme.TYPE_TERM
+    let muted_st = v.style(theme.muted_style(pal, theme.TYPE_SUB))
     let narrow = eff_w < 1020.0
 
     let card_h: f32 = theme.COMPACT_STAT_H
@@ -21,7 +19,7 @@ pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
                     let i: u64 = 0u64
                     while i < s.hosts.len() {
                         let hs = s.hosts[i]
-                        let is_active = s.view_mode == ViewMode.Focus && s.active_host == i
+                        let is_active = s.active_host == i
                         let host_idx = i
                         let status_col = match hs.status {
                             .Online => pal.green,
@@ -36,11 +34,10 @@ pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
                         let dot_st = v.style(ui.Style { radius: 4.0, bg: .Some(status_col) })
                         let name_st = v.style(theme.text_style(pal.fg, host_pt, true))
                         let cpu_col = theme.pct_color(hs.sample.cpu.total_pct, pal)
-                        let cpu_st = v.style(theme.text_style(cpu_col, theme.TYPE_UNIT, true))
+                        let cpu_st = v.style(theme.text_style(cpu_col, theme.TYPE_SUB, true))
                         let mem_pct = hs.sample.mem.used_pct()
                         let max_disk = max_disk_used_pct(hs.sample.disks.view_of())
                         let disk_warn = max_disk >= s.disk_warn_pct.to_f64() && hs.sample.disks.len() > 0u64
-                        let hk = i + 1u64
 
                         v.col("nhc_${i}", ui.Box { style: card_st, w: .Fill, h: .Fixed(card_h), gap: 6.0, justify: .Center }) { mut v =>
                             v.on_click(Msg.SelectHost { idx: host_idx })
@@ -65,15 +62,6 @@ pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
                         }
                         i += 1u64
                     }
-                    let all_btn_st = v.style(ui.Style {
-                        pad: ui.Insets.xy(theme.SPACE_MD, theme.SPACE_XS),
-                        ..theme.row_card_style(pal, true, is_all)
-                    })
-                    let all_txt_st = v.style(theme.text_style(if is_all { pal.accent } else { pal.fg }, base_pt, true))
-                    v.row("btn_all_n", ui.Box { style: all_btn_st, w: .Hug, h: .Fixed(card_h), align: .Center, justify: .Center }) { mut v =>
-                        v.on_click(Msg.ToggleViewMode)
-                        v.text("ban_t", "All", all_txt_st)
-                    }
                 }
             }
         }
@@ -89,7 +77,7 @@ pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
                 let i: u64 = 0u64
                 while i < s.hosts.len() {
                     let hs = s.hosts[i]
-                    let is_active = s.view_mode == ViewMode.Focus && s.active_host == i
+                    let is_active = s.active_host == i
                     let host_idx = i
                     let status_col = match hs.status {
                         .Online => pal.green,
@@ -111,7 +99,7 @@ pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
                     let max_disk = max_disk_used_pct(hs.sample.disks.view_of())
                     let disk_warn = max_disk >= s.disk_warn_pct.to_f64() && hs.sample.disks.len() > 0u64
                     let n_hosts_f = if s.hosts.len() > 0u64 { s.hosts.len().to_f32() } else { 1.0 }
-                    let per_card_w = (eff_w - 130.0) / n_hosts_f
+                    let per_card_w = (eff_w - 40.0) / n_hosts_f
                     let left_reserve: f32 = if disk_warn { 148.0 } else { 112.0 }
                     let spark_raw = per_card_w - left_reserve - 108.0
                     let spark_w: f32 = if spark_raw < 40.0 { 40.0 } else if spark_raw > 124.0 { 124.0 } else { spark_raw }
@@ -157,16 +145,6 @@ pub fn draw_fleet_strip(mut v: ui.View<Msg>, s: AppState, eff_w: f32) {
                     i += 1u64
                 }
             }
-        }
-
-        let all_btn_st = v.style(ui.Style {
-            pad: ui.Insets.xy(theme.SPACE_LG, theme.SPACE_XS),
-            ..theme.row_card_style(pal, true, is_all)
-        })
-        let all_txt_st = v.style(theme.text_style(if is_all { pal.accent } else { pal.fg }, base_pt, true))
-        v.row("btn_all", ui.Box { style: all_btn_st, w: .Hug, h: .Fixed(card_h), align: .Center, justify: .Center }) { mut v =>
-            v.on_click(Msg.ToggleViewMode)
-            v.text("ba_t", "All", all_txt_st)
         }
     }
 }
