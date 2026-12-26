@@ -3,7 +3,7 @@ namespace sys
 test "DirWatcher watches a directory, drains events, and unwatches cleanly" {
     provide { std.sys.Host, SysHost } {
         let dir = "/tmp/evo-sys-watch-test"
-        let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
         let w = DirWatcher.open()
         defer w.close()
         assert w.is_open()
@@ -12,14 +12,14 @@ test "DirWatcher watches a directory, drains events, and unwatches cleanly" {
         let _ = w.drain()
 
         let path = "${dir}/ping.json"
-        let wrote = try { std.sys.write_text(path, "{\"ok\":true}")?; true } catch { _ => false }
+        let wrote = try { std.sys.write_text(path, "{\"ok\":true}")?; true } catch { std.sys.IoError { .. } => false }
         assert wrote
         let count = w.drain()
         assert count >= 1
         assert w.drain() == 0
         w.unwatch(wd)
         let _ = w.drain()
-        let _ = try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
     }
 }
 

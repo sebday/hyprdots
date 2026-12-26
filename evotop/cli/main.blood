@@ -6,25 +6,7 @@ priv fn write_stdout(s: str) needs { std.sys.Stdio } {
 }
 
 priv fn spawn_detached(program: str, args: Vec<str>) needs { std.sys.Process } {
-    let cmd = std.sys.command("bash")
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, "setsid \"$@\" >/dev/null 2>&1 </dev/null &")
-    std.sys.arg(mut cmd, "_")
-    std.sys.arg(mut cmd, program)
-    let i: u64 = 0u64
-    while i < args.len() {
-        std.sys.arg(mut cmd, args[i])
-        i += 1u64
-    }
-    cmd.stdout = std.sys.Stream.Null
-    cmd.stderr = std.sys.Stream.Null
-    cmd.timeout_ns = 3000000000u64
-    let _ = try {
-        let _ = std.sys.run_bytes(cmd, 1024u64)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
+    proc.spawn_detached(program, args)
 }
 
 priv fn ensure_daemon(p: evotop_paths.Paths) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
@@ -69,8 +51,7 @@ priv fn ensure_daemon(p: evotop_paths.Paths) -> bool needs { std.sys.Unix, std.s
 
 priv fn run_check_hosts(cfg: evotop_config.AppConfig) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, sys.SysHost } {
     let all_ok = true
-    let i: u64 = 0u64
-    while i < cfg.hosts.len() {
+    for i in 0u64..cfg.hosts.len() {
         let h = cfg.hosts[i]
         if h.kind == evotop_config.HostKind.Local {
             let lc = evotop_collector.LocalCollector.new(h.label)
@@ -87,7 +68,6 @@ priv fn run_check_hosts(cfg: evotop_config.AppConfig) -> u8 needs { std.sys.Fs, 
                 write_stdout("[FAIL] ${h.label} (ssh:${h.target}): ${err}\n")
             }
         }
-        i += 1u64
     }
     if all_ok { 0u8 } else { 1u8 }
 }
@@ -100,8 +80,7 @@ priv fn print_daemon_status(data: std.json.Value, as_json: bool) needs { std.sys
     match data.get_view("hosts") {
         .Some(arr) => match arr {
             .List { items } => {
-                let i: u64 = 0u64
-                while i < items.len() {
+                for i in 0u64..items.len() {
                     let h = items[i]
                     let lbl = match h.get_view("cfg") {
                         .Some(c) => match c.get_view("label") { .Some(v) => v.as_str() ?? "host", .None => "host" },
@@ -142,7 +121,6 @@ priv fn print_daemon_status(data: std.json.Value, as_json: bool) needs { std.sys
                             write_stdout("${lbl}: ${st}\n")
                         }
                     }
-                    i += 1u64
                 }
             },
             _ => {},
@@ -171,8 +149,7 @@ priv fn run_status(p: evotop_paths.Paths, cfg: evotop_config.AppConfig, as_json:
 
     // Fallback: direct one-shot collection when daemon isn't running
     let arr: Vec<std.json.Value> = []
-    let i: u64 = 0u64
-    while i < cfg.hosts.len() {
+    for i in 0u64..cfg.hosts.len() {
         let h = cfg.hosts[i]
         let (ok, sample, err) = if h.kind == evotop_config.HostKind.Local {
             let lc = evotop_collector.LocalCollector.new(h.label)
@@ -196,7 +173,6 @@ priv fn run_status(p: evotop_paths.Paths, cfg: evotop_config.AppConfig, as_json:
         } else {
             write_stdout("${h.label}: OFFLINE (${err})\n")
         }
-        i += 1u64
     }
     if as_json {
         let root = std.json.object()

@@ -96,15 +96,13 @@ pub fn parse_remote_line(line: str, fallback_host: str) -> RemoteMessage {
             match co.get_view("cores") {
                 .Some(arr) => match arr {
                     .List { items } => {
-                        let i: u64 = 0u64
-                        while i < items.len() {
+                        for i in 0u64..items.len() {
                             let item = items[i]
                             cpu.cores.push(evotop_model.CoreSample {
                                 id: j_u64(item, "id", i).to_u32(),
                                 pct: evotop_model.clamp_pct(j_f64(item, "pct", 0.0)),
                                 temp_c: j_opt_f64(item, "temp_c"),
                             })
-                            i += 1u64
                         }
                     },
                     _ => {},
@@ -148,8 +146,7 @@ pub fn parse_remote_line(line: str, fallback_host: str) -> RemoteMessage {
     match root.get_view("disks") {
         .Some(arr) => match arr {
             .List { items } => {
-                let i: u64 = 0u64
-                while i < items.len() {
+                for i in 0u64..items.len() {
                     let d = items[i]
                     disks.push(evotop_model.DiskSample {
                         mount: j_str(d, "mount", "/"),
@@ -163,7 +160,6 @@ pub fn parse_remote_line(line: str, fallback_host: str) -> RemoteMessage {
                         write_bps: j_f64(d, "w_bps", 0.0),
                         io_pct: evotop_model.clamp_pct(j_f64(d, "io_pct", 0.0)),
                     })
-                    i += 1u64
                 }
             },
             _ => {},
@@ -175,8 +171,7 @@ pub fn parse_remote_line(line: str, fallback_host: str) -> RemoteMessage {
     match root.get_view("nets") {
         .Some(arr) => match arr {
             .List { items } => {
-                let i: u64 = 0u64
-                while i < items.len() {
+                for i in 0u64..items.len() {
                     let n = items[i]
                     nets.push(evotop_model.NetSample {
                         iface: j_str(n, "iface", ""),
@@ -186,7 +181,6 @@ pub fn parse_remote_line(line: str, fallback_host: str) -> RemoteMessage {
                         tx_total_bytes: j_u64(n, "tx_tot", 0u64),
                         is_up: j_bool(n, "up", true),
                     })
-                    i += 1u64
                 }
             },
             _ => {},
@@ -198,8 +192,7 @@ pub fn parse_remote_line(line: str, fallback_host: str) -> RemoteMessage {
     match root.get_view("procs") {
         .Some(arr) => match arr {
             .List { items } => {
-                let i: u64 = 0u64
-                while i < items.len() {
+                for i in 0u64..items.len() {
                     let p = items[i]
                     procs.push(evotop_model.ProcRow {
                         pid: j_i64(p, "pid", 0).to_i32(),
@@ -218,7 +211,6 @@ pub fn parse_remote_line(line: str, fallback_host: str) -> RemoteMessage {
                         io_write_bytes: j_u64(p, "io_w", 0u64),
                         io_bps: j_f64(p, "io_bps", 0.0),
                     })
-                    i += 1u64
                 }
             },
             _ => {},
@@ -301,8 +293,7 @@ pub fn sample_to_json(s: evotop_model.HostSample) -> std.json.Value {
     o.push("mem", mem_o.finish())
 
     let d_arr: Vec<std.json.Value> = []
-    let di: u64 = 0u64
-    while di < s.disks.len() {
+    for di in 0u64..s.disks.len() {
         let d = s.disks[di]
         let dj = std.json.object()
         dj.push("mount", std.json.Value.Str(d.mount.clone()))
@@ -311,7 +302,6 @@ pub fn sample_to_json(s: evotop_model.HostSample) -> std.json.Value {
         dj.push("total_bytes", std.json.Value.from_u64(d.total_bytes))
         dj.push("avail_bytes", std.json.Value.from_u64(d.avail_bytes))
         d_arr.push(dj.finish())
-        di += 1u64
     }
     o.push("disks", std.json.Value.List { items: d_arr.items })
 
@@ -323,10 +313,8 @@ pub fn sample_to_json(s: evotop_model.HostSample) -> std.json.Value {
 pub fn ring_to_json(rb: evotop_model.RingBuf) -> std.json.Value {
     let n = rb.len()
     let arr: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(n)
-    let i: u64 = 0u64
-    while i < n {
+    for i in 0u64..n {
         arr.push(std.json.Value.from_f64(rb.get(i)))
-        i += 1u64
     }
     std.json.Value.List { items: arr.items }
 }

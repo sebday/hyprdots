@@ -1,5 +1,14 @@
 namespace evotui
 
+/// Named border-notch strings so `key` / `hotkey` / `left` / `right` cannot be transposed.
+pub struct NotchText {
+    pub key: str,
+    pub hotkey: str,
+    pub left: str,
+    pub right: str,
+}
+
+
 // ---- Canonical Border.Rounded Fieldset Notch Painters & Hit-Testing ----
 
 /// Returns Unicode superscript digit `¹`–`⁹` for `1..=9`, else `""`.
@@ -311,18 +320,15 @@ pub fn paint_top_notch(
     decl: tui.engine.Decl,
     laid: tui.engine.Laid,
     mut grid: terminal.Grid,
-    key: str,
-    hotkey: str,
-    left: str,
-    right: str,
+    labels: NotchText,
     border_c: tui.Color,
     title_c: tui.Color,
     hotkey_c: tui.Color,
     right_c: tui.Color,
     bg: tui.Color,
 ) -> FieldsetLayout {
-    match find_keyed_node(decl, key) {
-        .Some(node) => paint_node_border(decl, laid, mut grid, node, false, hotkey, left, right, border_c, title_c, hotkey_c, right_c, bg),
+    match find_keyed_node(decl, labels.key) {
+        .Some(node) => paint_node_border(decl, laid, mut grid, node, false, labels.hotkey, labels.left, labels.right, border_c, title_c, hotkey_c, right_c, bg),
         .None => FieldsetLayout.empty(),
     }
 }
@@ -375,18 +381,15 @@ pub fn paint_footer_notch(
     decl: tui.engine.Decl,
     laid: tui.engine.Laid,
     mut grid: terminal.Grid,
-    key: str,
-    hotkey: str,
-    left: str,
-    right: str,
+    labels: NotchText,
     border_c: tui.Color,
     left_c: tui.Color,
     hotkey_c: tui.Color,
     right_c: tui.Color,
     bg: tui.Color,
 ) -> FieldsetLayout {
-    match find_keyed_node(decl, key) {
-        .Some(node) => paint_node_border(decl, laid, mut grid, node, true, hotkey, left, right, border_c, left_c, hotkey_c, right_c, bg),
+    match find_keyed_node(decl, labels.key) {
+        .Some(node) => paint_node_border(decl, laid, mut grid, node, true, labels.hotkey, labels.left, labels.right, border_c, left_c, hotkey_c, right_c, bg),
         .None => FieldsetLayout.empty(),
     }
 }
@@ -403,34 +406,34 @@ pub fn paint_help_notch(
     pal: TuiPalette,
 ) -> FieldsetLayout {
     let muted = muted_text(pal)
-    paint_footer_notch(decl, laid, mut grid, key, "?", " help", right, border_c, muted, pal.yellow, muted, pal.bg)
+    paint_footer_notch(decl, laid, mut grid, NotchText { key: key.clone(), hotkey: "?", left: " help", right: right.clone() }, border_c, muted, pal.yellow, muted, pal.bg)
 }
 
 /// Computes the hit rect for the top-left notch of keyed node `key`.
-pub fn top_left_hit(decl: tui.engine.Decl, laid: tui.engine.Laid, key: str, hotkey: str, left: str, right: str) -> FieldsetHit {
-    match find_keyed_node(decl, key) {
-        .Some(node) => compute_border_layout(decl, laid, node, false, hotkey, left, right).left_hit,
+pub fn top_left_hit(decl: tui.engine.Decl, laid: tui.engine.Laid, labels: NotchText) -> FieldsetHit {
+    match find_keyed_node(decl, labels.key) {
+        .Some(node) => compute_border_layout(decl, laid, node, false, labels.hotkey, labels.left, labels.right).left_hit,
         .None => FieldsetHit.empty(),
     }
 }
 
 /// Computes the hit rect for the top-right notch of keyed node `key`.
-pub fn top_right_hit(decl: tui.engine.Decl, laid: tui.engine.Laid, key: str, hotkey: str, left: str, right: str) -> FieldsetHit {
-    match find_keyed_node(decl, key) {
-        .Some(node) => compute_border_layout(decl, laid, node, false, hotkey, left, right).right_hit,
+pub fn top_right_hit(decl: tui.engine.Decl, laid: tui.engine.Laid, labels: NotchText) -> FieldsetHit {
+    match find_keyed_node(decl, labels.key) {
+        .Some(node) => compute_border_layout(decl, laid, node, false, labels.hotkey, labels.left, labels.right).right_hit,
         .None => FieldsetHit.empty(),
     }
 }
 
 /// Computes the hit rect for the bottom-left notch of keyed node `key`.
-pub fn bottom_left_hit(decl: tui.engine.Decl, laid: tui.engine.Laid, key: str, hotkey: str, left: str, right: str) -> FieldsetHit {
-    match find_keyed_node(decl, key) {
-        .Some(node) => compute_border_layout(decl, laid, node, true, hotkey, left, right).left_hit,
+pub fn bottom_left_hit(decl: tui.engine.Decl, laid: tui.engine.Laid, labels: NotchText) -> FieldsetHit {
+    match find_keyed_node(decl, labels.key) {
+        .Some(node) => compute_border_layout(decl, laid, node, true, labels.hotkey, labels.left, labels.right).left_hit,
         .None => FieldsetHit.empty(),
     }
 }
 
 /// Computes the hit rect for the canonical bottom-left `? help` notch on keyed node `key`.
 pub fn help_notch_hit(decl: tui.engine.Decl, laid: tui.engine.Laid, key: str) -> FieldsetHit {
-    bottom_left_hit(decl, laid, key, "?", " help", "")
+    bottom_left_hit(decl, laid, NotchText { key: key.clone(), hotkey: "?", left: " help", right: "" })
 }

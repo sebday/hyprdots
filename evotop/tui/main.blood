@@ -198,8 +198,8 @@ pub fn run_tui() -> u8 needs {
     std.sys.Process.ignore_sigpipe()
     let p = evotop_paths.load()
     let cfg = evotop_config.load(p)
-    let pal = evotui.load_live_palette(p.home)
-    let state = new_state(p.home, p.socket_path, pal)
+    let pal = if p.home.len() == 0u64 { default_palette() } else { evotui.load_live_palette(p.home) }
+    let state = new_state(p.home, p.socket_path, move pal)
     state.interval_ms = cfg.interval_ms
     state.history_len = cfg.history_len
     state.disk_warn_pct = cfg.disk_warn_pct
@@ -211,11 +211,9 @@ pub fn run_tui() -> u8 needs {
     state.clock_hms = format_hms_local()
 
     // Pre-populate configured hosts as Connecting so fleet strip renders immediately
-    let hi: u64 = 0u64
-    while hi < cfg.hosts.len() {
+    for hi in 0u64..cfg.hosts.len() {
         let hc = cfg.hosts[hi]
         state.hosts.push(HostSlot.empty(hc.id, hc.label, hc.kind == evotop_config.HostKind.Ssh, cfg.history_len))
-        hi += 1u64
     }
 
     let run_cfg = tui.RunConfig {
@@ -259,10 +257,8 @@ pub fn run_tui() -> u8 needs {
     let sock_for_worker = state.socket_path.clone()
 
     let scratch_vec: Vec<u8> = Vec.with_capacity<u8>(4096u64)
-    let si: u64 = 0u64
-    while si < 4096u64 {
+    for si in 0u64..4096u64 {
         scratch_vec.push(0u8)
-        si += 1u64
     }
     let empty_bytes: Vec<u8> = []
     let events: Vec<terminal.Event> = Vec.with_capacity<terminal.Event>(32u64)
@@ -349,8 +345,7 @@ pub fn run_tui() -> u8 needs {
                 rt.step_bytes(empty_bytes.view_of(), now_after, mut events)
             }
 
-            let ei: u64 = 0u64
-            while ei < events.len() {
+            for ei in 0u64..events.len() {
                 let ev = events[ei]
                 match rt.route_event(ev) {
                     .Some(msg_ix) => {
@@ -389,7 +384,6 @@ pub fn run_tui() -> u8 needs {
                         }
                     },
                 }
-                ei += 1u64
             }
             rt.compact_rx()
 

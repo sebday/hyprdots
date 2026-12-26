@@ -68,16 +68,16 @@ test "widgets helpers: superscript, truncate_width, meter_bar, spinner, braille,
 test "ThemeWatcher opens, drains, re-arms without leaking wd, and closes cleanly" {
     provide { std.sys.Host, sys.SysHost } {
         let dir = "/tmp/evotui-watcher-test"
-        let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
         let tw = ThemeWatcher.open_dirs(dir, dir, dir, [])
         defer tw.close()
         assert tw.is_open()
         assert tw.raw_fd() >= 0
         let _ = tw.drain_and_rearm()
         let fpath = "${dir}/colors.toml"
-        let _ = try { std.sys.write_text(fpath, "background = \"#111111\"\n")?; true } catch { _ => false }
+        let _ = try { std.sys.write_text(fpath, "background = \"#111111\"\n")?; true } catch { std.sys.IoError { .. } => false }
         let evs = tw.drain_and_rearm()
         assert evs >= 1
-        let _ = try { std.sys.Fs.remove(fpath)?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.remove(fpath)?; true } catch { std.sys.IoError { .. } => false }
     }
 }

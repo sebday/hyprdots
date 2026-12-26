@@ -206,11 +206,11 @@ pub fn mark_pushing(mut s: GhTuiState, path: str, now_ns: i64) -> bool {
 }
 
 /// Live message dispatcher including non-blocking commit/push, lazygit/xdg-open, and background refresh.
-pub fn apply_msg(mut s: GhTuiState, move msg: Msg) -> tui.Action needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+pub fn apply_msg(mut s: GhTuiState, move msg: Msg) -> tui.Action needs { std.sys.Env, std.sys.Process, std.sys.Clock } {
     match msg {
         Msg.CommitRepo { path } => {
             let now = std.sys.Clock.wall().ns
-            if mark_committing(mut s, path.clone(), now) {
+            if mark_committing(mut s, path, now) {
                 spawn_commit_repos(s.paths.evoshell_root, [path])
                 return tui.Action.Redraw
             }
@@ -246,7 +246,7 @@ pub fn apply_msg(mut s: GhTuiState, move msg: Msg) -> tui.Action needs { std.sys
         },
         Msg.PushRepo { path } => {
             let now = std.sys.Clock.wall().ns
-            if mark_pushing(mut s, path.clone(), now) {
+            if mark_pushing(mut s, path, now) {
                 spawn_push_repos(s.paths.evoshell_root, [path])
                 return tui.Action.Redraw
             }
@@ -341,7 +341,7 @@ priv fn dispatch_live_msg(
     mut state: GhTuiState,
     rt: tui.Runtime<Msg>,
     move msg: Msg,
-) -> tui.Action needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+) -> tui.Action needs { std.sys.Env, std.sys.Process, std.sys.Clock } {
     match msg {
         Msg.ScrollBy { delta } => apply_scroll_by(mut state, delta, max_scroll_y(rt.view.decl, rt.laid)),
         Msg.StepRepo { delta } => {

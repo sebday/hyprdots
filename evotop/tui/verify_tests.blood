@@ -29,7 +29,7 @@ priv fn make_sample_proc(
 }
 
 priv fn make_fixture_host(id: str, label: str, cpu_pct: f64, with_gpu: bool) -> HostSlot {
-    let hs = HostSlot.empty(id.clone(), label.clone(), id != "workstation", 180u64)
+    let hs = HostSlot.empty(id, label, id != "workstation", 180u64)
     hs.status = evotop_model.HostStatus.Online
     hs.sample.hostname = label.clone()
     hs.sample.arch = if id == "armbox" { "aarch64" } else { "x86_64" }
@@ -124,14 +124,12 @@ priv fn make_fixture_host(id: str, label: str, cpu_pct: f64, with_gpu: bool) -> 
     ]
 
     // Seed history so Braille charts paint non-trivial data
-    let k: u64 = 0u64
-    while k < 30u64 {
+    for k in 0u64..30u64 {
         let wave = ((k % 10u64).to_f64()) * 5.0
         hs.history.cpu_total.push(evotop_model.clamp_pct(cpu_pct * 0.6 + wave))
         hs.history.cpu_lower.push(evotop_model.clamp_pct(15.0 + wave * 0.8))
         hs.history.net_rx.push(524288.0 + wave * 120000.0)
         hs.history.net_tx.push(131072.0 + wave * 40000.0)
-        k += 1u64
     }
     hs.sample_count = 30u64
     hs
@@ -139,7 +137,7 @@ priv fn make_fixture_host(id: str, label: str, cpu_pct: f64, with_gpu: bool) -> 
 
 priv fn make_fixture_state() -> AppState {
     let pal = default_palette()
-    let s = new_state("/tmp", "/tmp/evotop.sock", pal)
+    let s = new_state("/tmp", "/tmp/evotop.sock", move pal)
     s.daemon_connected = true
     s.clock_hms = "12:34:56"
     s.hosts = [
@@ -344,12 +342,10 @@ test "state: sorting, reverse, filtering, tree mode, and detail card" {
     assert(s.tree)
     let tree_rows = active_proc_rows(s)
     let found_child = false
-    let ti: u64 = 0u64
-    while ti < tree_rows.len() {
+    for ti in 0u64..tree_rows.len() {
         if tree_rows[ti].row.name == "zsh" && tree_rows[ti].depth >= 1u32 {
             found_child = true
         }
-        ti += 1u64
     }
     assert(found_child)
     let tree_text = render_snapshot(mut s, 140u16, 40u16)
@@ -431,7 +427,7 @@ test "theme: parse_hex_rgb zero-alloc and parse_colors_toml strips inline commen
     assert(zero_alloc_parse_hex_check("#89b4fa # long inline comment exceeding sso").is_none())
 
     let base = default_palette()
-    let parsed = evotui.parse_colors_toml("accent = \"#ff00aa\" # catppuccin comment exceeding 23 bytes\n", base)
+    let parsed = evotui.parse_colors_toml("accent = \"#ff00aa\" # catppuccin comment exceeding 23 bytes\n", base.clone())
     assert(parsed != base)
     let (r, g, b) = evotui.color_rgb(parsed.accent)
     assert(r == 0xffu8 && g == 0x00u8 && b == 0xaau8)
@@ -528,8 +524,7 @@ test "polish: cpu bottom-right Load notch, net full-width chart + bottom-right s
     let net_bot_y = net_area.y.to_u64() + net_area.h.to_u64() - 1u64
     let found_dn_cyan = false
     let found_up_orange = false
-    let nx = net_area.x.to_u64()
-    while nx < net_area.x.to_u64() + net_area.w.to_u64() {
+    for nx in net_area.x.to_u64()..net_area.x.to_u64() + net_area.w.to_u64() {
         let cell_ch = terminal.cell_text(rt.grid, nx, net_bot_y)
         let cell_fg = terminal.cell_style(rt.grid, nx, net_bot_y).fg
         if cell_ch == "▼" && cell_fg == s.pal.cyan.to_term() {
@@ -538,7 +533,6 @@ test "polish: cpu bottom-right Load notch, net full-width chart + bottom-right s
         if cell_ch == "▲" && cell_fg == s.pal.orange.to_term() {
             found_up_orange = true
         }
-        nx += 1u64
     }
     assert(found_dn_cyan)
     assert(found_up_orange)

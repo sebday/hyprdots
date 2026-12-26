@@ -1,6 +1,6 @@
 # EvoShell
 
-My Hyprland desktop shell, themes, personal Arch/Hyprland/terminal/editor dotfiles, machine bootstrapper (`.install/`), and native [Blood](https://github.com/anomalyco/blood) (`v0.0.21`) desktop apps.
+My Hyprland desktop shell, themes, personal Arch/Hyprland/terminal/editor dotfiles, machine bootstrapper (`.install/`), and native [Blood](https://github.com/anomalyco/blood) (`v0.0.22`) desktop apps.
 
 Massive thanks to [Vaxry](https://blog.vaxry.net/) for reigniting my long-time love for [tinkering](https://sebday.dev/2025/07/18-desktop-appreciation/) with my desktop.
 
@@ -56,7 +56,7 @@ The companion `webthemes` extension themes websites in Brave to the system colou
 
 ### Requirements
 
-- [Blood](https://github.com/anomalyco/blood) `v0.0.21+` on `PATH`
+- [Blood](https://github.com/anomalyco/blood) `v0.0.22+` on `PATH`
 - Clang 19+, `jq`, `pass`, Hyprland
 - `mise` and `gh` (`gh` comes from mise; the GitHub panel uses it)
 - `wgpu-native` v29 installed in `/usr/local` and a Vulkan driver for GPU apps (`evobar`, `evo-overlays`)

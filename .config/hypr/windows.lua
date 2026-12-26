@@ -136,6 +136,21 @@ hl.window_rule({
 	match = { class = "^(evo\\.github|evogithub)$" },
 	float = true,
 	no_anim = true,
+	size = { 540, 520 },
+	move = { "min(max(cursor_x - window_w * 0.5, 12), monitor_w - window_w - 12)", "monitor_h - window_h - 44" },
+})
+
+-- Shared Ghostty instance (quake console) opens GitHub as a normal window.
+-- Class stays com.mitchellh.ghostty; the title is what marks the popout.
+hl.window_rule({
+	name = "evogithub-tui-popout-shared",
+	match = {
+		class = "^com\\.mitchellh\\.ghostty$",
+		title = "^GitHub$",
+	},
+	float = true,
+	no_anim = true,
+	size = { 540, 520 },
 	move = { "min(max(cursor_x - window_w * 0.5, 12), monitor_w - window_w - 12)", "monitor_h - window_h - 44" },
 })
 
@@ -329,7 +344,15 @@ local function is_evogithub_window(win)
 		return false
 	end
 	local class = win.class or win.initial_class or ""
-	return class == "evo.github" or class == "evogithub"
+	if class == "evo.github" or class == "evogithub" then
+		return true
+	end
+	if class ~= "com.mitchellh.ghostty" then
+		return false
+	end
+	local title = win.title or ""
+	local initial = win.initial_title or win.initialTitle or ""
+	return title == "GitHub" or initial == "GitHub"
 end
 
 local function window_addr(win)
@@ -425,8 +448,8 @@ local function on_evogithub_closed(win)
 	end
 end
 
-for _, win in ipairs(hl.get_windows({ class = "^(evo\\.github|evogithub)$" }) or {}) do
-	if win and win.mapped and win.floating then
+for _, win in ipairs(hl.get_windows() or {}) do
+	if win and win.mapped and win.floating and is_evogithub_window(win) then
 		evogithub_popout_addr = window_addr(win)
 		break
 	end

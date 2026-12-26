@@ -191,22 +191,32 @@ pub fn run_stdin(program: str, args: Vec<str>, stdin_data: [u8], limit: u64) -> 
 }
 
 pub fn spawn_detached(program: str, args: Vec<str>) needs { std.sys.Process } {
-    let cmd = std.sys.command("bash")
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, "setsid \"$@\" >/dev/null 2>&1 </dev/null &")
-    std.sys.arg(mut cmd, "_")
-    std.sys.arg(mut cmd, program)
+    let cmd = std.sys.command(program)
     for a in args {
         std.sys.arg(mut cmd, a)
     }
-    cmd.stdout = std.sys.Stream.Null
-    cmd.stderr = std.sys.Stream.Null
-    cmd.timeout_ns = 3000000000u64
-    let _ = try {
-        let _ = std.sys.run_bytes(cmd, 1024u64)?
-        true
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child_opt: Option<std.sys.IoChild> = try {
+        Option.Some(std.sys.spawn_io(cmd, opts)?)
     } catch {
-        std.sys.IoError { .. } => false,
+        std.sys.IoError { .. } => .None,
+    }
+    match move child_opt {
+        .None => {},
+        .Some(child) => match move std.sys.IoChild.detach(move child) {
+            .Ok(_) => {},
+            .Err(de) => {
+                let std.sys.IoDetachError { child: ch2, error: _ } = move de
+                std.sys.IoChild.abort(move ch2)
+            },
+        },
     }
 }
 

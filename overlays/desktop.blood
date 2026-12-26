@@ -40,13 +40,9 @@ pub fn NotifQueue.push(mut q: NotifQueue, move toast: NotifToast) -> bool {
     }
     q.items.push(move toast)
     // Keep strictly bounded to NOTIF_MAX_VISIBLE newest toasts
-    while q.items.len() > NOTIF_MAX_VISIBLE {
-        let _ = try {
-            let _ = q.items.remove(0u64)?
-            true
-        } catch {
-            std.NotFound { .. } => false,
-        }
+    if q.items.len() > NOTIF_MAX_VISIBLE {
+        let drop_n = q.items.len() - NOTIF_MAX_VISIBLE
+        q.items = q.items.slice(drop_n, q.items.len())
     }
     q.rev = q.rev.wrapping_add(1u64)
     true
@@ -124,11 +120,9 @@ priv fn notif_window_size(q: NotifQueue) -> (f32, f32) {
     let n = q.items.len()
     if n == 0u64 { return (400.0, 72.0) }
     let h: f32 = 0.0
-    let i: u64 = 0u64
-    while i < n {
+    for i in 0u64..n {
         h += if q.items[i].body.len() > 0u64 { 92.0 } else { 66.0 }
         if i + 1u64 < n { h += theme.CARD_GAP }
-        i += 1u64
     }
     (400.0, h + theme.SPACE_XS)
 }
@@ -136,8 +130,7 @@ priv fn notif_window_size(q: NotifQueue) -> (f32, f32) {
 priv fn draw_notifications(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
     v.col("ntf_stack", ui.Box { w: .Fill, h: .Fill, gap: theme.CARD_GAP, justify: .End }) { mut v =>
-        let i: u64 = 0u64
-        while i < s.notifs.items.len() {
+        for i in 0u64..s.notifs.items.len() {
             let it = s.notifs.items[i]
             let b_col = if it.urgency >= 2 { p.urgent } else if it.urgency == 0 { p.divider } else { p.accent }
             let base_card = theme.overlay_card_style(p, b_col)
@@ -169,7 +162,6 @@ priv fn draw_notifications(s: OverlayUiState, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            i += 1u64
         }
     }
 }
@@ -183,6 +175,7 @@ pub struct WallpaperSlot {
     pub img: Option<ui.ImageId>,
 }
 
+@derive(Copy)
 pub struct WallpaperDrawCtx {
     pub bg: ui.Color,
     pub w: f32,

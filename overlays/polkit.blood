@@ -40,13 +40,11 @@ pub fn PolkitPromptState.wipe_password(mut p: PolkitPromptState) {
 
 pub fn PolkitPromptState.push_password_text(mut p: PolkitPromptState, chunk: str) -> bool {
     if chunk.len() == 0u64 { return false }
-    let i: u64 = 0u64
-    while i < chunk.len() {
+    for i in 0u64..chunk.len() {
         let b = chunk.byte(i)
         if b < 32u8 || b == 127u8 {
             return false
         }
-        i += 1u64
     }
     p.password.push_str(chunk)
     true
@@ -63,23 +61,19 @@ pub fn PolkitPromptState.pop_password_char(mut p: PolkitPromptState) {
 
 pub fn PolkitPromptState.password_char_count(p: PolkitPromptState) -> u64 {
     let count: u64 = 0u64
-    let i: u64 = 0u64
     let n = p.password.len()
-    while i < n {
+    for i in 0u64..n {
         if (p.password.byte(i) & 0xC0u8) != 0x80u8 {
             count += 1u64
         }
-        i += 1u64
     }
     count
 }
 
 priv fn polkit_basename(p: str) -> str {
     let last_slash: i64 = -1
-    let i: u64 = 0u64
-    while i < p.len() {
+    for i in 0u64..p.len() {
         if p.byte(i) == 47u8 { last_slash = i.to_i64() }
-        i += 1u64
     }
     if last_slash >= 0 && (last_slash.to_u64() + 1u64) < p.len() {
         let tail: view str = p[last_slash.to_u64() + 1u64..p.len()]
@@ -90,14 +84,12 @@ priv fn polkit_basename(p: str) -> str {
 }
 
 priv fn polkit_split_first_space(s: str) -> (str, str) {
-    let i: u64 = 0u64
-    while i < s.len() {
+    for i in 0u64..s.len() {
         if s.byte(i) == 32u8 {
             let head: view str = s[0u64..i]
             let rest: view str = s[i + 1u64..s.len()]
             return (head.to_owned(), rest.trim())
         }
-        i += 1u64
     }
     (s.clone(), "")
 }
@@ -139,10 +131,8 @@ priv fn polkit_window_size() -> (f32, f32) {
 priv fn mask_password_dots(n: u64) -> str {
     let out = ""
     let cap = if n > 32u64 { 32u64 } else { n }
-    let i: u64 = 0u64
-    while i < cap {
+    for i in 0u64..cap {
         out.push("●")
-        i += 1u64
     }
     out
 }
@@ -151,22 +141,21 @@ priv fn draw_polkit(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
     let has_err = s.polkit.error.len() > 0u64
     let border_col = if has_err { p.urgent } else { p.accent }
-    let card_st = v.style(theme.overlay_card_style(p, border_col))
-    v.col("pk_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: theme.SECTION_GAP }) { mut v =>
+    v.col("pk_card", ui.Box { style: v.style(theme.overlay_card_style(p, border_col)), w: .Fill, h: .Fill, gap: theme.SECTION_GAP }) { mut v =>
         let show_expected = s.polkit.expected_label.len() > 0u64 && polkit_expected_matches(s.polkit.expected_program, s.polkit.program, s.polkit.command_line)
         let heading = if show_expected {
             s.polkit.expected_label.clone()
         } else {
             "Authentication Required"
         }
-        theme.panel_header_left<Msg>(mut v, "pk_hdr", "󰌾", heading, "User: ${s.polkit.user}", p)
+        theme.panel_header_left<Msg>(mut v, theme.HeaderLeftText { key: "pk_hdr", icon: "󰌾", title: heading, subtitle: "User: ${s.polkit.user}" }, p)
         v.text("pk_msg", theme.truncate_utf8(s.polkit.message, 90u64), v.style(theme.muted_style(p, theme.TYPE_BODY)))
 
         // Masked password box
         let pw_chars = s.polkit.password_char_count()
         let pw_dots = if pw_chars > 0u64 { mask_password_dots(pw_chars) } else { "" }
         let err_txt = if has_err { theme.truncate_utf8(s.polkit.error, 42u64) } else { "" }
-        theme.text_input_box<Msg>(mut v, "pk_in", "", pw_dots, "Enter password…", err_txt, 42.0, border_col, p)
+        theme.text_input_box<Msg>(mut v, theme.TextInputText { key: "pk_in", icon: "", text: pw_dots, placeholder: "Enter password…", error: err_txt }, 42.0, border_col, p)
 
         v.row("pk_foot", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.text("pk_hint", "Enter to authorize · Esc to cancel", v.style(theme.muted_style(p, theme.TYPE_BODY)))

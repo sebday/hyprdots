@@ -348,10 +348,8 @@ pub fn pad_right(s: str, width: u64) -> str {
     let b = std.text.Builder.with_capacity(t.len() + (width - w))
     b.push_str(t)
     let rem = width - w
-    let i: u64 = 0u64
-    while i < rem {
+    for i in 0u64..rem {
         b.push_str(" ")
-        i += 1u64
     }
     b.finish()
 }
@@ -363,10 +361,8 @@ pub fn pad_left(s: str, width: u64) -> str {
     if w >= width { return t }
     let b = std.text.Builder.with_capacity(t.len() + (width - w))
     let rem = width - w
-    let i: u64 = 0u64
-    while i < rem {
+    for i in 0u64..rem {
         b.push_str(" ")
-        i += 1u64
     }
     b.push_str(t)
     b.finish()
@@ -469,10 +465,8 @@ pub fn tail_fit_utf8(s: str, max_cols: u64) -> str {
     }
     let b = std.text.Builder.with_capacity(s.len())
     b.push_str("…")
-    let i = start
-    while i < chars.len() {
+    for i in start..chars.len() {
         b.push_char(chars[i])
-        i += 1u64
     }
     b.finish()
 }
@@ -912,8 +906,7 @@ pub fn tag_push_paste(mut s: Model, text: str) -> bool {
 
 pub fn apply_saved_tags_local(mut s: Model) {
     let saved_path = s.tag_path.clone()
-    let i: u64 = 0u64
-    while i < s.tracks.len() {
+    for i in 0u64..s.tracks.len() {
         if s.tracks[i].path == saved_path {
             s.tracks[i].title = s.tag_title.clone()
             s.tracks[i].artist = s.tag_artist.clone()
@@ -922,7 +915,6 @@ pub fn apply_saved_tags_local(mut s: Model) {
             s.tracks[i].year = s.tag_year.clone()
             s.tracks[i].label = s.tag_label.clone()
         }
-        i += 1u64
     }
     if s.path.len() > 0u64 && s.path == saved_path {
         if s.tag_title.len() > 0u64 {

@@ -121,7 +121,7 @@ pub struct AppState {
     pub pending_rpcs: Vec<PendingRpc>,
 }
 
-pub fn new_state(home: str, socket_path: str, pal: evotui.TuiPalette) -> AppState {
+pub fn new_state(home: str, socket_path: str, move pal: evotui.TuiPalette) -> AppState {
     AppState {
         home: home.clone(),
         socket_path: socket_path.clone(),
@@ -195,12 +195,10 @@ pub fn active_proc_rows(s: AppState) -> Vec<evotop_model.DisplayProc> {
 pub fn selected_proc_index(s: AppState, rows: Vec<evotop_model.DisplayProc>) -> u64 {
     if rows.len() == 0u64 { return 0u64 }
     if s.selected_pid > 0 {
-        let i: u64 = 0u64
-        while i < rows.len() {
+        for i in 0u64..rows.len() {
             if rows[i].row.pid == s.selected_pid {
                 return i
             }
-            i += 1u64
         }
     }
     if s.selected_idx < 0 { 0u64 }
@@ -237,11 +235,11 @@ priv fn cursor_status(c: std.json.Cursor) -> evotop_model.HostStatus {
     if st == "online" { return evotop_model.HostStatus.Online }
     if st == "reconnecting" {
         let att = try { c.u64_or("attempt", 1u64)? } catch { std.json.Bad { .. } => 1u64 }
-        let err = try { c.str_or("error", "")? } catch { std.json.Bad { .. } => "" }
+        let err = ((try { Option.Some(c.str_or("error", "")?) } catch { std.json.Bad { .. } => .None }) ?? "")
         return evotop_model.HostStatus.Reconnecting { attempt: att.to_u32(), error: err }
     }
     if st == "offline" {
-        let err = try { c.str_or("error", "")? } catch { std.json.Bad { .. } => "" }
+        let err = ((try { Option.Some(c.str_or("error", "")?) } catch { std.json.Bad { .. } => .None }) ?? "")
         return evotop_model.HostStatus.Offline { error: err }
     }
     evotop_model.HostStatus.Connecting
@@ -277,7 +275,7 @@ priv fn apply_snapshot_cursor(mut s: AppState, data: std.json.Cursor, now_ns: i6
                     .None => "host",
                 }
                 let label = match cfg_opt {
-                    .Some(co) => try { co.str_or("label", id.clone())? } catch { std.json.Bad { .. } => id.clone() },
+                    .Some(co) => try { co.str_or("label", id)? } catch { std.json.Bad { .. } => id.clone() },
                     .None => id.clone(),
                 }
                 let kind = match cfg_opt {
@@ -323,7 +321,7 @@ priv fn apply_snapshot_cursor(mut s: AppState, data: std.json.Cursor, now_ns: i6
                             .Some(rc) => { hist.net_tx = cursor_ring(rc, hist.cap) },
                             .None => {},
                         }
-                        hist.tracked_iface = try { ho.str_or("tracked_iface", "")? } catch { std.json.Bad { .. } => "" }
+                        hist.tracked_iface = ((try { Option.Some(ho.str_or("tracked_iface", "")?) } catch { std.json.Bad { .. } => .None }) ?? "")
                         match opt_field_quiet(ho, "cores") {
                             .Some(carr) => {
                                 let ccur = carr
@@ -418,7 +416,7 @@ pub fn apply_daemon_line(mut s: AppState, line: str, now_ns: i64) -> bool {
     }
     if ev == "action" {
         let ok = try { data.bool_or("ok", false)? } catch { std.json.Bad { .. } => false }
-        let msg = try { data.str_or("message", "")? } catch { std.json.Bad { .. } => "" }
+        let msg = ((try { Option.Some(data.str_or("message", "")?) } catch { std.json.Bad { .. } => .None }) ?? "")
         s.toast_text = msg
         s.toast_ok = ok
         s.toast_until_ns = now_ns + 4500000000
@@ -435,10 +433,8 @@ pub fn apply_daemon_line(mut s: AppState, line: str, now_ns: i64) -> bool {
 priv fn step_interval_ms(cur: u64, delta: i32) -> u64 {
     let presets: Vec<u64> = [500u64, 1000u64, 2000u64, 3000u64, 5000u64]
     let idx: i64 = 2
-    let i: u64 = 0u64
-    while i < presets.len() {
+    for i in 0u64..presets.len() {
         if presets[i] >= cur { idx = i.to_i64(); break }
-        i += 1u64
     }
     let next = idx + delta.to_i64()
     let cl = if next < 0 { 0u64 } else if next.to_u64() >= presets.len() { presets.len() - 1u64 } else { next.to_u64() }
@@ -673,8 +669,7 @@ pub fn apply_msg(mut s: AppState, move msg: Msg, now_ns: i64) -> bool {
         },
         .SelectProcRow { pid } => {
             ensure_proc_cache(mut s)
-            let i: u64 = 0u64
-            while i < s.cached_procs.len() {
+            for i in 0u64..s.cached_procs.len() {
                 if s.cached_procs[i].row.pid == pid {
                     if s.selected_pid == pid {
                         s.show_proc_detail = !s.show_proc_detail
@@ -685,7 +680,6 @@ pub fn apply_msg(mut s: AppState, move msg: Msg, now_ns: i64) -> bool {
                     }
                     return true
                 }
-                i += 1u64
             }
             expired
         },

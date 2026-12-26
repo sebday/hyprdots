@@ -48,10 +48,8 @@ pub linear struct ConnPool {
 
 pub fn ConnPool.new() -> ConnPool {
     let slots = Vec.new_linear<Option<Conn>>()
-    let i: u64 = 0u64
-    while i < MAX_CONNS {
+    for i in 0u64..MAX_CONNS {
         slots.push_linear(Option.None)
-        i += 1u64
     }
     ConnPool { slots: move slots, live_count: 0u64 }
 }
@@ -67,8 +65,7 @@ priv fn ConnPool.alloc_slot(mut p: ConnPool, move c: Conn) -> Option<u64> {
         let _ = std.os.into_raw(move fd)
         return .None
     }
-    let i: u64 = 0u64
-    while i < p.slots.len() {
+    for i in 0u64..p.slots.len() {
         if p.slots[i].is_none() {
             let prev = std.mem.replace(mut p.slots[i], Option.Some(move c))
             match move prev {
@@ -81,7 +78,6 @@ priv fn ConnPool.alloc_slot(mut p: ConnPool, move c: Conn) -> Option<u64> {
             p.live_count += 1u64
             return .Some(i)
         }
-        i += 1u64
     }
     let Conn { fd, .. } = move c
     let _ = std.os.into_raw(move fd)
@@ -130,8 +126,7 @@ pub struct Server {
 
 pub fn Server.new(cfg: evotop_config.AppConfig) -> Server {
     let hosts: Vec<HostSlot> = []
-    let i: u64 = 0u64
-    while i < cfg.hosts.len() {
+    for i in 0u64..cfg.hosts.len() {
         let hc = cfg.hosts[i]
         hosts.push(HostSlot {
             cfg: hc.clone(),
@@ -140,7 +135,6 @@ pub fn Server.new(cfg: evotop_config.AppConfig) -> Server {
             history: evotop_model.HostHistory.new(cfg.history_len),
             sample_count: 0u64,
         })
-        i += 1u64
     }
     Server {
         cfg: cfg.clone(),
@@ -182,10 +176,8 @@ priv fn host_history_json(h: evotop_model.HostHistory) -> std.json.Value {
     o.push("net_tx", evotop_collector.ring_to_json(h.net_tx))
     o.push("tracked_iface", std.json.Value.Str(h.tracked_iface.clone()))
     let cores_arr: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(h.cores.len())
-    let i: u64 = 0u64
-    while i < h.cores.len() {
+    for i in 0u64..h.cores.len() {
         cores_arr.push(evotop_collector.ring_to_json(h.cores[i]))
-        i += 1u64
     }
     o.push("cores", std.json.Value.List { items: cores_arr.items })
     o.finish()
@@ -213,8 +205,7 @@ pub fn build_snapshot_json(s: Server, include_history: bool) -> std.json.Value {
     o.push("proc_per_core", std.json.Value.Bool(s.cfg.proc_per_core))
 
     let arr: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(s.hosts.len())
-    let i: u64 = 0u64
-    while i < s.hosts.len() {
+    for i in 0u64..s.hosts.len() {
         let hs = s.hosts[i]
         let (st_str, att, err) = status_to_json(hs.status)
         let ho = std.json.object()
@@ -228,7 +219,6 @@ pub fn build_snapshot_json(s: Server, include_history: bool) -> std.json.Value {
             ho.push("history", host_history_json(hs.history))
         }
         arr.push(ho.finish())
-        i += 1u64
     }
     o.push("hosts", std.json.Value.List { items: arr.items })
     o.finish()
@@ -268,12 +258,10 @@ priv fn resolve_host_idx(s: Server, params: std.json.Value) -> Option<u64> {
     }
     let name = param_str(params, "host")
     if name.len() > 0u64 {
-        let i: u64 = 0u64
-        while i < s.hosts.len() {
+        for i in 0u64..s.hosts.len() {
             if s.hosts[i].cfg.id == name || s.hosts[i].cfg.label == name {
                 return .Some(i)
             }
-            i += 1u64
         }
     }
     .None
@@ -388,10 +376,8 @@ pub fn handle_rpc(mut s: Server, req: ipc.Request) -> RpcOutcome {
         }
         let ms = evotop_config.clamp_interval(raw_ms.to_u64())
         s.interval_ms = ms
-        let i: u64 = 0u64
-        while i < s.hosts.len() {
+        for i in 0u64..s.hosts.len() {
             s.pending_cmds.push((i, evotop_collector.HostCmd.SetInterval { ms }))
-            i += 1u64
         }
         let d = std.json.object()
         d.push("interval_ms", std.json.Value.from_u64(ms))
@@ -411,12 +397,10 @@ pub fn handle_rpc(mut s: Server, req: ipc.Request) -> RpcOutcome {
                 s.pending_cmds.push((hidx, evotop_collector.HostCmd.Reconnect))
             },
             .None => {
-                let i: u64 = 0u64
-                while i < s.hosts.len() {
+                for i in 0u64..s.hosts.len() {
                     if s.hosts[i].cfg.kind == evotop_config.HostKind.Ssh {
                         s.pending_cmds.push((i, evotop_collector.HostCmd.Reconnect))
                     }
-                    i += 1u64
                 }
             },
         }
@@ -495,8 +479,7 @@ priv fn flush_conn(mut poll: std.sys.Poller, slot_idx: u64, mut c: Conn) -> bool
 }
 
 priv fn broadcast_raw_line(mut conns: ConnPool, mut poll: std.sys.Poller, line: str) needs { std.sys.Poll, std.sys.Net } {
-    let i: u64 = 0u64
-    while i < conns.slots.len() {
+    for i in 0u64..conns.slots.len() {
         match conns.take(i) {
             .Some(c) => {
                 if c.subscribed {
@@ -512,7 +495,6 @@ priv fn broadcast_raw_line(mut conns: ConnPool, mut poll: std.sys.Poller, line: 
             },
             .None => {},
         }
-        i += 1u64
     }
 }
 
@@ -566,7 +548,7 @@ priv fn accept_all(mut conns: ConnPool, mut poll: std.sys.Poller, listener: std.
     }
 }
 
-pub fn on_client(
+priv fn on_client(
     mut s: Server,
     mut conns: ConnPool,
     mut poll: std.sys.Poller,
@@ -753,12 +735,10 @@ priv fn apply_collector_event(
 
 priv fn parent_dir(path: str) -> str {
     let slash: i64 = -1
-    let i: u64 = 0u64
-    while i < path.len() {
+    for i in 0u64..path.len() {
         if path.byte(i) == 47u8 {
             slash = i.to_i64()
         }
-        i += 1u64
     }
     if slash <= 0 { return "" }
     path[0..slash.to_u64()].clone()
@@ -888,15 +868,13 @@ pub fn serve(p: evotop_paths.Paths, cfg: evotop_config.AppConfig) -> u8 needs {
     let evt_ch = std.sync.Channel.new<evotop_collector.CollectorEvent>(evt_cap)
     let boot_ch = std.sync.Channel.new<evotop_collector.WorkerBoot>(boot_cap)
     let init_queues: Vec<Vec<evotop_collector.HostCmd>> = []
-    let qi: u64 = 0u64
-    while qi < cfg.hosts.len() {
+    for qi in 0u64..cfg.hosts.len() {
         init_queues.push([])
         let _ = boot_ch.try_send(evotop_collector.WorkerBoot {
             host_idx: qi,
             host: cfg.hosts[qi].clone(),
             interval_ms: cfg.interval_ms,
         })
-        qi += 1u64
     }
     let cmd_queues = std.sync.Mutex.new(move init_queues)
     let stop_flag = std.sync.Atomic.new(false)
@@ -907,13 +885,11 @@ pub fn serve(p: evotop_paths.Paths, cfg: evotop_config.AppConfig) -> u8 needs {
 
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        let wi: u64 = 0u64
-        while wi < cfg.hosts.len() {
+        for wi in 0u64..cfg.hosts.len() {
             let t = fork {
                 evotop_collector.run_worker_from_boot(boot_ch, cmd_queues, stop_flag, evt_ch, wake_sig)
             }
             workers.push_linear(move t)
-            wi += 1u64
         }
 
         let ready = Vec.with_capacity<std.sys.PollEvent>(64u64)
@@ -934,8 +910,7 @@ pub fn serve(p: evotop_paths.Paths, cfg: evotop_config.AppConfig) -> u8 needs {
             if wait_res < 0 {
                 break
             }
-            let ri: u64 = 0u64
-            while ri < ready.len() {
+            for ri in 0u64..ready.len() {
                 let ev = ready[ri]
                 if ev.token.raw == TOKEN_LISTENER {
                     accept_all(mut conns, mut poll, listener)
@@ -950,7 +925,6 @@ pub fn serve(p: evotop_paths.Paths, cfg: evotop_config.AppConfig) -> u8 needs {
                     let slot_idx = ev.token.raw - CLIENT_TOKEN_BASE
                     on_client(mut srv, mut conns, mut poll, slot_idx, ev.writable, ev.hangup, ev.error)
                 }
-                ri += 1u64
             }
 
             // Drain all collector events and broadcast to subscribers
@@ -965,13 +939,11 @@ pub fn serve(p: evotop_paths.Paths, cfg: evotop_config.AppConfig) -> u8 needs {
             let pending = std.mem.replace(mut srv.pending_cmds, [])
             if pending.len() > 0u64 {
                 cmd_queues.with { mut qs =>
-                    let pi: u64 = 0u64
-                    while pi < pending.len() {
+                    for pi in 0u64..pending.len() {
                         let (tidx, hc) = pending[pi]
                         if tidx < qs.len() {
                             qs[tidx].push(move hc)
                         }
-                        pi += 1u64
                     }
                 }
             }

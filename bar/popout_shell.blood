@@ -89,8 +89,7 @@ pub fn popout_size_for(id: u8, s: BarState) -> (f32, f32) {
         let max_x: i64 = -1000000
         let max_y: i64 = -1000000
         let min_mh: i64 = 1000000
-        let i: u64 = 0u64
-        while i < s.monitors.len() {
+        for i in 0u64..s.monitors.len() {
             let mx = s.monitors[i].x
             let my = s.monitors[i].y
             let mw = s.monitors[i].logical_w
@@ -100,7 +99,6 @@ pub fn popout_size_for(id: u8, s: BarState) -> (f32, f32) {
             if mx + mw > max_x { max_x = mx + mw }
             if my + mh > max_y { max_y = my + mh }
             if mh > 0 && mh < min_mh { min_mh = mh }
-            i += 1u64
         }
         let sw = if max_x > min_x { (max_x - min_x).to_f32() } else { 2560.0 }
         let sh = if max_y > min_y { (max_y - min_y).to_f32() } else { 1440.0 }
@@ -190,7 +188,7 @@ pub fn measure_popout_size_live(id: u8, s: BarState, host_text: ui.engine.HostTe
             }
             (pw, fallback_h)
         },
-        .None => (pw, fallback_h),
+        .None => measure_popout_size(id, s),
     }
 }
 

@@ -49,11 +49,9 @@ priv fn paint_radar_overlay(mut c: ui.canvas.Ctx, radar: RadarSnapshot, has_img:
     if mpp > 0.0 {
         let ring_st = ui.canvas.StrokeStyle { width: theme.BORDER_THIN, ink: ui.Color.with_alpha(pal.fg, theme.ALPHA_ACTIVE) }
         let kms: Vec<f64> = [25000.0, 50000.0, 100000.0]
-        let ki: u64 = 0u64
-        while ki < kms.len() {
+        for ki in 0u64..kms.len() {
             let rad = (kms[ki] / mpp).to_f32()
             c.arc(ui.canvas.Pt { x: cx, y: cy }, rad, 0.0, 6.2831853, ring_st)
-            ki += 1u64
         }
     }
 
@@ -63,15 +61,13 @@ priv fn paint_radar_overlay(mut c: ui.canvas.Ctx, radar: RadarSnapshot, has_img:
 
     let town_lats: Vec<f64> = [52.9548, 52.6369, 52.4862, 53.3811]
     let town_lons: Vec<f64> = [-1.1505, -1.1398, -1.8904, -1.4701]
-    let ti: u64 = 0u64
-    while ti < town_lats.len() {
+    for ti in 0u64..town_lats.len() {
         let (tx, ty) = radar_project(town_lats[ti], town_lons[ti], radar.lat, radar.lon, w, h, radar.zoom)
         if tx >= 16.0 && tx <= w - 16.0 && ty >= 12.0 && ty <= h - 12.0 {
             let dot = ui.Color.with_alpha(pal.fg, 0.90)
             c.tri_solid(ui.canvas.Pt { x: tx - 2.0, y: ty - 2.0 }, ui.canvas.Pt { x: tx + 2.0, y: ty - 2.0 }, ui.canvas.Pt { x: tx + 2.0, y: ty + 2.0 }, dot, 0u32)
             c.tri_solid(ui.canvas.Pt { x: tx - 2.0, y: ty - 2.0 }, ui.canvas.Pt { x: tx + 2.0, y: ty + 2.0 }, ui.canvas.Pt { x: tx - 2.0, y: ty + 2.0 }, dot, 0u32)
         }
-        ti += 1u64
     }
     c.clear_clip()
 }
@@ -104,15 +100,15 @@ priv fn draw_weather_popout(mut v: ui.View<Msg>, s: BarState) {
                     v.row("r1", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
                         v.col("c1", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: theme.SPACE_XXS }) { mut v =>
                             v.text("l", loc_label, sub_hdr)
-                            theme.kpi_with_unit<Msg>(mut v, "v", cur_icon, temp_s, "°C", theme.SPACE_1, pal.blue)
+                            theme.kpi_with_unit<Msg>(mut v, theme.KpiUnitText { key: "v", icon: cur_icon, value: temp_s, unit: "°C" }, theme.SPACE_1, pal.blue)
                         }
                         v.col("c2", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: theme.SPACE_XXS }) { mut v =>
                             v.text("l", "Feels", sub_hdr)
-                            theme.kpi_with_unit<Msg>(mut v, "v", "", feels_s, "°C", theme.SPACE_1, pal.orange)
+                            theme.kpi_with_unit<Msg>(mut v, theme.KpiUnitText { key: "v", icon: "", value: feels_s, unit: "°C" }, theme.SPACE_1, pal.orange)
                         }
                         v.col("c3", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: theme.SPACE_XXS }) { mut v =>
                             v.text("l", "Wind", sub_hdr)
-                            theme.kpi_with_unit<Msg>(mut v, "v", "", wind_s, "km/h", theme.SPACE_3, pal.green)
+                            theme.kpi_with_unit<Msg>(mut v, theme.KpiUnitText { key: "v", icon: "", value: wind_s, unit: "km/h" }, theme.SPACE_3, pal.green)
                         }
                     }
                     v.row("r2", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
@@ -137,8 +133,7 @@ priv fn draw_weather_popout(mut v: ui.View<Msg>, s: BarState) {
         let fc_pad = ui.Insets { left: theme.SPACE_MD, top: theme.CARD_GAP, right: theme.SPACE_MD, bottom: theme.SPACE_SM, specified: true }
         let fc_frame_st = v.style(theme.fieldset_frame_style(pal, fc_pad, false))
         v.row("fc_row", ui.Box { w: .Fill, h: .Fixed(theme.STAT_BOX_H), gap: theme.CARD_GAP }) { mut v =>
-            let di: u64 = 0u64
-            while di < 3u64 {
+            for di in 0u64..3u64 {
                 let d_title = if di < s.weather.days.len() { s.weather.days[di].day_name.clone() } else { "---" }
                 let d_ic = if di < s.weather.days.len() { weather_icon(s.weather.days[di].weather_code, true) } else { "" }
                 let d_hi = if di < s.weather.days.len() { "${s.weather.days[di].max_c}°" } else { "--°" }
@@ -155,7 +150,6 @@ priv fn draw_weather_popout(mut v: ui.View<Msg>, s: BarState) {
                     }
                     theme.fieldset_legend<Msg>(mut v, d_title, pal)
                 }
-                di += 1u64
             }
         }
 
@@ -192,8 +186,7 @@ priv fn draw_weather_popout(mut v: ui.View<Msg>, s: BarState) {
                 let t_names: Vec<str> = ["Nottingham", "Leicester", "Birmingham", "Sheffield"]
                 let t_lats: Vec<f64> = [52.9548, 52.6369, 52.4862, 53.3811]
                 let t_lons: Vec<f64> = [-1.1505, -1.1398, -1.8904, -1.4701]
-                let ti: u64 = 0u64
-                while ti < t_names.len() {
+                for ti in 0u64..t_names.len() {
                     let (tx, ty) = radar_project(t_lats[ti], t_lons[ti], radar.lat, radar.lon, map_w, map_h, radar.zoom)
                     if tx >= 16.0 && tx <= map_w - 70.0 && ty >= 12.0 && ty <= map_h - 16.0 {
                         let lx = tx + 5.0
@@ -202,7 +195,6 @@ priv fn draw_weather_popout(mut v: ui.View<Msg>, s: BarState) {
                             v.text("n", t_names[ti].clone(), town_lbl_st)
                         }
                     }
-                    ti += 1u64
                 }
             }
         }
@@ -213,11 +205,9 @@ priv fn draw_weather_popout(mut v: ui.View<Msg>, s: BarState) {
 priv fn market_y_bounds(bars: Vec<OhlcBar>, is_btc: bool) -> (f64, f64, f64) {
     let lo: f64 = 1000000000.0
     let hi: f64 = 0.0
-    let i: u64 = 0u64
-    while i < bars.len() {
+    for i in 0u64..bars.len() {
         if bars[i].low < lo { lo = bars[i].low }
         if bars[i].high > hi { hi = bars[i].high }
-        i += 1u64
     }
     if hi <= 0.0 || hi < lo {
         return if is_btc { (30000.0, 70000.0, 10000.0) } else { (100.0, 180.0, 20.0) }
@@ -267,8 +257,7 @@ priv fn paint_candlesticks(mut c: ui.canvas.Ctx, bars: Vec<OhlcBar>, lo: f64, hi
     let up_col = pal.magenta
     let dn_col = pal.accent
 
-    let i: u64 = 0u64
-    while i < n {
+    for i in 0u64..n {
         let b = bars[i]
         let up = b.close >= b.open
         let col = if up { up_col } else { dn_col }
@@ -286,7 +275,6 @@ priv fn paint_candlesticks(mut c: ui.canvas.Ctx, bars: Vec<OhlcBar>, lo: f64, hi
         let x1 = cx + bw * 0.5
         c.tri_solid(ui.canvas.Pt { x: x0, y: top }, ui.canvas.Pt { x: x1, y: top }, ui.canvas.Pt { x: x1, y: bot }, col, 0u32)
         c.tri_solid(ui.canvas.Pt { x: x0, y: top }, ui.canvas.Pt { x: x1, y: bot }, ui.canvas.Pt { x: x0, y: bot }, col, 0u32)
-        i += 1u64
     }
 }
 
@@ -318,7 +306,7 @@ priv fn draw_market_popout(mut v: ui.View<Msg>, s: BarState, is_btc: bool) {
 
     v.col("mkt_pop", ui.Box { w: .Fill, h: .Hug, gap: theme.SECTION_GAP }) { mut v =>
         v.row("hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
-            theme.panel_header_left<Msg>(mut v, "hl", glyph, m.symbol.clone(), m.source.clone(), pal)
+            theme.panel_header_left<Msg>(mut v, theme.HeaderLeftText { key: "hl", icon: glyph, title: m.symbol.clone(), subtitle: m.source.clone() }, pal)
         }
 
         v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
@@ -363,8 +351,7 @@ priv fn draw_market_popout(mut v: ui.View<Msg>, s: BarState, is_btc: bool) {
 
         if m.news.len() > 0u64 {
             let g_nw = theme.open_fieldset<Msg>(mut v, "news_fs", theme.SPACE_XXS, false, pal)
-            let ni: u64 = 0u64
-            while ni < m.news.len() {
+            for ni in 0u64..m.news.len() {
                 let it = m.news[ni]
                 let u = it.url.clone()
                 v.row_at("nw_", ni, ui.Box { style: news_row_st, w: .Fill, h: .Hug, gap: theme.CARD_GAP, justify: .SpaceBetween, align: .Center }) { mut v =>
@@ -374,7 +361,6 @@ priv fn draw_market_popout(mut v: ui.View<Msg>, s: BarState, is_btc: bool) {
                     v.text("nt", theme.truncate_utf8(it.title, 32u64), news_t_st)
                     v.text("ns", theme.truncate_utf8(it.source, 14u64), news_s_st)
                 }
-                ni += 1u64
             }
             theme.close_fieldset<Msg>(mut v, move g_nw, "News", pal)
         }

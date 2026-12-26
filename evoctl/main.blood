@@ -219,13 +219,11 @@ pub fn main() -> u8 {
                 }
                 continue
             }
-            let i: u64 = 0u64
             let saw_nl = false
-            while i < chunk.len() {
+            for i in 0u64..chunk.len() {
                 let b = chunk.view_of()[i]
                 out.push(b)
                 if b == 10u8 { saw_nl = true }
-                i += 1u64
             }
             if saw_nl || out.len() >= 16384u64 {
                 break

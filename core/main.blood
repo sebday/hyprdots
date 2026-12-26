@@ -37,11 +37,7 @@ pub fn main() -> u8 {
         } catch {
             std.NotFound { .. } => "/",
         }
-        let grand = try {
-            std.path.parent(dir)?
-        } catch {
-            std.NotFound { .. } => "",
-        }
+        let grand = ((try { Option.Some(std.path.parent(dir)?) } catch { std.NotFound { .. } => .None }) ?? "")
         if grand.len() > 0u64 && grand != "/" && grand != "/tmp" && grand != "/var/tmp" {
             let _ = try {
                 std.sys.Fs.make_dir_all(grand)?

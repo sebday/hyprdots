@@ -9,6 +9,7 @@ Package {
         Dep { name: "sys", source: .Path { path: "../../sys" }, allow_ffi: true }
         Dep { name: "evotop_collector", source: .Path { path: "../collector" }, allow_ffi: true }
         Dep { name: "ipc", source: .Path { path: "../../ipc" } }
+        Dep { name: "proc", source: .Path { path: "../../proc" } }
         Dep { name: "evotop_daemon", source: .Path { path: "../daemon" }, allow_ffi: true }
         Dep { name: "evotop_tui", source: .Path { path: "../tui" }, allow_ffi: true, caps: [.Env] }
         Dep { name: "terminal", source: .Blood, allow_ffi: true, caps: [.Env] }

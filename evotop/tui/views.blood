@@ -56,8 +56,7 @@ priv fn draw_fleet_strip(mut v: tui.View<Msg>, s: AppState, cols: u16, rows: u16
         height: tui.Sizing.Fixed { cells: strip_h },
         gap: 1u8,
     }) { mut v =>
-        let i: u64 = 0u64
-        while i < n_hosts {
+        for i in 0u64..n_hosts {
             let hs = s.hosts[i]
             let is_active = s.active_host == i
             let host_idx = i
@@ -189,7 +188,6 @@ priv fn draw_fleet_strip(mut v: tui.View<Msg>, s: AppState, cols: u16, rows: u16
                     }
                 }
             }
-            i += 1u64
         }
     }
     strip_h
@@ -243,15 +241,9 @@ priv fn draw_cpu_gpu_band(
     let inner_h: u16 = if band_h > 2u16 { band_h - 2u16 } else { 1u16 }
     let top_gap: u16 = if inner_h >= 5u16 { 1u16 } else { 0u16 }
     let body_h: u16 = if inner_h > top_gap { inner_h - top_gap } else { inner_h }
-    let any_core_temp = false
-    let cti: u64 = 0u64
-    while cti < cpu.cores.len() {
-        if cpu.cores[cti].temp_c.is_some() {
-            any_core_temp = true
-            break
-        }
-        cti += 1u64
-    }
+    let any_core_temp = for cti in 0u64..cpu.cores.len() {
+        if cpu.cores[cti].temp_c.is_some() { break true }
+    } else { false }
     let show_core_temp = cols >= 145u16 && any_core_temp
     let right_w: u16 = if show_core_temp {
         50u16
@@ -353,8 +345,7 @@ priv fn draw_cpu_gpu_band(
                     4u64
                 }
 
-                let ri: u64 = 0u64
-                while ri < show_rows {
+                for ri in 0u64..show_rows {
                     let left_i = ri
                     let right_i = ri + total_core_rows
                     v.row(tui.Box {
@@ -371,7 +362,6 @@ priv fn draw_cpu_gpu_band(
                             draw_cpu_core_cell(mut v, cpu.cores[right_i], pal, core_bar_w, show_core_temp)
                         }
                     }
-                    ri += 1u64
                 }
 
                 // GPU row if present
@@ -514,13 +504,11 @@ priv fn draw_mem_panel(
 /// Sums total capacity across unique filesystems (deduplicating btrfs subvolumes by `(fs_type, fsid)`).
 pub fn disks_total_bytes(disks: [evotop_model.DiskSample]) -> u64 {
     let total: u64 = 0u64
-    let i: u64 = 0u64
-    while i < disks.len() {
+    for i in 0u64..disks.len() {
         let d = disks[i]
         let dup = false
         if d.fs_type == "btrfs" && d.total_bytes > 0u64 {
-            let j: u64 = 0u64
-            while j < i {
+            for j in 0u64..i {
                 let prev = disks[j]
                 if prev.fs_type == "btrfs" {
                     if d.fsid != 0u64 && prev.fsid != 0u64 {
@@ -536,13 +524,11 @@ pub fn disks_total_bytes(disks: [evotop_model.DiskSample]) -> u64 {
                         break
                     }
                 }
-                j += 1u64
             }
         }
         if !dup {
             total += d.total_bytes
         }
-        i += 1u64
     }
     total
 }
@@ -567,8 +553,7 @@ priv fn draw_disks_panel(
     let show_total = inner_w >= 36u16
     let size_w: u64 = 0u64
     if show_size {
-        let si: u64 = 0u64
-        while si < lim {
+        for si in 0u64..lim {
             let d = hs.sample.disks[si]
             let sz_s = if show_total {
                 "${evotop_model.format_bytes_compact(d.used_bytes)}/${evotop_model.format_bytes_compact(d.total_bytes)}"
@@ -579,7 +564,6 @@ priv fn draw_disks_panel(
             if sw > size_w {
                 size_w = sw
             }
-            si += 1u64
         }
     }
     let right_w: u64 = 4u64 + if show_size { 1u64 + size_w } else { 0u64 }
@@ -609,8 +593,7 @@ priv fn draw_disks_panel(
                     v.text(evotop_model.format_bytes_iec(total_disk_b), tui.TextOptions { foreground: pal.fg, background: pal.bg, bold: true })
                 }
             }
-            let di: u64 = 0u64
-            while di < lim {
+            for di in 0u64..lim {
                 let d = hs.sample.disks[di]
                 let upct = d.used_pct()
                 let is_warn = upct >= s.disk_warn_pct.to_f64()
@@ -644,7 +627,6 @@ priv fn draw_disks_panel(
                         }
                     }
                 }
-                di += 1u64
             }
         }
     }

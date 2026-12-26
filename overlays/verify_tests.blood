@@ -202,11 +202,9 @@ test "Step 3 parsers: clipboard list, emoji JSON, looks JSON, and runner math/fu
     assert bp[2].id == "steam" && !bp[2].enabled
     let saw_wifi = false
     let saw_batt = false
-    let bpi: u64 = 0u64
-    while bpi < bp.len() {
+    for bpi in 0u64..bp.len() {
         if bp[bpi].id == "wifi" { saw_wifi = true; assert !bp[bpi].enabled }
         if bp[bpi].id == "battery" { saw_batt = true; assert bp[bpi].enabled }
-        bpi += 1u64
     }
     assert saw_wifi && saw_batt
     assert reorder_bar_panel(mut bp, "audio", 2u64)

@@ -13,10 +13,8 @@ pub fn RingBuf.new(cap: u64) -> RingBuf
 {
     let c = if cap == 0u64 { 1u64 } else { cap }
     let data: Vec<f64> = Vec.with_capacity<f64>(c)
-    let i: u64 = 0u64
-    while i < c {
+    for i in 0u64..c {
         data.push(0.0)
-        i += 1u64
     }
     RingBuf { data, cap: c, head: 0u64, len: 0u64 }
 }
@@ -55,11 +53,9 @@ pub fn RingBuf.get(r: RingBuf, idx: u64) -> f64 {
 @budget(max_heap_allocs: 0)
 pub fn RingBuf.max_val(r: RingBuf) -> f64 {
     let best: f64 = 0.0
-    let i: u64 = 0u64
-    while i < r.len {
+    for i in 0u64..r.len {
         let v = r.get(i)
         if v > best { best = v }
-        i += 1u64
     }
     best
 }
@@ -68,10 +64,8 @@ pub fn RingBuf.to_vec(r: RingBuf) -> Vec<f64>
     ensures { out => out.len() == r.len }
 {
     let out: Vec<f64> = Vec.with_capacity<f64>(r.len)
-    let i: u64 = 0u64
-    while i < r.len {
+    for i in 0u64..r.len {
         out.push(r.get(i))
-        i += 1u64
     }
     out
 }
@@ -122,10 +116,8 @@ pub fn HostHistory.record(mut h: HostHistory, sample: HostSample, net_iface: str
     while h.cores.len() < sample.cpu.cores.len() {
         h.cores.push(RingBuf.new(core_cap))
     }
-    let ci: u64 = 0u64
-    while ci < sample.cpu.cores.len() {
+    for ci in 0u64..sample.cpu.cores.len() {
         h.cores[ci].push(sample.cpu.cores[ci].pct)
-        ci += 1u64
     }
 
     // Net history follows selected interface (reset if user switched NIC)
@@ -144,8 +136,7 @@ pub fn HostHistory.record(mut h: HostHistory, sample: HostSample, net_iface: str
     // Track per-process CPU sparklines for live PIDs (keep bounded, zero-alloc in-place push)
     let alive = Set.new<i32>()
     let proc_cap: u64 = 32u64
-    let pi: u64 = 0u64
-    while pi < sample.procs.len() {
+    for pi in 0u64..sample.procs.len() {
         let p = sample.procs[pi]
         let cpu_val = p.cpu_pct
         let _ = alive.insert(p.pid)
@@ -158,7 +149,6 @@ pub fn HostHistory.record(mut h: HostHistory, sample: HostSample, net_iface: str
             },
             { mut rb => rb.push(cpu_val) },
         )
-        pi += 1u64
     }
 
     // Prune exited PIDs so map stays bounded to active processes
@@ -169,10 +159,8 @@ pub fn HostHistory.record(mut h: HostHistory, sample: HostSample, net_iface: str
                 stale.push(k)
             }
         }
-        let si: u64 = 0u64
-        while si < stale.len() {
+        for si in 0u64..stale.len() {
             let _ = h.proc_cpu.remove(stale[si])
-            si += 1u64
         }
     }
 }

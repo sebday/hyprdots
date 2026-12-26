@@ -143,17 +143,15 @@ pub fn OsdData.empty() -> OsdData {
 
 priv fn ascii_lower(s: str) -> str {
     let bytes: Vec<u8> = Vec.with_capacity<u8>(s.len())
-    let i: u64 = 0u64
-    while i < s.len() {
+    for i in 0u64..s.len() {
         let b = s.byte(i)
         if b >= 65u8 && b <= 90u8 {
             bytes.push(b + 32u8)
         } else {
             bytes.push(b)
         }
-        i += 1u64
     }
-    try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "" }
+    ((try { Option.Some(std.bytes.to_str(bytes.view_of())?) } catch { std.Malformed { .. } => .None }) ?? "")
 }
 
 priv fn osd_icon_for(name: str, percent: i64) -> str {
@@ -234,7 +232,7 @@ priv fn j_i64_field(v: std.json.DocNode, key: str) -> Option<i64> {
             .None => match x.as_f64() {
                 .Some(f) => if f != f || f > 9.0e18 || f < -9.0e18 { .None } else { .Some(f.to_i64()) },
                 .None => match x.as_str() {
-                    .Some(s) => try { .Some(s.trim_view().parse_i64()?) } catch { _ => .None },
+                    .Some(s) => try { Option.Some(s.trim_view().parse_i64()?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None },
                     .None => .None,
                 },
             },
@@ -354,7 +352,7 @@ priv fn clean_calc_input(raw: str) -> str {
         bytes.push(b)
         i += 1u64
     }
-    try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "" }
+    ((try { Option.Some(std.bytes.to_str(bytes.view_of())?) } catch { std.Malformed { .. } => .None }) ?? "")
 }
 
 struct CalcParser {
@@ -487,9 +485,9 @@ priv fn cp_parse_primary(mut p: CalcParser) -> f64 {
         let tok: view str = p.src[start..p.pos]
         let parsed: Option<f64> = if tok.byte(0u64) == 46u8 {
             let norm = "0${tok}"
-            try { .Some(std.num.parse_f64(norm)?) } catch { std.Malformed { .. } => .None }
+            try { Option.Some(std.num.parse_f64(norm)?) } catch { std.Malformed { .. } => .None }
         } else {
-            try { .Some(std.num.parse_f64(tok)?) } catch { std.Malformed { .. } => .None }
+            try { Option.Some(std.num.parse_f64(tok)?) } catch { std.Malformed { .. } => .None }
         }
         match parsed {
             .Some(f) => return f,
@@ -531,11 +529,9 @@ priv fn format_calc_result(v: f64) -> Option<str> {
     }
     let digits: Vec<u8> = []
     let rem = adj_scaled
-    let d: u64 = 0u64
-    while d < 10u64 {
+    for d in 0u64..10u64 {
         digits.push((48 + (rem % 10)).to_u8())
         rem /= 10
-        d += 1u64
     }
     // Strip trailing zeros (which are at the front of reversed `digits`)
     let start: u64 = 0u64
@@ -546,7 +542,8 @@ priv fn format_calc_result(v: f64) -> Option<str> {
     let idx = digits.len()
     while idx > start {
         idx -= 1u64
-        frac_str.push_byte(digits[idx])
+        let db = digits[idx]
+        if db < 128u8 { frac_str.push_byte(db) }
     }
     let prefix = if neg { "-" } else { "" }
     .Some("${prefix}${adj_whole}.${frac_str}")
@@ -597,7 +594,7 @@ priv fn clean_desktop_exec(raw: str) -> str {
         bytes.push(b)
         i += 1u64
     }
-    let s = try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "" }
+    let s = ((try { Option.Some(std.bytes.to_str(bytes.view_of())?) } catch { std.Malformed { .. } => .None }) ?? "")
     s.trim()
 }
 
@@ -681,7 +678,7 @@ priv fn parse_pins_json(raw: str) -> Vec<str> {
 priv fn parse_icon_index_map(idx_raw: str) -> Map<str, str> {
     let trimmed = idx_raw.trim_view()
     if trimmed.len() == 0u64 { return Map.new<str, str>() }
-    let fast: Option<Map<str, str>> = try { .Some(std.json.decode<Map<str, str>>(trimmed)?) } catch { std.json.Bad { .. } => .None }
+    let fast: Option<Map<str, str>> = try { Option.Some(std.json.decode<Map<str, str>>(trimmed)?) } catch { std.json.Bad { .. } => .None }
     match move fast {
         .Some(m) => return m,
         .None => {},
@@ -788,12 +785,10 @@ priv fn sync_pins_order_from_dock(pins: Vec<str>, dock_apps: Vec<DesktopApp>) ->
 
 priv fn resolve_dock_pins(pins: Vec<str>, apps: Vec<DesktopApp>, idx_map: Map<str, str>, cache_dir: str) -> Vec<DesktopApp> {
     let out: Vec<DesktopApp> = []
-    let pi: u64 = 0u64
-    while pi < pins.len() {
+    for pi in 0u64..pins.len() {
         let want = ascii_lower(strip_desktop_suffix(pins[pi]))
         let best: i64 = -1
-        let ai: u64 = 0u64
-        while ai < apps.len() {
+        for ai in 0u64..apps.len() {
             let aid = ascii_lower(strip_desktop_suffix(apps[ai].id))
             let aname = ascii_lower(apps[ai].name)
             if aid == want || aname == want {
@@ -803,7 +798,6 @@ priv fn resolve_dock_pins(pins: Vec<str>, apps: Vec<DesktopApp>, idx_map: Map<st
             if best < 0 && (aid.contains(want) || aname.contains(want)) {
                 best = ai.to_i64()
             }
-            ai += 1u64
         }
         if best >= 0 {
             let src = apps[best.to_u64()]
@@ -819,7 +813,6 @@ priv fn resolve_dock_pins(pins: Vec<str>, apps: Vec<DesktopApp>, idx_map: Map<st
                 keywords: src.keywords.clone(),
             })
         }
-        pi += 1u64
     }
     out
 }

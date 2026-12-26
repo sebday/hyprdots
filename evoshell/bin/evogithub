@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Toggle, open, or close the standalone Blood GitHub TUI in Ghostty.
+# Prefer a new window in the already-running Ghostty (quake console) so open
+# skips a second GTK startup. Fall back to a dedicated Ghostty if needed.
 
 set -euo pipefail
 
@@ -35,9 +37,41 @@ github_pids() {
 	pgrep -f '^(/usr/bin/)?ghostty([[:space:]].*)?[[:space:]]--class=(evo\.github|evogithub)([[:space:]]|$)' 2>/dev/null || true
 }
 
+github_addrs() {
+	hyprctl clients -j 2>/dev/null | jq -r '
+		.[]
+		| select(
+			(.class == "evo.github" or .class == "evogithub" or .initialClass == "evo.github" or .initialClass == "evogithub")
+			or (
+				(.class == "com.mitchellh.ghostty" or .initialClass == "com.mitchellh.ghostty")
+				and (.title == "GitHub" or .initialTitle == "GitHub")
+			)
+		)
+		| .address
+	' 2>/dev/null || true
+}
+
+github_running() {
+	[[ -n "$(github_addrs)" || -n "$(github_pids)" ]]
+}
+
+close_github_windows() {
+	local addr
+	local found=0
+	while IFS= read -r addr; do
+		[[ -n "$addr" ]] || continue
+		found=1
+		hyprctl dispatch "hl.dsp.window.close({ window = \"address:${addr}\" })" >/dev/null 2>&1 || true
+	done < <(github_addrs)
+	[[ "$found" -eq 1 ]]
+}
+
 close_github() {
 	local pid
 	local found=0
+	if close_github_windows; then
+		found=1
+	fi
 	while IFS= read -r pid; do
 		[[ -n "$pid" ]] || continue
 		found=1
@@ -49,7 +83,7 @@ close_github() {
 	rm -f "$DISMISS_STAMP" 2>/dev/null || true
 	local i
 	for i in $(seq 40); do
-		[[ -z "$(github_pids)" ]] && return 0
+		github_running || return 0
 		sleep 0.05
 	done
 	while IFS= read -r pid; do
@@ -59,15 +93,14 @@ close_github() {
 	return 0
 }
 
-open_github() {
-	if [[ ! -x "$BIN" ]]; then
-		echo "evogithub: missing ${BIN}" >&2
-		return 1
-	fi
-	rm -f "$DISMISS_STAMP" 2>/dev/null || true
-	if [[ -n "$(github_pids)" ]]; then
-		return 0
-	fi
+open_github_shared() {
+	/usr/bin/ghostty +new-window \
+		--working-directory="$ROOT" \
+		--title=GitHub \
+		-e "$BIN" >/dev/null 2>&1
+}
+
+open_github_dedicated() {
 	(
 		cd "$ROOT" 2>/dev/null || true
 		setsid /usr/bin/ghostty \
@@ -78,6 +111,21 @@ open_github() {
 			--window-height=26 \
 			-e "$BIN" >/dev/null 2>&1 </dev/null &
 	)
+}
+
+open_github() {
+	if [[ ! -x "$BIN" ]]; then
+		echo "evogithub: missing ${BIN}" >&2
+		return 1
+	fi
+	rm -f "$DISMISS_STAMP" 2>/dev/null || true
+	if github_running; then
+		return 0
+	fi
+	if open_github_shared; then
+		return 0
+	fi
+	open_github_dedicated
 }
 
 case "${1:-toggle}" in

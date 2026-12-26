@@ -197,7 +197,7 @@ pub fn apply_ui_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action {
 }
 
 /// Live message dispatcher including refresh scripts, help modal, and Brave link opening.
-pub fn apply_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn apply_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action needs { std.sys.Process, std.sys.Clock } {
     match msg {
         Msg.Refresh => {
             let now = std.sys.Clock.wall().ns
@@ -238,7 +238,7 @@ priv fn dispatch_live_msg(
     mut state: DashTuiState,
     rt: tui.Runtime<Msg>,
     move msg: Msg,
-) -> tui.Action needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+) -> tui.Action needs { std.sys.Process, std.sys.Clock } {
     match msg {
         Msg.ScrollBy { delta } => apply_scroll_by(mut state, delta, max_scroll_y(rt.view.decl, rt.laid)),
         other => apply_msg(mut state, move other),

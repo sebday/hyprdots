@@ -214,8 +214,7 @@ pub fn run_daemon_reader(
 
             let saw_sock_read = false
             let saw_hangup = false
-            let ri: u64 = 0u64
-            while ri < ready.len() {
+            for ri in 0u64..ready.len() {
                 let ev = ready[ri]
                 if ev.token.raw == TOKEN_RPC_WAKE {
                     if rpc_wake_fd >= 0 {
@@ -229,7 +228,6 @@ pub fn run_daemon_reader(
                         saw_hangup = true
                     }
                 }
-                ri += 1u64
             }
 
             if saw_sock_read {

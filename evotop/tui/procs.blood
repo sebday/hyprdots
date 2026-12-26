@@ -32,10 +32,8 @@ priv fn draw_proc_detail_card(
         .None => [],
     }
     let pmax: f64 = 10.0
-    let pi: u64 = 0u64
-    while pi < pvals.len() {
+    for pi in 0u64..pvals.len() {
         if pvals[pi] > pmax { pmax = pvals[pi] * 1.15 }
-        pi += 1u64
     }
     let sp_w: u64 = if inner_w >= 80u16 { 18u64 } else if inner_w >= 56u16 { 12u64 } else { 8u64 }
     let sp_s = sparkline_str(pvals, sp_w, pmax)
@@ -331,8 +329,7 @@ pub fn draw_procs_panel(
                 if inner_w > fixed_sum + 4u16 { (inner_w - fixed_sum).to_u64() } else { 12u64 }
             } else { 0u64 }
 
-            let i = start
-            while i < end {
+            for i in start..end {
                 let dp = rows[i]
                 let r = dp.row
                 let row_pid = r.pid
@@ -428,7 +425,6 @@ pub fn draw_procs_panel(
                         bold: is_sel || dp.display_cpu_pct >= 5.0,
                     })
                 }
-                i += 1u64
             }
         }
     }

@@ -63,13 +63,16 @@ pub fn store_key_ok(key: str) -> bool {
 
 priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
     let end = if hi < s.len() { hi } else { s.len() }
-    let out = ""
-    if lo < end {
-        for i in lo..end {
-            out.push_byte(s.byte(i))
-        }
+    if lo >= end {
+        return ""
     }
-    out
+    let a = std.text.floor_char_boundary(s, lo)
+    let b = std.text.floor_char_boundary(s, end)
+    if a >= b {
+        return ""
+    }
+    let v: view str = s[a..b]
+    v.to_owned()
 }
 
 pub fn sanitize_https_url(raw: str) -> str {
@@ -332,11 +335,7 @@ priv fn read_optional_file(path: str) -> Option<str> needs { std.sys.Fs } {
     if path.len() == 0u64 {
         return .None
     }
-    try {
-        .Some(std.sys.Fs.read_text(path)?)
-    } catch {
-        _ => .None,
-    }
+    try { Option.Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
 }
 
 pub fn load_shopify(p: Paths) -> ShopifyConfig needs { std.sys.Fs, std.sys.Env } {

@@ -214,16 +214,14 @@ pub fn icon_style(col: ui.Color, size_pt: f32) -> ui.Style {
 pub fn truncate_utf8(s: str, max_chars: u64) -> str {
     if max_chars == 0u64 { return "" }
     let chars: u64 = 0u64
-    let i: u64 = 0u64
     let cut_byte: u64 = 0u64
     let keep = max_chars - 1u64
-    while i < s.len() {
+    for i in 0u64..s.len() {
         let b = s.byte(i)
         if (b & 0xC0u8) != 0x80u8 {
             if chars == keep { cut_byte = i }
             chars += 1u64
         }
-        i += 1u64
     }
     if chars <= max_chars { return s.clone() }
     let p: view str = s[0u64..cut_byte]
@@ -306,16 +304,22 @@ pub fn selectable_row_style(p: Palette, base: ui.Color, selected: bool) -> ui.St
     }
 }
 
+@derive(Copy)
+pub struct RowCardFlags {
+    pub clickable: bool,
+    pub active: bool,
+}
+
 /// Standard interactive or static list row inside popout panels.
-pub fn row_card_style(p: Palette, clickable: bool, active: bool) -> ui.Style {
+pub fn row_card_style(p: Palette, flags: RowCardFlags) -> ui.Style {
     ui.Style {
         pad: ui.Insets.xy(SPACE_MD, SPACE_SM),
         radius: RADIUS_SM,
-        bg: .Some(if active { ui.Color.over_srgb(p.mantle, p.accent, 0.14) } else { p.mantle }),
-        hover_bg: if clickable { .Some(hover_surface(p.mantle, p)) } else { .None },
-        pressed_bg: if clickable { .Some(pressed_surface(p.mantle, p)) } else { .None },
+        bg: .Some(if flags.active { ui.Color.over_srgb(p.mantle, p.accent, 0.14) } else { p.mantle }),
+        hover_bg: if flags.clickable { .Some(hover_surface(p.mantle, p)) } else { .None },
+        pressed_bg: if flags.clickable { .Some(pressed_surface(p.mantle, p)) } else { .None },
         border_w: BORDER_THIN,
-        border: .Some(if active { p.accent } else { p.divider }),
+        border: .Some(if flags.active { p.accent } else { p.divider }),
     }
 }
 
@@ -384,14 +388,20 @@ pub fn primary_btn_style(p: Palette) -> ui.Style {
     }
 }
 
+@derive(Copy)
+pub struct BarPillFlags {
+    pub active: bool,
+    pub window_mode: bool,
+}
+
 /// Canonical top-bar pill style (identical horizontal padding active/inactive — zero jitter).
-pub fn bar_pill_style(p: Palette, active: bool, window_mode: bool) -> ui.Style {
-    let py: f32 = if window_mode { SPACE_XS } else { SPACE_XXS }
+pub fn bar_pill_style(p: Palette, flags: BarPillFlags) -> ui.Style {
+    let py: f32 = if flags.window_mode { SPACE_XS } else { SPACE_XXS }
     ui.Style {
         pad: ui.Insets.xy(CARD_GAP, py),
         radius: RADIUS_SM,
-        bg: .Some(if active { active_surface(p.bg, p) } else { ui.Color.over_srgb(p.bg, p.fg, ALPHA_SURFACE_SUBTLE) }),
-        hover_bg: .Some(if active { pressed_surface(p.bg, p) } else { hover_bar_surface(p.bg, p) }),
+        bg: .Some(if flags.active { active_surface(p.bg, p) } else { ui.Color.over_srgb(p.bg, p.fg, ALPHA_SURFACE_SUBTLE) }),
+        hover_bg: .Some(if flags.active { pressed_surface(p.bg, p) } else { hover_bar_surface(p.bg, p) }),
         pressed_bg: .Some(pressed_surface(p.bg, p)),
     }
 }
@@ -409,17 +419,55 @@ pub fn bar_tray_btn_style(p: Palette, active: bool) -> ui.Style {
 
 // ---- Reusable View Primitives ----
 
+/// Named GPU fieldset/header strings so adjacent labels cannot be transposed.
+pub struct HeaderLeftText {
+    pub key: str,
+    pub icon: str,
+    pub title: str,
+    pub subtitle: str,
+}
+
+pub struct KpiUnitText {
+    pub key: str,
+    pub icon: str,
+    pub value: str,
+    pub unit: str,
+}
+
+pub struct TextInputText {
+    pub key: str,
+    pub icon: str,
+    pub text: str,
+    pub placeholder: str,
+    pub error: str,
+}
+
+pub struct StatUnitText {
+    pub key: str,
+    pub label: str,
+    pub value: str,
+    pub unit: str,
+}
+
+pub struct StatSubText {
+    pub key: str,
+    pub label: str,
+    pub value: str,
+    pub sub: str,
+}
+
 /// Renders a canonical `TYPE_KPI` (`18pt`) figure with an optional leading glyph and
 /// baseline-aligned `TYPE_SUB` (`9pt`) unit suffix.
 pub fn kpi_with_unit<M>(
     mut v: ui.View<M>,
-    key: str,
-    icon: str,
-    value: str,
-    unit: str,
+    labels: KpiUnitText,
     unit_gap: f32,
     col: ui.Color,
 ) {
+    let key = labels.key
+    let icon = labels.icon
+    let value = labels.value
+    let unit = labels.unit
     let val_st = v.style(kpi_value_style(col))
     let unit_st = v.style(kpi_unit_style(col))
     let icon_st = v.style(ui.Style { color: .Some(col), font: ui.Font { face: FACE_ICON, size_pt: TYPE_KPI_SM } })
@@ -515,15 +563,16 @@ pub fn input_cursor<M>(mut v: ui.View<M>, key: str, h: f32, pal: Palette) {
 /// Renders a canonical themed text/password input box (used by Wi-Fi, Polkit, Clipboard, Runner).
 pub fn text_input_box<M>(
     mut v: ui.View<M>,
-    key: str,
-    icon: str,
-    text: str,
-    placeholder: str,
-    error: str,
+    labels: TextInputText,
     height: f32,
     border_col: ui.Color,
     pal: Palette,
 ) {
+    let key = labels.key
+    let icon = labels.icon
+    let text = labels.text
+    let placeholder = labels.placeholder
+    let error = labels.error
     let box_st = v.style(ui.Style {
         pad: ui.Insets.xy(SPACE_MD, CARD_GAP),
         radius: RADIUS_MD,
@@ -678,16 +727,17 @@ pub fn fieldset_stat<M>(
 /// Renders a canonical centered single-stat FieldsetBox with a smaller baseline-aligned unit suffix (e.g. `25 days`).
 pub fn fieldset_stat_unit<M>(
     mut v: ui.View<M>,
-    key: str,
-    label: str,
-    value: str,
-    unit: str,
+    labels: StatUnitText,
     val_col: ui.Color,
     h: f32,
     val_pt: f32,
     unit_pt: f32,
     pal: Palette,
 ) {
+    let key = labels.key
+    let label = labels.label
+    let value = labels.value
+    let unit = labels.unit
     let pad = ui.Insets { left: SPACE_SM, top: CARD_GAP, right: SPACE_SM, bottom: SPACE_SM, specified: true }
     let frame_st = v.style(fieldset_frame_style(pal, pad, false))
     let val_st = v.style(text_style(val_col, val_pt, true))
@@ -710,16 +760,17 @@ pub fn fieldset_stat_unit<M>(
 /// Renders a canonical centered stat FieldsetBox with an optional muted sub-label below and optional click message.
 pub fn fieldset_stat_sub<M>(
     mut v: ui.View<M>,
-    key: str,
-    label: str,
-    value: str,
-    sub: str,
+    labels: StatSubText,
     val_col: ui.Color,
     h: f32,
     val_pt: f32,
     move click_msg: Option<M>,
     pal: Palette,
 ) {
+    let key = labels.key
+    let label = labels.label
+    let value = labels.value
+    let sub = labels.sub
     let clickable = !click_msg.is_none()
     let pad = ui.Insets { left: SPACE_SM, top: CARD_GAP, right: SPACE_SM, bottom: SPACE_SM, specified: true }
     let frame_st = v.style(fieldset_frame_style(pal, pad, clickable))
@@ -745,12 +796,13 @@ pub fn fieldset_stat_sub<M>(
 /// Renders the canonical left side of a panel header (GitHub-style: 30x30 icon + bold title + muted subtitle).
 pub fn panel_header_left<M>(
     mut v: ui.View<M>,
-    key: str,
-    icon: str,
-    title: str,
-    subtitle: str,
+    labels: HeaderLeftText,
     pal: Palette,
 ) {
+    let key = labels.key
+    let icon = labels.icon
+    let title = labels.title
+    let subtitle = labels.subtitle
     let icon_st = v.style(icon_style(pal.fg, HEADER_ICON_PT))
     let title_st = v.style(title_style(pal))
     let sub_st = v.style(muted_style(pal, TYPE_BODY))

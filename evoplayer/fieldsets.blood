@@ -21,8 +21,7 @@ pub fn sample_wave_profile(s: Model, sub_w: u64) -> Vec<f64> {
     let vn = s.viz.len()
     let live_viz = s.state == PlayState.Playing && vn > 0u64
 
-    let sx: u64 = 0u64
-    while sx < sub_w {
+    for sx in 0u64..sub_w {
         let base_amp: f64 = 0.0
         if wn > 0u64 {
             if wn >= sub_w {
@@ -30,12 +29,10 @@ pub fn sample_wave_profile(s: Model, sub_w: u64) -> Vec<f64> {
                 let s1_raw = ((sx + 1u64) * wn) / sub_w
                 let s1 = if s1_raw <= s0 { s0 + 1u64 } else if s1_raw > wn { wn } else { s1_raw }
                 let peak: i64 = 0
-                let j = s0
-                while j < s1 {
+                for j in s0..s1 {
                     if s.wave[j] > peak {
                         peak = s.wave[j]
                     }
-                    j += 1u64
                 }
                 base_amp = clamp01(peak.to_f64() / 255.0)
             } else if wn == 1u64 {
@@ -75,7 +72,6 @@ pub fn sample_wave_profile(s: Model, sub_w: u64) -> Vec<f64> {
             base_amp = 0.08
         }
         out.push(base_amp)
-        sx += 1u64
     }
     out
 }
@@ -158,11 +154,9 @@ pub fn paint_wave_canvas(mut g: terminal.Grid, area: ui.tokens.Area, s: Model) {
             }
 
             let mask: u8 = 0u8
-            let dx: u64 = 0u64
-            while dx < 2u64 {
+            for dx in 0u64..2u64 {
                 let amp = profile[cx * 2u64 + dx]
-                let dy: u64 = 0u64
-                while dy < 4u64 {
+                for dy in 0u64..4u64 {
                     let gy = cy * 4u64 + dy
                     let filled = if mirrored {
                         let reach_f = amp * mid_sub.to_f64() + 0.35
@@ -193,9 +187,7 @@ pub fn paint_wave_canvas(mut g: terminal.Grid, area: ui.tokens.Area, s: Model) {
                     if filled {
                         mask = mask | evotui.braille_dot_bit(dx, dy)
                     }
-                    dy += 1u64
                 }
-                dx += 1u64
             }
 
             if mask != 0u8 {
@@ -402,10 +394,8 @@ priv fn paint_list_panel_fieldset(
 
 priv fn sum_track_seconds(tracks: Vec<TrackRow>) -> f64 {
     let total = 0.0
-    let i: u64 = 0u64
-    while i < tracks.len() {
+    for i in 0u64..tracks.len() {
         total += tracks[i].duration_sec
-        i += 1u64
     }
     total
 }
@@ -465,44 +455,16 @@ pub fn paint_termui_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut 
     let on_genres = !search_on && s.view == ViewTab.Genres
     let on_mixes = !search_on && s.view == ViewTab.Mixes
 
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "nav_queue", evotui.superscript_digit(1u64), "Queue", "",
-        nav_card_border(on_queue, pal.blue, pal),
-        evotui.title_color(pal, pal.blue, on_queue),
-        pal.urgent, pal.muted, pal.bg,
-    )
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "nav_playlists", evotui.superscript_digit(2u64), "Playlists", "",
-        nav_card_border(on_lists, pal.magenta, pal),
-        evotui.title_color(pal, pal.magenta, on_lists),
-        pal.urgent, pal.muted, pal.bg,
-    )
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "nav_genres", evotui.superscript_digit(3u64), "Genres", "",
-        nav_card_border(on_genres, pal.cyan, pal),
-        evotui.title_color(pal, pal.cyan, on_genres),
-        pal.urgent, pal.muted, pal.bg,
-    )
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "nav_mixes", evotui.superscript_digit(4u64), "Mixes", "",
-        nav_card_border(on_mixes, pal.orange, pal),
-        evotui.title_color(pal, pal.orange, on_mixes),
-        pal.urgent, pal.muted, pal.bg,
-    )
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "nav_search", evotui.superscript_digit(5u64), "Search", "",
-        evotui.border_color(pal, pal.accent, search_on),
-        evotui.title_color(pal, pal.accent, search_on),
-        pal.urgent, pal.muted, pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "nav_queue", hotkey: evotui.superscript_digit(1u64), left: "Queue", right: "" }, nav_card_border(on_queue, pal.blue, pal), evotui.title_color(pal, pal.blue, on_queue), pal.urgent, pal.muted, pal.bg)
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "nav_playlists", hotkey: evotui.superscript_digit(2u64), left: "Playlists", right: "" }, nav_card_border(on_lists, pal.magenta, pal), evotui.title_color(pal, pal.magenta, on_lists), pal.urgent, pal.muted, pal.bg)
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "nav_genres", hotkey: evotui.superscript_digit(3u64), left: "Genres", right: "" }, nav_card_border(on_genres, pal.cyan, pal), evotui.title_color(pal, pal.cyan, on_genres), pal.urgent, pal.muted, pal.bg)
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "nav_mixes", hotkey: evotui.superscript_digit(4u64), left: "Mixes", right: "" }, nav_card_border(on_mixes, pal.orange, pal), evotui.title_color(pal, pal.orange, on_mixes), pal.urgent, pal.muted, pal.bg)
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "nav_search", hotkey: evotui.superscript_digit(5u64), left: "Search", right: "" }, evotui.border_color(pal, pal.accent, search_on), evotui.title_color(pal, pal.accent, search_on), pal.urgent, pal.muted, pal.bg)
 
     let now_bc = now_panel_border(s.state, pal)
     let now_ic = now_state_color(s.state, pal)
     let now_tc = if s.state == PlayState.Stopped { pal.muted } else { pal.fg }
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "now_panel", now_panel_icon(s), now_panel_title(s), "",
-        now_bc, now_tc, now_ic, pal.muted, pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "now_panel", hotkey: now_panel_icon(s), left: now_panel_title(s), right: "" }, now_bc, now_tc, now_ic, pal.muted, pal.bg)
 
     let list_bc = list_panel_border(s, pal)
     let list_tc = if search_on { evotui.title_color(pal, pal.accent, true) } else { view_accent(s.view, pal) }

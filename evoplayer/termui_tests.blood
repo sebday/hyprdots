@@ -121,7 +121,7 @@ priv fn click_keyed_msg(mut rt: tui.Runtime<Msg>, key: str) -> Option<Msg> {
 test "palette: TOML and JSON parsing override colors and derive borders" {
     let base = evotui.default_palette()
     let toml_txt = "# theme\nbackground = \"#101218\"\nforeground = '#e0e6f0'\naccent = \"#ff6600\"\ncolor2 = \"#22cc66\"\n"
-    let p1 = evotui.parse_colors_toml(toml_txt, base)
+    let p1 = evotui.parse_colors_toml(toml_txt, base.clone())
     assert(evotui.color_rgb(p1.bg) == (0x10u8, 0x12u8, 0x18u8))
     assert(evotui.color_rgb(p1.fg) == (0xe0u8, 0xe6u8, 0xf0u8))
     assert(evotui.color_rgb(p1.accent) == (0xffu8, 0x66u8, 0x00u8))
@@ -129,7 +129,7 @@ test "palette: TOML and JSON parsing override colors and derive borders" {
     assert(base != p1)
 
     let json_txt = "{\"accent\":\"#00ccff\",\"urgent\":\"#ee2244\"}"
-    let p2 = evotui.parse_theme_json(json_txt, p1)
+    let p2 = evotui.parse_theme_json(json_txt, p1.clone())
     assert(evotui.color_rgb(p2.accent) == (0x00u8, 0xccu8, 0xffu8))
     assert(evotui.color_rgb(p2.urgent) == (0xeeu8, 0x22u8, 0x44u8))
     assert(evotui.color_rgb(p2.bg) == (0x10u8, 0x12u8, 0x18u8))

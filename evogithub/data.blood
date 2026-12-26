@@ -577,9 +577,9 @@ pub fn lock_file_pid(name: str) -> str {
 
 priv fn query_lock_dir_paths(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let entries: Vec<std.sys.DirEntry> = try {
-        std.sys.Fs.list(dir.clone())?
+        std.sys.Fs.list(dir)?
     } catch {
-        _ => return [],
+        std.sys.IoError { .. } => return [],
     }
     let out: Vec<str> = []
     for i in 0u64..entries.len() {
@@ -590,15 +590,15 @@ priv fn query_lock_dir_paths(dir: str) -> Vec<str> needs { std.sys.Fs } {
         let full = "${dir}/${name}"
         let pid = lock_file_pid(name)
         let alive = if pid.len() > 0u64 {
-            try { std.sys.Fs.exists("/proc/${pid}")? } catch { _ => false }
+            try { std.sys.Fs.exists("/proc/${pid}")? } catch { std.sys.IoError { .. } => false }
         } else {
             false
         }
         if !alive {
-            let _ = try { std.sys.Fs.remove(full)?; true } catch { _ => false }
+            let _ = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
             continue
         }
-        let txt = try { std.sys.Fs.read_text(full)? } catch { _ => "" }
+        let txt = ((try { Option.Some(std.sys.Fs.read_text(full)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }) ?? "")
         for line_v in txt.lines() {
             let p = line_v.trim_view()
             if p.len() > 0u64 && !str_vec_contains(out, p) {
@@ -679,7 +679,7 @@ priv fn read_github_raw_files(p: config.Paths) -> (str, str) needs { std.sys.Fs 
     (gh_raw, dirty_raw)
 }
 
-pub fn empty_state(pal: evotui.TuiPalette) -> GhTuiState {
+pub fn empty_state(move pal: evotui.TuiPalette) -> GhTuiState {
     GhTuiState {
         paths: config.Paths {
             home: "",
@@ -722,26 +722,18 @@ pub fn load_cached_state(move p: config.Paths) -> GhTuiState needs { std.sys.Fs,
     let ps: Vec<i64> = []
     for _ in 0u64..init_pushing.len() { ps.push(0) }
 
-    GhTuiState {
-        paths: move p,
-        pal,
-        gh,
-        raw_gh: gh_raw,
-        raw_dirty: dirty_raw,
-        focused_section: SECTION_REPOS,
-        selected_day: init_day,
-        selected_repo: 0u64,
-        scroll_y: 0u32,
-        committing: init_committing,
-        commit_started_ns: cs,
-        pushing: init_pushing,
-        push_started_ns: ps,
-        spinner_tick: 0u64,
-        refreshing: false,
-        help_open: false,
-        now_ns,
-        last_refresh_ns: 0,
-    }
+    let s = empty_state(move pal)
+    s.paths = move p
+    s.gh = gh
+    s.raw_gh = gh_raw
+    s.raw_dirty = dirty_raw
+    s.selected_day = init_day
+    s.committing = init_committing
+    s.commit_started_ns = cs
+    s.pushing = init_pushing
+    s.push_started_ns = ps
+    s.now_ns = now_ns
+    s
 }
 
 pub fn reload_theme(mut s: GhTuiState) -> bool needs { std.sys.Fs } {

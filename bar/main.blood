@@ -118,7 +118,7 @@ priv fn unix_send_all(fd: std.os.Fd, payload: str, timeout_ns: u64) -> bool need
     let tx = std.bytes.Bytes.with_capacity(payload.len())
     tx.push_str(payload)
     let sent: u64 = 0u64
-    let poller_opt: Option<std.sys.Poller> = try { .Some(std.sys.Poll.open()?) } catch { std.sys.IoError { .. } => .None }
+    let poller_opt: Option<std.sys.Poller> = try { Option.Some(std.sys.Poll.open()?) } catch { std.sys.IoError { .. } => .None }
     let poller = match move poller_opt { .Some(p) => move p, .None => return false }
     defer { let _ = try { std.sys.Poll.close(mut poller)?; true } catch { std.sys.IoError { .. } => false } }
     let reg_ok = try {
@@ -160,7 +160,7 @@ priv fn unix_read_bounded(
     stop_on_newline: bool,
     timeout_ns: u64,
 ) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let poller_opt: Option<std.sys.Poller> = try { .Some(std.sys.Poll.open()?) } catch { std.sys.IoError { .. } => .None }
+    let poller_opt: Option<std.sys.Poller> = try { Option.Some(std.sys.Poll.open()?) } catch { std.sys.IoError { .. } => .None }
     let poller = match move poller_opt { .Some(p) => move p, .None => return "" }
     defer { let _ = try { std.sys.Poll.close(mut poller)?; true } catch { std.sys.IoError { .. } => false } }
     let reg_ok = try {
@@ -210,7 +210,7 @@ priv fn unix_read_bounded(
 }
 
 priv fn unix_roundtrip(sock_path: str, payload: str, max_bytes: u64) -> str needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let fd_opt: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(sock_path)?) } catch { std.sys.IoError { .. } => .None }
+    let fd_opt: Option<std.os.Fd> = try { Option.Some(std.sys.Unix.connect(sock_path)?) } catch { std.sys.IoError { .. } => .None }
     let fd = match move fd_opt { .Some(f) => move f, .None => return "" }
     defer std.sys.Net.close_quiet(move fd)
     let nb_ok = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
@@ -220,7 +220,7 @@ priv fn unix_roundtrip(sock_path: str, payload: str, max_bytes: u64) -> str need
 }
 
 priv fn unix_line_rpc(sock_path: str, payload: str) -> str needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let fd_opt: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(sock_path)?) } catch { std.sys.IoError { .. } => .None }
+    let fd_opt: Option<std.os.Fd> = try { Option.Some(std.sys.Unix.connect(sock_path)?) } catch { std.sys.IoError { .. } => .None }
     let fd = match move fd_opt { .Some(f) => move f, .None => return "" }
     defer std.sys.Net.close_quiet(move fd)
     let nb_ok = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
@@ -245,12 +245,10 @@ priv fn lock_file_pid(name: str) -> str {
     let dash = try { name.find("-")? } catch { std.NotFound { .. } => return "" }
     if dash == 0u64 { return "" }
     let out = ""
-    let i: u64 = 0u64
-    while i < dash {
+    for i in 0u64..dash {
         let b = name.byte(i)
         if b < 48u8 || b > 57u8 { return "" }
         out.push_byte(b)
-        i += 1u64
     }
     out
 }
@@ -270,7 +268,7 @@ priv fn capture_quick(program: str, args: Vec<str>, limit: u64, timeout_ms: u64)
 }
 
 priv fn read_sysfs_file(dir: str, name: str) -> str needs { std.sys.Fs } {
-    try { std.sys.Fs.read_text("${dir}/${name}")? } catch { _ => "" }
+    std.sys.Fs.read_text("${dir}/${name}") ?? ""
 }
 
 priv fn wifi_uses_nmcli() -> bool needs { std.sys.Process } {
@@ -286,15 +284,13 @@ priv fn iwd_wifi_device_from(device_raw: str) -> str needs { std.sys.Fs } {
             return cols[0].clone()
         }
     }
-    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list("/sys/class/net")? } catch { _ => return "" }
-    let i: u64 = 0u64
-    while i < entries.len() {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list("/sys/class/net") catch { std.sys.IoError { .. } => return "" }
+    for i in 0u64..entries.len() {
         let nm = entries[i].name.clone()
         let phy = "/sys/class/net/${nm}/phy80211"
-        if (try { std.sys.Fs.exists(phy)? } catch { _ => false }) {
+        if std.sys.Fs.exists(phy) ?? false {
             return nm
         }
-        i += 1u64
     }
     ""
 }
@@ -321,7 +317,7 @@ priv fn query_wifi_iwd(full_scan: bool) -> WifiSnapshot needs { std.sys.Fs, std.
     } else {
         ""
     }
-    parse_wifi_iwd(device_raw, station_raw, networks_raw, known_raw, device)
+    parse_wifi_iwd(WifiIwdRaw { device: device_raw, station: station_raw, networks: networks_raw, known: known_raw, fallback_device: device })
 }
 
 priv fn parse_cursorpos(raw: str) -> (i64, i64, bool) {
@@ -329,8 +325,8 @@ priv fn parse_cursorpos(raw: str) -> (i64, i64, bool) {
     let comma = try { trimmed.find(",")? } catch { std.NotFound { .. } => return (0, 0, false) }
     let x_s: view str = trimmed[0u64..comma]
     let y_s: view str = trimmed[comma + 1u64..trimmed.len()]
-    let x_opt: Option<i64> = try { .Some(x_s.trim_view().parse_i64()?) } catch { _ => .None }
-    let y_opt: Option<i64> = try { .Some(y_s.trim_view().parse_i64()?) } catch { _ => .None }
+    let x_opt: Option<i64> = try { Option.Some(x_s.trim_view().parse_i64()?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+    let y_opt: Option<i64> = try { Option.Some(y_s.trim_view().parse_i64()?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
     match (x_opt, y_opt) {
         (.Some(x), .Some(y)) => (x, y, true),
         _ => (0, 0, false),
@@ -353,18 +349,26 @@ priv fn push_json_kv_node(mut out: std.bytes.Bytes, mut first: bool, key: str, v
     val.encode_into(mut out)
 }
 
+pub struct ShellJsonPatch {
+    pub existing: str,
+    pub bar_out: str,
+    pub bar_pos: str,
+    pub notif_out: str,
+    pub notif_pos: str,
+    pub notif_align: str,
+}
+
 /// Updates bar & notification placement fields in `shell.json` while preserving all other keys.
-pub fn update_shell_json(
-    existing_raw: str,
-    bar_out: str,
-    bar_pos: str,
-    notif_out: str,
-    notif_pos: str,
-    notif_align: str,
-) -> str {
+pub fn update_shell_json(patch: ShellJsonPatch) -> str {
+    let existing_raw = patch.existing
+    let bar_out = patch.bar_out
+    let bar_pos = patch.bar_pos
+    let notif_out = patch.notif_out
+    let notif_pos = patch.notif_pos
+    let notif_align = patch.notif_align
     let trimmed = existing_raw.trim_view()
     let doc_opt: Option<std.json.Doc> = if trimmed.len() > 0u64 {
-        try { .Some(std.json.Doc.parse(trimmed)?) } catch { std.json.Bad { .. } => .None }
+        try { Option.Some(std.json.Doc.parse(trimmed)?) } catch { std.json.Bad { .. } => .None }
     } else {
         .None
     }
@@ -458,24 +462,20 @@ pub fn update_shell_json(
 
 priv fn is_safe_slug(s: str) -> bool {
     if s.len() == 0u64 || s.len() > 32u64 { return false }
-    let i: u64 = 0u64
-    while i < s.len() {
+    for i in 0u64..s.len() {
         let b = s.byte(i)
         let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8
         if !ok { return false }
-        i += 1u64
     }
     true
 }
 
 priv fn is_safe_hex_addr(s: str) -> bool {
     if s.len() == 0u64 || s.len() > 32u64 { return false }
-    let i: u64 = 0u64
-    while i < s.len() {
+    for i in 0u64..s.len() {
         let b = s.byte(i)
         let ok = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8) || b == 120u8 || b == 88u8
         if !ok { return false }
-        i += 1u64
     }
     true
 }
@@ -483,15 +483,13 @@ priv fn is_safe_hex_addr(s: str) -> bool {
 priv fn shell_quote_single(s: str) -> str {
     let buf = std.bytes.Bytes.with_capacity(s.len() + 4u64)
     buf.push_byte(39u8)
-    let i: u64 = 0u64
-    while i < s.len() {
+    for i in 0u64..s.len() {
         let b = s.byte(i)
         if b == 39u8 {
             buf.push_str("'\\''")
         } else {
             buf.push_byte(b)
         }
-        i += 1u64
     }
     buf.push_byte(39u8)
     try { std.bytes.Bytes.into_str(move buf)? } catch { std.Malformed { .. } => "''" }
@@ -499,8 +497,7 @@ priv fn shell_quote_single(s: str) -> str {
 
 priv fn lua_escape_str(s: str) -> str {
     let buf = std.bytes.Bytes.with_capacity(s.len() + 8u64)
-    let i: u64 = 0u64
-    while i < s.len() {
+    for i in 0u64..s.len() {
         let b = s.byte(i)
         if b == 92u8 {
             buf.push_str("\\\\")
@@ -513,19 +510,18 @@ priv fn lua_escape_str(s: str) -> str {
         } else if b >= 32u8 {
             buf.push_byte(b)
         }
-        i += 1u64
     }
-    try { std.bytes.Bytes.into_str(move buf)? } catch { std.Malformed { .. } => "" }
+    std.bytes.Bytes.into_str(move buf) ?? ""
 }
 
 pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Process, sys.SysHost } {
     fn read_optional(path: str) -> Option<str> {
-        try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+        try { Option.Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
     }
 
     fn read_bytes_optional(path: str) -> Option<Vec<u8>> {
         if path.len() == 0u64 { return .None }
-        try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
+        try { Option.Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
     }
 
     fn write_optional(path: str, content: str) {
@@ -736,13 +732,11 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
             lock_dir,
         ]
         let added: u64 = 0u64
-        let i: u64 = 0u64
-        while i < paths.len() {
+        for i in 0u64..paths.len() {
             if paths[i].len() > 0u64 {
                 args.push(paths[i].clone())
                 added += 1u64
             }
-            i += 1u64
         }
         if added == 0u64 { return }
         proc.spawn_detached("/usr/bin/bash", args)
@@ -750,10 +744,9 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
 
     fn query_github_committing() -> Vec<str> {
         let dir = github_commit_lock_dir()
-        let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir.clone())? } catch { _ => return [] }
+        let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return [] }
         let out: Vec<str> = []
-        let i: u64 = 0u64
-        while i < entries.len() {
+        for i in 0u64..entries.len() {
             let name = entries[i].name.clone()
             if !name.ends_with(".lock") {
                 i += 1u64
@@ -762,23 +755,22 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
             let full = "${dir}/${name}"
             let pid = lock_file_pid(name)
             let alive = if pid.len() > 0u64 {
-                try { std.sys.Fs.exists("/proc/${pid}")? } catch { _ => false }
+                try { std.sys.Fs.exists("/proc/${pid}")? } catch { std.sys.IoError { .. } => false }
             } else {
                 false
             }
             if !alive {
-                let _ = try { std.sys.Fs.remove(full)?; true } catch { _ => false }
+                let _ = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
                 i += 1u64
                 continue
             }
-            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => "" }
+            let txt = ((try { Option.Some(std.sys.Fs.read_text(full)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }) ?? "")
             for line_v in txt.lines() {
                 let p = line_v.trim_view()
                 if p.len() > 0u64 && !str_vec_contains(out, p) {
                     out.push(p.to_owned())
                 }
             }
-            i += 1u64
         }
         out
     }
@@ -797,13 +789,11 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
             msg,
         ]
         let added: u64 = 0u64
-        let i: u64 = 0u64
-        while i < paths.len() {
+        for i in 0u64..paths.len() {
             if paths[i].len() > 0u64 {
                 args.push(paths[i].clone())
                 added += 1u64
             }
-            i += 1u64
         }
         if added == 0u64 { return }
         proc.spawn_detached("/usr/bin/bash", args)
@@ -834,25 +824,23 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
 
     fn query_battery(with_profile: bool) -> BatterySnapshot {
         let root = "/sys/class/power_supply"
-        let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(root)? } catch { _ => return BatterySnapshot.absent() }
+        let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return BatterySnapshot.absent() }
         let bat_name = ""
         let ac_online = false
-        let i: u64 = 0u64
-        while i < entries.len() {
+        for i in 0u64..entries.len() {
             let nm = entries[i].name.clone()
             if bat_name.len() == 0u64 && nm.starts_with("BAT") {
                 bat_name = nm
             } else if nm.starts_with("AC") || nm.starts_with("ADP") || nm.starts_with("ACAD") {
-                let on_s = try { std.sys.Fs.read_text("${root}/${nm}/online")? } catch { _ => "" }
+                let on_s = ((try { Option.Some(std.sys.Fs.read_text("${root}/${nm}/online")?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }) ?? "")
                 if on_s.trim_view() == "1" { ac_online = true }
             } else {
-                let typ = try { std.sys.Fs.read_text("${root}/${nm}/type")? } catch { _ => "" }
+                let typ = ((try { Option.Some(std.sys.Fs.read_text("${root}/${nm}/type")?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }) ?? "")
                 if typ.trim_view() == "Mains" {
-                    let on_s = try { std.sys.Fs.read_text("${root}/${nm}/online")? } catch { _ => "" }
+                    let on_s = ((try { Option.Some(std.sys.Fs.read_text("${root}/${nm}/online")?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }) ?? "")
                     if on_s.trim_view() == "1" { ac_online = true }
                 }
             }
-            i += 1u64
         }
         if bat_name.len() == 0u64 {
             return BatterySnapshot.absent()
@@ -918,7 +906,7 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
             } else {
                 ""
             }
-            return parse_wifi_nmcli(radio_raw, dev_raw, list_raw, ip_raw, saved_raw)
+            return parse_wifi_nmcli(WifiNmcliRaw { radio: radio_raw, dev: dev_raw, list: list_raw, ip: ip_raw, saved: saved_raw })
         }
         query_wifi_iwd(full_scan)
     }
@@ -977,8 +965,14 @@ pub layer LiveBarFeed: BarFeed needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
         if bar_out.len() == 0u64 { return }
         let _ = try { std.sys.Fs.make_dir_all(config_dir)?; true } catch { std.sys.IoError { .. } => false }
         let path = "${config_dir}/shell.json"
-        let existing = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-        let next_json = update_shell_json(existing, bar_out, bar_pos, notif_out, notif_pos, notif_align)
+        let existing_opt: Option<str> = try {
+            .Some(std.sys.Fs.read_text(path)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+            std.Malformed { .. } => .None,
+        }
+        let existing = existing_opt ?? ""
+        let next_json = update_shell_json(ShellJsonPatch { existing: existing, bar_out: bar_out.clone(), bar_pos: bar_pos.clone(), notif_out: notif_out.clone(), notif_pos: notif_pos.clone(), notif_align: notif_align.clone() })
         let bytes: [u8] = next_json
         let _ = try { std.sys.Fs.write_atomic(path, bytes)?; true } catch { std.sys.IoError { .. } => false }
     }
@@ -1173,28 +1167,16 @@ pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
     let pal = BarFeed.load_palette(p.theme_dir, p.state_dir, p.config_dir)
     let btc = parse_stock_quote(BarFeed.read_optional("${p.cache_dir}/bar-history/btc-history.json") ?? "", "BTC")
     let spcx = parse_stock_quote(BarFeed.read_optional("${p.cache_dir}/bar-history/spcx-history.json") ?? "", "SPCX")
-    let btc_market = parse_market_snapshot(
-        BarFeed.read_optional("${p.cache_dir}/stocks/bar/btc-30.json") ?? "",
-        BarFeed.read_optional("${p.cache_dir}/stocks/bar/news-btc.json") ?? "",
-        "BTC",
-        "Kraken",
-    )
-    let spcx_market = parse_market_snapshot(
-        BarFeed.read_optional("${p.cache_dir}/stocks/bar/spcx-30.json") ?? "",
-        BarFeed.read_optional("${p.cache_dir}/stocks/bar/news-spcx.json") ?? "",
-        "SPCX",
-        "Trading 212",
-    )
+    let btc_market = parse_market_snapshot(MarketRaw { quote: BarFeed.read_optional("${p.cache_dir}/stocks/bar/btc-30.json") ?? "", news: BarFeed.read_optional("${p.cache_dir}/stocks/bar/news-btc.json") ?? "", symbol: "BTC", fallback_src: "Kraken" })
+    let spcx_market = parse_market_snapshot(MarketRaw { quote: BarFeed.read_optional("${p.cache_dir}/stocks/bar/spcx-30.json") ?? "", news: BarFeed.read_optional("${p.cache_dir}/stocks/bar/news-spcx.json") ?? "", symbol: "SPCX", fallback_src: "Trading 212" })
     let gh = parse_github_snapshot(
         BarFeed.read_optional("${p.cache_dir}/github/github.json") ?? "",
         BarFeed.read_optional("${p.cache_dir}/github/repo-dirty.json") ?? "",
     )
     let gh_committing = BarFeed.query_github_committing()
     let gh_commit_ts: Vec<i64> = []
-    let gci: u64 = 0u64
-    while gci < gh_committing.len() {
+    for gci in 0u64..gh_committing.len() {
         gh_commit_ts.push(0)
-        gci += 1u64
     }
     let secmon = parse_secmon_snapshot(BarFeed.read_optional("${p.cache_dir}/secmon/status.json") ?? "")
     let np = parse_evoplayer_state(BarFeed.query_evoplayer())
@@ -1228,7 +1210,7 @@ pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
     let sh_raw = BarFeed.read_optional("${p.config_dir}/shell.json") ?? ""
     let sh_trim = sh_raw.trim_view()
     if sh_trim.len() > 0u64 {
-        let doc_opt: Option<std.json.Doc> = try { .Some(std.json.Doc.parse(sh_trim)?) } catch { std.json.Bad { .. } => .None }
+        let doc_opt: Option<std.json.Doc> = try { Option.Some(std.json.Doc.parse(sh_trim)?) } catch { std.json.Bad { .. } => .None }
         match doc_opt {
             .Some(d) => {
                 let doc = d.root()
@@ -1263,12 +1245,23 @@ pub fn load_bar_state(p: config.Paths) -> BarState needs { BarFeed } {
     let wifi = BarFeed.query_wifi(false)
     let (tb_apps, tb_pins, tb_icon_map) = BarFeed.load_taskbar_assets(p.home, p.config_dir, p.evoshell_root)
     let tb_windows = if window_mode {
-        parse_hypr_taskbar_windows_cached(
-            BarFeed.query_hypr_clients(),
-            BarFeed.query_hypr_activewindow(),
-            tb_icon_map,
-            tb_apps,
-        )
+        if tb_icon_map.len() == 0u64 {
+            parse_hypr_taskbar_windows(
+                BarFeed.query_hypr_clients(),
+                BarFeed.query_hypr_activewindow(),
+                tb_apps,
+                tb_pins,
+                "",
+                "",
+            )
+        } else {
+            parse_hypr_taskbar_windows_cached(
+                BarFeed.query_hypr_clients(),
+                BarFeed.query_hypr_activewindow(),
+                tb_icon_map,
+                tb_apps,
+            )
+        }
     } else {
         []
     }
@@ -1367,24 +1360,20 @@ priv fn sync_github_committing(mut s: BarState) needs { BarFeed } {
     let now = BarFeed.wall_ns()
     let next_paths: Vec<str> = []
     let next_ts: Vec<i64> = []
-    let i: u64 = 0u64
-    while i < live.len() {
+    for i in 0u64..live.len() {
         if !str_vec_contains(next_paths, live[i]) {
             next_paths.push(live[i].clone())
             next_ts.push(0)
         }
-        i += 1u64
     }
     // Keep recently clicked repos during a 2.5s grace window while the detached bash wrapper creates its lock file.
-    let j: u64 = 0u64
-    while j < s.github_committing.len() {
+    for j in 0u64..s.github_committing.len() {
         let p = s.github_committing[j]
         let ts = if j < s.github_commit_started_ns.len() { s.github_commit_started_ns[j] } else { 0 }
         if ts > 0 && now >= ts && (now - ts) < 2500000000 && !str_vec_contains(next_paths, p) {
             next_paths.push(p.clone())
             next_ts.push(ts)
         }
-        j += 1u64
     }
     s.github_committing = next_paths
     s.github_commit_started_ns = next_ts
@@ -1417,7 +1406,7 @@ pub fn refresh_popout_data(mut s: BarState, id: u8) needs { BarFeed } {
         s.secmon = parse_secmon_snapshot(BarFeed.read_optional("${s.paths.cache_dir}/secmon/status.json") ?? "")
     } else if id == POPOUT_BLUETOOTH {
         let (p, c, sh, hints) = BarFeed.query_bluetooth(s.paths.evoshell_root)
-        s.bt = parse_bluetooth_devices(p, c, sh, hints)
+        s.bt = parse_bluetooth_devices(BluetoothRaw { paired: p, connected: c, show: sh, hints_json: hints })
     } else if id == POPOUT_DISPLAY {
         let (_, list_j) = BarFeed.query_hypr_ws()
         s.monitors = parse_hypr_monitors(BarFeed.query_hypr_monitors(), list_j)
@@ -1430,20 +1419,10 @@ pub fn refresh_popout_data(mut s: BarState, id: u8) needs { BarFeed } {
         let h = parse_scrobble_history(h_raw, s.now_playing.path, s.now_playing.title)
         if h.ok { s.history = h }
     } else if id == POPOUT_BTC {
-        s.btc_market = parse_market_snapshot(
-            BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/btc-30.json") ?? "",
-            BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/news-btc.json") ?? "",
-            "BTC",
-            "Kraken",
-        )
+        s.btc_market = parse_market_snapshot(MarketRaw { quote: BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/btc-30.json") ?? "", news: BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/news-btc.json") ?? "", symbol: "BTC", fallback_src: "Kraken" })
         BarFeed.trigger_market_refresh(s.paths.evoshell_root, true)
     } else if id == POPOUT_SPCX {
-        s.spcx_market = parse_market_snapshot(
-            BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/spcx-30.json") ?? "",
-            BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/news-spcx.json") ?? "",
-            "SPCX",
-            "Trading 212",
-        )
+        s.spcx_market = parse_market_snapshot(MarketRaw { quote: BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/spcx-30.json") ?? "", news: BarFeed.read_optional("${s.paths.cache_dir}/stocks/bar/news-spcx.json") ?? "", symbol: "SPCX", fallback_src: "Trading 212" })
         BarFeed.trigger_market_refresh(s.paths.evoshell_root, false)
     } else if id == POPOUT_CALENDAR {
         let wall = BarFeed.wall_ns()
@@ -1479,20 +1458,16 @@ priv fn is_bar_item_hidden(hidden: Vec<str>, slug: str) -> bool {
 }
 
 priv fn str_vec_contains(v: Vec<str>, target: str) -> bool {
-    let i: u64 = 0u64
-    while i < v.len() {
+    for i in 0u64..v.len() {
         if v[i] == target { return true }
-        i += 1u64
     }
     false
 }
 
 priv fn str_vec_eq(a: Vec<str>, b: Vec<str>) -> bool {
     if a.len() != b.len() { return false }
-    let i: u64 = 0u64
-    while i < a.len() {
+    for i in 0u64..a.len() {
         if a[i] != b[i] { return false }
-        i += 1u64
     }
     true
 }
@@ -1513,10 +1488,8 @@ priv fn parse_str_arr_field(v: std.json.DocNode, k: str) -> Vec<str> {
 }
 
 priv fn has_dirty_github_repo(g: GithubSnapshot) -> bool {
-    let gi: u64 = 0u64
-    while gi < g.dirty_repos.len() {
+    for gi in 0u64..g.dirty_repos.len() {
         if g.dirty_repos[gi].dirty_count > 0 { return true }
-        gi += 1u64
     }
     false
 }
@@ -1524,19 +1497,15 @@ priv fn has_dirty_github_repo(g: GithubSnapshot) -> bool {
 priv fn normalize_bar_order(raw: Vec<str>) -> Vec<str> {
     let defs = default_bar_order()
     let out: Vec<str> = []
-    let i: u64 = 0u64
-    while i < raw.len() {
+    for i in 0u64..raw.len() {
         if str_vec_contains(defs, raw[i]) && !str_vec_contains(out, raw[i]) {
             out.push(raw[i].clone())
         }
-        i += 1u64
     }
-    let j: u64 = 0u64
-    while j < defs.len() {
+    for j in 0u64..defs.len() {
         if !str_vec_contains(out, defs[j]) {
             out.push(defs[j].clone())
         }
-        j += 1u64
     }
     out
 }
@@ -1556,7 +1525,7 @@ priv fn sync_shell_placement(mut s: BarState) needs { BarFeed } {
     let sh_raw = BarFeed.read_optional("${s.paths.config_dir}/shell.json") ?? ""
     let sh_trim = sh_raw.trim_view()
     if sh_trim.len() == 0u64 { return }
-    let doc_opt: Option<std.json.Doc> = try { .Some(std.json.Doc.parse(sh_trim)?) } catch { std.json.Bad { .. } => .None }
+    let doc_opt: Option<std.json.Doc> = try { Option.Some(std.json.Doc.parse(sh_trim)?) } catch { std.json.Bad { .. } => .None }
     match doc_opt {
         .Some(d) => {
             let doc = d.root()
@@ -1595,8 +1564,7 @@ priv fn sync_shell_placement(mut s: BarState) needs { BarFeed } {
 
 priv fn taskbar_windows_eq(a: Vec<TaskbarWindow>, b: Vec<TaskbarWindow>) -> bool {
     if a.len() != b.len() { return false }
-    let i: u64 = 0u64
-    while i < a.len() {
+    for i in 0u64..a.len() {
         if a[i].address != b[i].address
             || a[i].title != b[i].title
             || a[i].minimized != b[i].minimized
@@ -1604,18 +1572,28 @@ priv fn taskbar_windows_eq(a: Vec<TaskbarWindow>, b: Vec<TaskbarWindow>) -> bool
             || a[i].icon_path != b[i].icon_path {
             return false
         }
-        i += 1u64
     }
     true
 }
 
 pub fn refresh_taskbar_windows(mut s: BarState) needs { BarFeed } {
-    let parsed = parse_hypr_taskbar_windows_cached(
-        BarFeed.query_hypr_clients(),
-        BarFeed.query_hypr_activewindow(),
-        s.taskbar_icon_map,
-        s.taskbar_apps,
-    )
+    let parsed = if s.taskbar_icon_map.len() == 0u64 {
+        parse_hypr_taskbar_windows(
+            BarFeed.query_hypr_clients(),
+            BarFeed.query_hypr_activewindow(),
+            s.taskbar_apps,
+            s.taskbar_pins,
+            "",
+            "",
+        )
+    } else {
+        parse_hypr_taskbar_windows_cached(
+            BarFeed.query_hypr_clients(),
+            BarFeed.query_hypr_activewindow(),
+            s.taskbar_icon_map,
+            s.taskbar_apps,
+        )
+    }
     let merged = reconcile_taskbar_windows(s.taskbar_windows, parsed)
     if !taskbar_windows_eq(s.taskbar_windows, merged) {
         s.taskbar_windows = merged
@@ -1683,10 +1661,8 @@ pub fn refresh_bar(mut s: BarState) needs { BarFeed } {
         s.net.tx_bps = if tx >= s.net.prev_tx { tx - s.net.prev_tx } else { 0u64 }
         let next_hist: Vec<f64> = []
         let start = if s.net.rx_history.len() >= 30u64 { s.net.rx_history.len() - 29u64 } else { 0u64 }
-        let hi = start
-        while hi < s.net.rx_history.len() {
+        for hi in start..s.net.rx_history.len() {
             next_hist.push(s.net.rx_history[hi])
-            hi += 1u64
         }
         next_hist.push(s.net.rx_bps.to_f64())
         s.net.rx_history = next_hist
@@ -1893,13 +1869,13 @@ pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
             let next_on = !s.bt.powered
             BarFeed.set_bluetooth_power(next_on)
             let (p, c, sh, hints) = BarFeed.query_bluetooth(s.paths.evoshell_root)
-            s.bt = parse_bluetooth_devices(p, c, sh, hints)
+            s.bt = parse_bluetooth_devices(BluetoothRaw { paired: p, connected: c, show: sh, hints_json: hints })
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
         Msg.ToggleBtDevice { mac, connected } => {
             BarFeed.toggle_bt_device(mac, !connected)
             let (p, c, sh, hints) = BarFeed.query_bluetooth(s.paths.evoshell_root)
-            s.bt = parse_bluetooth_devices(p, c, sh, hints)
+            s.bt = parse_bluetooth_devices(BluetoothRaw { paired: p, connected: c, show: sh, hints_json: hints })
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
         Msg.OpenSteam => {
@@ -1943,7 +1919,7 @@ pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
         },
         Msg.EvoSyncToggleFolder { pair_id, folder, included } => {
-            BarFeed.evosync_set_folder(s.paths.evoshell_root, pair_id.clone(), folder, !included)
+            BarFeed.evosync_set_folder(s.paths.evoshell_root, pair_id, folder, !included)
             s.evosync_folders = parse_evosync_folders(BarFeed.evosync_folders(s.paths.evoshell_root, pair_id))
             s.evosync = parse_evosync_snapshot(BarFeed.query_evosync(s.paths.evoshell_root))
             s.ui_rev = s.ui_rev.wrapping_add(1u64)
@@ -2013,15 +1989,13 @@ pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
         Msg.GithubCommitAll => {
             let paths: Vec<str> = []
             let now = BarFeed.wall_ns()
-            let i: u64 = 0u64
-            while i < s.github.dirty_repos.len() {
+            for i in 0u64..s.github.dirty_repos.len() {
                 let p = s.github.dirty_repos[i].path
                 if s.github.dirty_repos[i].dirty_count > 0 && p.len() > 0u64 && !str_vec_contains(s.github_committing, p) {
                     paths.push(p.clone())
                     s.github_committing.push(p.clone())
                     s.github_commit_started_ns.push(now)
                 }
-                i += 1u64
             }
             if paths.len() > 0u64 {
                 BarFeed.github_commit_repos(s.paths.evoshell_root, paths)
@@ -2030,12 +2004,10 @@ pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
         },
         Msg.GithubPushAll => {
             let paths: Vec<str> = []
-            let i: u64 = 0u64
-            while i < s.github.dirty_repos.len() {
+            for i in 0u64..s.github.dirty_repos.len() {
                 if s.github.dirty_repos[i].unpushed > 0 && s.github.dirty_repos[i].path.len() > 0u64 {
                     paths.push(s.github.dirty_repos[i].path.clone())
                 }
-                i += 1u64
             }
             BarFeed.github_push_repos(s.paths.evoshell_root, paths)
             let _ = s.ctrl.dismiss_popout()
@@ -2138,26 +2110,22 @@ pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
         Msg.TaskbarDragStart { address } => {
             s.taskbar_drag_addr = address.clone()
             s.taskbar_drag_moved = false
-            let i: u64 = 0u64
-            while i < s.taskbar_windows.len() {
+            for i in 0u64..s.taskbar_windows.len() {
                 if s.taskbar_windows[i].address == address {
                     s.taskbar_drag_origin = i
                     break
                 }
-                i += 1u64
             }
         },
         Msg.TaskbarDragMove { address, dx } => {
             if s.taskbar_drag_addr != address {
                 s.taskbar_drag_addr = address.clone()
                 s.taskbar_drag_moved = false
-                let i: u64 = 0u64
-                while i < s.taskbar_windows.len() {
+                for i in 0u64..s.taskbar_windows.len() {
                     if s.taskbar_windows[i].address == address {
                         s.taskbar_drag_origin = i
                         break
                     }
-                    i += 1u64
                 }
             }
             if !s.taskbar_drag_moved && (dx >= 6.0 || dx <= -6.0) {
@@ -2186,15 +2154,13 @@ pub fn apply_msg(mut s: BarState, msg: Msg) needs { BarFeed } {
             s.taskbar_drag_addr = ""
             s.taskbar_drag_moved = false
             if was_click {
-                let i: u64 = 0u64
-                while i < s.taskbar_windows.len() {
+                for i in 0u64..s.taskbar_windows.len() {
                     if s.taskbar_windows[i].address == address {
                         let w = s.taskbar_windows[i]
                         BarFeed.taskbar_click_window(w.address, w.focused, w.minimized, s.ctrl.active_ws)
                         refresh_taskbar_windows(mut s)
                         break
                     }
-                    i += 1u64
                 }
             }
             s.bar_rev = s.bar_rev.wrapping_add(1u64)
@@ -2230,7 +2196,7 @@ priv fn stock_tone_color(tone: i8, pal: theme.Palette) -> ui.Color {
 
 priv fn draw_stock_pill(mut v: ui.View<Msg>, key: str, q: StockQuote, popout_id: u8, active_popout: u8, pal: theme.Palette) {
     let is_open = active_popout == popout_id
-    let pill_st = v.style(theme.bar_pill_style(pal, is_open, false))
+    let pill_st = v.style(theme.bar_pill_style(pal, theme.BarPillFlags { active: is_open, window_mode: false }))
     let sym_st = v.style(theme.text_style(if is_open { pal.accent } else { pal.muted }, theme.TYPE_BODY, true))
     let val_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, true))
     let dlt_st = v.style(theme.text_style(stock_tone_color(q.tone, pal), theme.TYPE_BODY, true))
@@ -2277,8 +2243,7 @@ priv fn draw_tray_icon(
 
 priv fn count_visible_tray_icons(s: BarState) -> u64 {
     let n: u64 = 0u64
-    let bi: u64 = 0u64
-    while bi < s.bar_order.len() {
+    for bi in 0u64..s.bar_order.len() {
         let slug = s.bar_order[bi]
         if !is_bar_item_hidden(s.bar_hidden, slug) {
             if slug == "battery" {
@@ -2291,15 +2256,13 @@ priv fn count_visible_tray_icons(s: BarState) -> u64 {
                 n += 1u64
             }
         }
-        bi += 1u64
     }
     n
 }
 
 priv fn draw_tray_icons(mut v: ui.View<Msg>, s: BarState) {
     let ap = s.ctrl.active_popout
-    let bi: u64 = 0u64
-    while bi < s.bar_order.len() {
+    for bi in 0u64..s.bar_order.len() {
         let slug = s.bar_order[bi]
         if !is_bar_item_hidden(s.bar_hidden, slug) {
             if slug == "steam" {
@@ -2331,7 +2294,6 @@ priv fn draw_tray_icons(mut v: ui.View<Msg>, s: BarState) {
                 }
             }
         }
-        bi += 1u64
     }
 }
 
@@ -2341,8 +2303,8 @@ pub fn draw_bar(s: BarState, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(theme.SPACE_MD, pad_y),
         bg: .Some(ui.Color.with_alpha(s.pal.bg, s.pal.inactive_opacity)),
     })
-    let pill_st = v.style(theme.bar_pill_style(s.pal, false, s.window_mode))
-    let pill_act_st = v.style(theme.bar_pill_style(s.pal, true, s.window_mode))
+    let pill_st = v.style(theme.bar_pill_style(s.pal, theme.BarPillFlags { active: false, window_mode: s.window_mode }))
+    let pill_act_st = v.style(theme.bar_pill_style(s.pal, theme.BarPillFlags { active: true, window_mode: s.window_mode }))
     let fg_st = v.style(theme.text_style(s.pal.fg, theme.TYPE_BODY, true))
     let muted_st = v.style(theme.muted_style(s.pal, theme.TYPE_BODY))
     let green_st = v.style(theme.text_style(s.pal.green, theme.TYPE_BODY, true))
@@ -2827,20 +2789,17 @@ priv fn sync_now_playing_textures(mut win: ui.Window, mut s: BarState) needs { u
     let lim = if s.history.rows.len() > 3u64 { 3u64 } else { s.history.rows.len() }
     let paths_same = s.hist_img_paths.len() == lim
     if paths_same {
-        let j: u64 = 0u64
-        while j < lim {
+        for j in 0u64..lim {
             if s.hist_img_paths[j] != s.history.rows[j].art_path {
                 paths_same = false
                 break
             }
-            j += 1u64
         }
     }
     if !paths_same {
         let next_imgs: Vec<Option<ui.ImageId>> = []
         let next_paths: Vec<str> = []
-        let j: u64 = 0u64
-        while j < lim {
+        for j in 0u64..lim {
             let ap = s.history.rows[j].art_path.clone()
             let old_opt: Option<ui.ImageId> = if j < s.hist_imgs.len() { s.hist_imgs[j] } else { .None }
             let next_px: Option<Vec<u8>> = if ap.len() > 0u64 {
@@ -2866,15 +2825,12 @@ priv fn sync_now_playing_textures(mut win: ui.Window, mut s: BarState) needs { u
             }
             next_imgs.push(img_id)
             next_paths.push(ap)
-            j += 1u64
         }
-        let k = lim
-        while k < s.hist_imgs.len() {
+        for k in lim..s.hist_imgs.len() {
             match s.hist_imgs[k] {
                 .Some(prev) => win.release_image(prev),
                 .None => {},
             }
-            k += 1u64
         }
         s.hist_imgs = next_imgs
         s.hist_img_paths = next_paths
@@ -2890,20 +2846,17 @@ priv fn sync_steam_textures(mut win: ui.Window, mut s: BarState) needs { ui.Wind
     let lim = if s.steam.games.len() > 3u64 { 3u64 } else { s.steam.games.len() }
     let paths_same = s.steam_img_paths.len() == lim
     if paths_same {
-        let j: u64 = 0u64
-        while j < lim {
+        for j in 0u64..lim {
             if s.steam_img_paths[j] != s.steam.games[j].icon_path {
                 paths_same = false
                 break
             }
-            j += 1u64
         }
     }
     if !paths_same {
         let next_imgs: Vec<Option<ui.ImageId>> = []
         let next_paths: Vec<str> = []
-        let j: u64 = 0u64
-        while j < lim {
+        for j in 0u64..lim {
             let ap = s.steam.games[j].icon_path.clone()
             let old_opt: Option<ui.ImageId> = if j < s.steam_imgs.len() { s.steam_imgs[j] } else { .None }
             let next_px: Option<Vec<u8>> = if ap.len() > 0u64 {
@@ -2929,15 +2882,12 @@ priv fn sync_steam_textures(mut win: ui.Window, mut s: BarState) needs { ui.Wind
             }
             next_imgs.push(img_id)
             next_paths.push(ap)
-            j += 1u64
         }
-        let k = lim
-        while k < s.steam_imgs.len() {
+        for k in lim..s.steam_imgs.len() {
             match s.steam_imgs[k] {
                 .Some(prev) => win.release_image(prev),
                 .None => {},
             }
-            k += 1u64
         }
         s.steam_imgs = next_imgs
         s.steam_img_paths = next_paths
@@ -2970,7 +2920,7 @@ priv fn prewarm_watch_rgba(mut s: BarState, budget: u64) needs { BarFeed } {
             s.watch.films[idx - n_shows].thumb.clone()
         }
         if ap.len() > 0u64 && !s.watch_rgba_map.contains_str(ap) {
-            match BarFeed.read_bytes_optional(ap.clone()) {
+            match BarFeed.read_bytes_optional(ap) {
                 .Some(raw) => match decode_thumb_rgba(raw.view_of(), 56u32, 32u32) {
                     .Some(px) => {
                         s.watch_rgba_map.insert(ap, px)
@@ -2990,32 +2940,24 @@ priv fn sync_watch_textures(mut win: ui.Window, mut s: BarState) needs { ui.Wind
     let view_key = "${s.watch_tab}:${s.watch_show_idx}:${s.watch_season_idx}"
     let want: Vec<str> = []
     if s.watch_tab == 1u8 {
-        let i: u64 = 0u64
-        while i < s.watch.films.len() {
+        for i in 0u64..s.watch.films.len() {
             want.push(s.watch.films[i].thumb.clone())
-            i += 1u64
         }
     } else if s.watch_show_idx >= 0 && s.watch_show_idx.to_u64() < s.watch.shows.len() {
         let sh = s.watch.shows[s.watch_show_idx.to_u64()]
         if s.watch_season_idx >= 0 && s.watch_season_idx.to_u64() < sh.seasons.len() {
             let se = sh.seasons[s.watch_season_idx.to_u64()]
-            let i: u64 = 0u64
-            while i < se.episodes.len() {
+            for i in 0u64..se.episodes.len() {
                 want.push(se.episodes[i].thumb.clone())
-                i += 1u64
             }
         } else {
-            let i: u64 = 0u64
-            while i < sh.seasons.len() {
+            for i in 0u64..sh.seasons.len() {
                 want.push(sh.seasons[i].thumb.clone())
-                i += 1u64
             }
         }
     } else {
-        let i: u64 = 0u64
-        while i < s.watch.shows.len() {
+        for i in 0u64..s.watch.shows.len() {
             want.push(s.watch.shows[i].thumb.clone())
-            i += 1u64
         }
     }
 
@@ -3023,11 +2965,9 @@ priv fn sync_watch_textures(mut win: ui.Window, mut s: BarState) needs { ui.Wind
         s.watch_img_view = view_key
         s.watch_imgs = []
         s.watch_img_paths = []
-        let k: u64 = 0u64
-        while k < want.len() {
+        for k in 0u64..want.len() {
             s.watch_imgs.push(.None)
             s.watch_img_paths.push("")
-            k += 1u64
         }
     }
 
@@ -3037,8 +2977,7 @@ priv fn sync_watch_textures(mut win: ui.Window, mut s: BarState) needs { ui.Wind
     let changed = false
     let decoded: u64 = 0u64
     let uploaded: u64 = 0u64
-    let i: u64 = 0u64
-    while i < want.len() {
+    for i in 0u64..want.len() {
         let ap = want[i].clone()
         if s.watch_img_paths[i] != ap {
             if ap.len() == 0u64 {
@@ -3052,51 +2991,45 @@ priv fn sync_watch_textures(mut win: ui.Window, mut s: BarState) needs { ui.Wind
                         changed = true
                     },
                     .None => {
-                        if s.watch_rgba_map.contains_str(ap) {
-                            if uploaded >= 24u64 {
-                                s.watch_thumbs_pending = true
-                                break
-                            }
-                            let tid_opt: Option<ui.ImageId> = match s.watch_rgba_map.get_view_str(ap) {
-                                .Some(px_v) => .Some(win.upload_image(px_v.view_of(), 56u64, 32u64)),
-                                .None => .None,
-                            }
-                            match tid_opt {
-                                .Some(tid) => {
-                                    s.watch_tex_map.insert(ap.clone(), tid)
-                                    s.watch_img_paths[i] = ap
-                                    s.watch_imgs[i] = .Some(tid)
-                                    uploaded += 1u64
-                                    changed = true
-                                },
-                                .None => {},
-                            }
-                        } else {
-                            if decoded >= 3u64 {
-                                s.watch_thumbs_pending = true
-                                break
-                            }
-                            s.watch_img_paths[i] = ap.clone()
-                            match BarFeed.read_bytes_optional(ap.clone()) {
-                                .Some(raw) => match decode_thumb_rgba(raw.view_of(), 56u32, 32u32) {
-                                    .Some(px) => {
-                                        let tid = win.upload_image(px.view_of(), 56u64, 32u64)
-                                        s.watch_rgba_map.insert(ap.clone(), px)
-                                        s.watch_tex_map.insert(ap, tid)
-                                        s.watch_imgs[i] = .Some(tid)
+                        match s.watch_rgba_map.get_view_str(ap) {
+                            .Some(px_v) => {
+                                if uploaded >= 24u64 {
+                                    s.watch_thumbs_pending = true
+                                    break
+                                }
+                                let tid = win.upload_image(px_v.view_of(), 56u64, 32u64)
+                                s.watch_tex_map.insert(ap.clone(), tid)
+                                s.watch_img_paths[i] = ap
+                                s.watch_imgs[i] = .Some(tid)
+                                uploaded += 1u64
+                                changed = true
+                            },
+                            .None => {
+                                if decoded >= 3u64 {
+                                    s.watch_thumbs_pending = true
+                                    break
+                                }
+                                s.watch_img_paths[i] = ap.clone()
+                                match BarFeed.read_bytes_optional(ap) {
+                                    .Some(raw) => match decode_thumb_rgba(raw.view_of(), 56u32, 32u32) {
+                                        .Some(px) => {
+                                            let tid = win.upload_image(px.view_of(), 56u64, 32u64)
+                                            s.watch_rgba_map.insert(ap.clone(), px)
+                                            s.watch_tex_map.insert(ap, tid)
+                                            s.watch_imgs[i] = .Some(tid)
+                                        },
+                                        .None => { s.watch_imgs[i] = .None },
                                     },
                                     .None => { s.watch_imgs[i] = .None },
-                                },
-                                .None => { s.watch_imgs[i] = .None },
-                            }
-                            decoded += 1u64
-                            changed = true
+                                }
+                                decoded += 1u64
+                                changed = true
+                            },
                         }
                     },
                 }
             }
         }
-        i += 1u64
     }
     if changed {
         s.ui_rev = s.ui_rev.wrapping_add(1u64)
@@ -3107,21 +3040,17 @@ priv fn sync_taskbar_textures(mut win: ui.Window, mut s: BarState) needs { ui.Wi
     if !win.is_open() || !s.window_mode { return }
     let want: Vec<str> = []
     let want_set: Set<str> = Set.new<str>()
-    let pi: u64 = 0u64
-    while pi < s.taskbar_pins.len() {
+    for pi in 0u64..s.taskbar_pins.len() {
         let ip = s.taskbar_pins[pi].icon_path.clone()
         if ip.len() > 0u64 && want_set.insert(ip.clone()) {
             want.push(ip)
         }
-        pi += 1u64
     }
-    let wi: u64 = 0u64
-    while wi < s.taskbar_windows.len() {
+    for wi in 0u64..s.taskbar_windows.len() {
         let ip = s.taskbar_windows[wi].icon_path.clone()
         if ip.len() > 0u64 && want_set.insert(ip.clone()) {
             want.push(ip)
         }
-        wi += 1u64
     }
     if s.taskbar_tex_map.len() > 64u64 {
         let stale: Vec<str> = []
@@ -3130,13 +3059,11 @@ priv fn sync_taskbar_textures(mut win: ui.Window, mut s: BarState) needs { ui.Wi
                 stale.push(k.clone())
             }
         }
-        let si: u64 = 0u64
-        while si < stale.len() {
+        for si in 0u64..stale.len() {
             match s.taskbar_tex_map.remove(stale[si]) {
                 .Some(old_id) => win.release_image(old_id),
                 .None => {},
             }
-            si += 1u64
         }
     }
     let uploaded: u64 = 0u64
@@ -3145,7 +3072,7 @@ priv fn sync_taskbar_textures(mut win: ui.Window, mut s: BarState) needs { ui.Wi
     while i < want.len() && uploaded < 6u64 {
         let ap = want[i].clone()
         if !s.taskbar_tex_map.contains_str(ap) {
-            match BarFeed.read_bytes_optional(ap.clone()) {
+            match BarFeed.read_bytes_optional(ap) {
                 .Some(raw) => match decode_icon_rgba(raw.view_of(), 32u32) {
                     .Some(px) => {
                         let tid = win.upload_image(px.view_of(), 32u64, 32u64)
@@ -3190,10 +3117,8 @@ priv fn run_detached_panel(mut s: BarState, pid: u8) -> u8 needs { ui.WindowHost
 
     let sc = ui.Scene.open<Msg>(4096u64, pw, ph)
     let evs: Vec<ui.engine.HostEvent> = []
-    let k: u64 = 0u64
-    while k < 32u64 {
+    for k in 0u64..32u64 {
         evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
-        k += 1u64
     }
 
     let cur_w: f32 = pw
@@ -3330,19 +3255,15 @@ pub fn main() -> u8 {
             s.bar_pos.clone()
         }
         let mrects = parse_monitor_rects(BarFeed.query_hypr_monitors())
-        let found_mon = false
-        let mi: u64 = 0u64
-        while mi < mrects.len() {
+        let found_mon = for mi in 0u64..mrects.len() {
             if mrects[mi].name == out_name {
                 s.bar_mon_x = mrects[mi].x
                 s.bar_mon_w = mrects[mi].w
                 s.bar_mon_h = mrects[mi].h
                 s.popout_anchor_x = mrects[mi].w / 2
-                found_mon = true
-                break
+                break true
             }
-            mi += 1u64
-        }
+        } else { false }
         if !found_mon && mrects.len() > 0u64 {
             out_name = mrects[0].name.clone()
             s.bar_mon_x = mrects[0].x
@@ -3375,20 +3296,16 @@ pub fn main() -> u8 {
         let bar_scene = ui.Scene.open<Msg>(1024u64, s.bar_mon_w.to_f32(), bar_h)
         let bar_evs: Vec<ui.engine.HostEvent> = []
         let pop_evs: Vec<ui.engine.HostEvent> = []
-        let ek: u64 = 0u64
-        while ek < 32u64 {
+        for ek in 0u64..32u64 {
             bar_evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
             pop_evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
-            ek += 1u64
         }
         let dismiss_win = ui.Window.headless(.Dark)
         let dismiss_scene = ui.Scene.open<Msg>(64u64, s.bar_mon_w.to_f32(), s.bar_mon_h.to_f32())
         let dismiss_open = false
         let dismiss_evs: Vec<ui.engine.HostEvent> = []
-        let sck: u64 = 0u64
-        while sck < 8u64 {
+        for sck in 0u64..8u64 {
             dismiss_evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
-            sck += 1u64
         }
         let pop_win = ui.Window.headless(.Dark)
         let pop_scene = ui.Scene.open<Msg>(2048u64, 430.0, 310.0)
@@ -3401,10 +3318,8 @@ pub fn main() -> u8 {
         let drop_mon: str = ""
         let last_drop_rev: u64 = 0u64
         let drop_evs: Vec<ui.engine.HostEvent> = []
-        let dk: u64 = 0u64
-        while dk < 8u64 {
+        for dk in 0u64..8u64 {
             drop_evs.push(ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
-            dk += 1u64
         }
         defer {
             if drop_mon.len() > 0u64 && drop_win.is_open() {
@@ -3446,8 +3361,7 @@ pub fn main() -> u8 {
                 bar_h = bar_height_for(active_window_mode)
                 out_idx = sys.wl_output_index(active_bar_out)
                 let mr2 = parse_monitor_rects(BarFeed.query_hypr_monitors())
-                let k2: u64 = 0u64
-                while k2 < mr2.len() {
+                for k2 in 0u64..mr2.len() {
                     if mr2[k2].name == active_bar_out {
                         s.bar_mon_x = mr2[k2].x
                         s.bar_mon_w = mr2[k2].w
@@ -3455,7 +3369,6 @@ pub fn main() -> u8 {
                         s.popout_anchor_x = mr2[k2].w / 2
                         break
                     }
-                    k2 += 1u64
                 }
                 bar_win = open_bar_window(s.bar_mon_w.to_f32(), bar_h, active_bar_pos, out_idx)
                 theme_wake = if theme_watcher.is_open() { bar_win.watch_fd(theme_watcher.raw_fd(), 901u32) } else { Option<ui.FdWake>.None }
@@ -3606,15 +3519,13 @@ pub fn main() -> u8 {
                     let _ = ui.Window.present(mut dismiss_win, mut dismiss_scene, sc_kind, false)
                 }
                 let dn = dismiss_win.poll(0u64, mut dismiss_evs)
-                let di: u64 = 0u64
-                while di < dn {
+                for di in 0u64..dn {
                     if dismiss_evs[di].kind == ui.engine.EV_DOWN && !s.drag_active && !s.drag_ready {
                         let _ = s.ctrl.dismiss_popout()
                         s.bar_rev = s.bar_rev.wrapping_add(1u64)
                         s.ui_rev = s.ui_rev.wrapping_add(1u64)
                         break
                     }
-                    di += 1u64
                 }
             }
 
@@ -3654,7 +3565,7 @@ pub fn main() -> u8 {
                 let next_font = theme.load_font_family()
                 if next_font != active_font {
                     active_font = next_font.clone()
-                    theme.register_window_fonts_family(mut bar_win, next_font.clone())
+                    theme.register_window_fonts_family(mut bar_win, next_font)
                     if opened_popout != POPOUT_NONE && pop_win.is_open() {
                         theme.register_window_fonts_family(mut pop_win, next_font)
                     }

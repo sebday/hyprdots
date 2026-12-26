@@ -17,22 +17,21 @@ priv fn draw_steam_popout(mut v: ui.View<Msg>, s: BarState) {
         v.row("hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("hlw", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
                 v.on_click(Msg.OpenSteam)
-                theme.panel_header_left<Msg>(mut v, "hl", "󰓓", "Steam", "Library", pal)
+                theme.panel_header_left<Msg>(mut v, theme.HeaderLeftText { key: "hl", icon: "󰓓", title: "Steam", subtitle: "Library" }, pal)
             }
             theme.action_btn<Msg>(mut v, "open_stm", "Open Steam", Msg.OpenSteam, pal)
         }
         v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP }) { mut v =>
             theme.fieldset_stat_std<Msg>(mut v, "st_ins", "Installed", "${s.steam.installed_count}", pal.accent, pal)
             theme.fieldset_stat_std<Msg>(mut v, "st_own", "Games", "${s.steam.owned_count}", pal.accent, pal)
-            theme.fieldset_stat_unit<Msg>(mut v, "st_tot", "Total time", "${s.steam.total_playtime_hrs}", "h", pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_SUB, pal)
+            theme.fieldset_stat_unit<Msg>(mut v, theme.StatUnitText { key: "st_tot", label: "Total time", value: "${s.steam.total_playtime_hrs}", unit: "h" }, pal.accent, theme.STAT_BOX_H, theme.TYPE_KPI, theme.TYPE_SUB, pal)
         }
         let g_rc = theme.open_fieldset<Msg>(mut v, "rec_fs", theme.SPACE_XS, false, pal)
         if s.steam.games.len() == 0u64 {
             v.text("none", "No recent games found", sub_st)
         } else {
             let lim = if s.steam.games.len() > 3u64 { 3u64 } else { s.steam.games.len() }
-            let gi: u64 = 0u64
-            while gi < lim {
+            for gi in 0u64..lim {
                 if gi > 0u64 {
                     theme.divider<Msg>(mut v, "sep_${gi}", pal)
                 }
@@ -61,7 +60,6 @@ priv fn draw_steam_popout(mut v: ui.View<Msg>, s: BarState) {
                     }
                     v.text("pl", "▶", play_st)
                 }
-                gi += 1u64
             }
         }
         theme.close_fieldset<Msg>(mut v, move g_rc, "Recent", pal)
@@ -114,7 +112,7 @@ priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
 
     v.col("wt_pop", ui.Box { w: .Fill, h: .Fill, gap: theme.SECTION_GAP }) { mut v =>
         v.row("hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
-            theme.panel_header_left<Msg>(mut v, "hl", "󰿎", "Watch", hdr_sub, pal)
+            theme.panel_header_left<Msg>(mut v, theme.HeaderLeftText { key: "hl", icon: "󰿎", title: "Watch", subtitle: hdr_sub }, pal)
             v.row("tabs", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_SM, align: .Center }) { mut v =>
                 let tv_on = s.watch_tab == 0u8
                 theme.tab_btn<Msg>(mut v, "tb_tv", "TV", tv_on, Msg.WatchSetTab { tab: 0u8 }, pal)
@@ -163,12 +161,10 @@ priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
                 if s.watch.films.len() == 0u64 {
                     v.text("ef", "No films found", sub_st)
                 } else {
-                    let fi: u64 = 0u64
-                    while fi < s.watch.films.len() {
+                    for fi in 0u64..s.watch.films.len() {
                         let f = s.watch.films[fi]
                         let th: Option<ui.ImageId> = if fi < s.watch_imgs.len() { s.watch_imgs[fi] } else { .None }
                         draw_watch_row(mut v, "fm_", fi, theme.truncate_utf8(f.name, 22u64), "▶", th, Msg.WatchPlayFile { path: f.path.clone() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
-                        fi += 1u64
                     }
                 }
             }
@@ -177,22 +173,18 @@ priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
             if s.watch_season_idx >= 0 && s.watch_season_idx.to_u64() < show.seasons.len() {
                 let season = show.seasons[s.watch_season_idx.to_u64()]
                 v.scroll("ep_sc", ui.Box { w: .Fill, h: .Fill, gap: theme.SPACE_XXS }) { mut v =>
-                    let ei: u64 = 0u64
-                    while ei < season.episodes.len() {
+                    for ei in 0u64..season.episodes.len() {
                         let ep = season.episodes[ei]
                         let th: Option<ui.ImageId> = if ei < s.watch_imgs.len() { s.watch_imgs[ei] } else { .None }
                         draw_watch_row(mut v, "ep_", ei, theme.truncate_utf8(ep.name, 22u64), "▶", th, Msg.WatchPlayFile { path: ep.path.clone() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
-                        ei += 1u64
                     }
                 }
             } else {
                 v.scroll("se_sc", ui.Box { w: .Fill, h: .Fill, gap: theme.SPACE_XXS }) { mut v =>
-                    let si: u64 = 0u64
-                    while si < show.seasons.len() {
+                    for si in 0u64..show.seasons.len() {
                         let se = show.seasons[si]
                         let th: Option<ui.ImageId> = if si < s.watch_imgs.len() { s.watch_imgs[si] } else { .None }
                         draw_watch_row(mut v, "se_", si, se.name.clone(), "${se.episodes.len()} eps", th, Msg.WatchSelectSeason { idx: si.to_i64() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
-                        si += 1u64
                     }
                 }
             }
@@ -201,14 +193,12 @@ priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
                 if s.watch.shows.len() == 0u64 {
                     v.text("es", "No TV shows found", sub_st)
                 } else {
-                    let si: u64 = 0u64
-                    while si < s.watch.shows.len() {
+                    for si in 0u64..s.watch.shows.len() {
                         let sh = s.watch.shows[si]
                         let scnt = sh.seasons.len()
                         let tag = if scnt == 1u64 { "1s" } else { "${scnt}s" }
                         let th: Option<ui.ImageId> = if si < s.watch_imgs.len() { s.watch_imgs[si] } else { .None }
                         draw_watch_row(mut v, "sh_", si, theme.truncate_utf8(sh.name, 20u64), tag, th, Msg.WatchSelectShow { idx: si.to_i64() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
-                        si += 1u64
                     }
                 }
             }
@@ -307,8 +297,7 @@ priv fn draw_now_playing_popout(mut v: ui.View<Msg>, s: BarState) {
             v.text("empty", "No recent scrobble history", sub_st)
         } else {
             let lim = if s.history.rows.len() > 3u64 { 3u64 } else { s.history.rows.len() }
-            let hi: u64 = 0u64
-            while hi < lim {
+            for hi in 0u64..lim {
                 let row = s.history.rows[hi]
                 let r_path = row.path.clone()
                 let r_label_raw = if row.artist.len() > 0u64 && row.title.len() > 0u64 {
@@ -343,7 +332,6 @@ priv fn draw_now_playing_popout(mut v: ui.View<Msg>, s: BarState) {
                         v.text("tm", row.when.clone(), row_sub_st)
                     }
                 }
-                hi += 1u64
             }
         }
         theme.close_fieldset<Msg>(mut v, move g_hs, "History", pal)

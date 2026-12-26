@@ -5,14 +5,19 @@ priv fn hex_char(n: u32) -> u8 {
     if v < 10u32 { (48u32 + v).to_u8() } else { (97u32 + (v - 10u32)).to_u8() }
 }
 
+priv fn push_hex_nibble(mut s: str, n: u32) {
+    let c = hex_char(n)
+    if c < 128u8 { s.push_byte(c) }
+}
+
 priv fn format_hex(rgb: u32) -> str {
     let s = "#"
-    s.push_byte(hex_char(rgb >> 20u32))
-    s.push_byte(hex_char(rgb >> 16u32))
-    s.push_byte(hex_char(rgb >> 12u32))
-    s.push_byte(hex_char(rgb >> 8u32))
-    s.push_byte(hex_char(rgb >> 4u32))
-    s.push_byte(hex_char(rgb))
+    push_hex_nibble(mut s, rgb >> 20u32)
+    push_hex_nibble(mut s, rgb >> 16u32)
+    push_hex_nibble(mut s, rgb >> 12u32)
+    push_hex_nibble(mut s, rgb >> 8u32)
+    push_hex_nibble(mut s, rgb >> 4u32)
+    push_hex_nibble(mut s, rgb)
     s
 }
 
@@ -132,8 +137,8 @@ test "design tokens maintain strictly monotonic scales and legibility floor" {
     assert f.bg == .Some(p.mantle) && c.bg == .Some(p.bg) && f.radius == RADIUS_MD && f.border_w == BORDER_THIN
     let oc = overlay_card_style(p, p.accent)
     assert oc.border_w == BORDER_PANEL && oc.radius == p.corner_radius
-    let bp_off = bar_pill_style(p, false, false)
-    let bp_on = bar_pill_style(p, true, false)
+    let bp_off = bar_pill_style(p, BarPillFlags { active: false, window_mode: false })
+    let bp_on = bar_pill_style(p, BarPillFlags { active: true, window_mode: false })
     assert bp_off.pad.left == bp_on.pad.left && bp_off.pad.right == bp_on.pad.right
     assert bp_on.hover_bg.is_some()
     let bt = bar_tray_btn_style(p, true)

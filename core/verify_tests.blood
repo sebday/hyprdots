@@ -285,7 +285,7 @@ test "IPC parser & dispatch handle arbitrary input safely and round-trip over Un
                 let resp = std.bytes.Bytes.with_capacity(256u64)
                 let got = try { std.sys.Net.recv(client_fd, mut resp)? } catch { std.sys.IoError { .. } => 0u64 }
                 assert got > 0u64
-                let txt = try { std.bytes.to_str(resp.view_of())? } catch { std.Malformed { .. } => "" }
+                let txt = ((try { Option.Some(std.bytes.to_str(resp.view_of())?) } catch { std.Malformed { .. } => .None }) ?? "")
                 assert txt.contains("\"ok\":true") && txt.contains("\"dashboard\"")
             },
             .None => assert false,

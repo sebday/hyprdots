@@ -99,8 +99,7 @@ priv fn box_blur_pass(mut src: Vec<u8>, mut tmp: Vec<u8>, w: u32, h: u32, radius
     let h_i64 = hu.to_i64()
 
     // Horizontal pass: src -> tmp
-    let y: u64 = 0u64
-    while y < hu {
+    for y in 0u64..hu {
         let row_off = y * wu * 4u64
         let sr: u64 = src[row_off].to_u64() * (r + 1).to_u64()
         let sg: u64 = src[row_off + 1u64].to_u64() * (r + 1).to_u64()
@@ -114,8 +113,7 @@ priv fn box_blur_pass(mut src: Vec<u8>, mut tmp: Vec<u8>, w: u32, h: u32, radius
             sb += src[idx + 2u64].to_u64()
             dx += 1
         }
-        let x: u64 = 0u64
-        while x < wu {
+        for x in 0u64..wu {
             let out_i = row_off + x * 4u64
             tmp[out_i] = (sr / diam).to_u8()
             tmp[out_i + 1u64] = (sg / diam).to_u8()
@@ -129,14 +127,11 @@ priv fn box_blur_pass(mut src: Vec<u8>, mut tmp: Vec<u8>, w: u32, h: u32, radius
             sr = sr + src[add_i].to_u64() - src[rem_i].to_u64()
             sg = sg + src[add_i + 1u64].to_u64() - src[rem_i + 1u64].to_u64()
             sb = sb + src[add_i + 2u64].to_u64() - src[rem_i + 2u64].to_u64()
-            x += 1u64
         }
-        y += 1u64
     }
 
     // Vertical pass: tmp -> src
-    let x2: u64 = 0u64
-    while x2 < wu {
+    for x2 in 0u64..wu {
         let col0 = x2 * 4u64
         let sr: u64 = tmp[col0].to_u64() * (r + 1).to_u64()
         let sg: u64 = tmp[col0 + 1u64].to_u64() * (r + 1).to_u64()
@@ -150,8 +145,7 @@ priv fn box_blur_pass(mut src: Vec<u8>, mut tmp: Vec<u8>, w: u32, h: u32, radius
             sb += tmp[idx + 2u64].to_u64()
             dy += 1
         }
-        let y2: u64 = 0u64
-        while y2 < hu {
+        for y2 in 0u64..hu {
             let out_i = (y2 * wu + x2) * 4u64
             src[out_i] = (sr / diam).to_u8()
             src[out_i + 1u64] = (sg / diam).to_u8()
@@ -165,9 +159,7 @@ priv fn box_blur_pass(mut src: Vec<u8>, mut tmp: Vec<u8>, w: u32, h: u32, radius
             sr = sr + tmp[add_i].to_u64() - tmp[rem_i].to_u64()
             sg = sg + tmp[add_i + 1u64].to_u64() - tmp[rem_i + 1u64].to_u64()
             sb = sb + tmp[add_i + 2u64].to_u64() - tmp[rem_i + 2u64].to_u64()
-            y2 += 1u64
         }
-        x2 += 1u64
     }
 }
 
@@ -207,22 +199,22 @@ priv fn color_to_rgb24(c: ui.Color) -> u32 {
 }
 
 priv fn load_blurred_wallpaper(state_dir: str) -> (Vec<u8>, u32, u32) needs { std.sys.Fs } {
-    let wp_path = (try { std.sys.Fs.read_text("${state_dir}/wallpaper")? } catch { _ => "" }).trim()
+    let wp_path = (((try { Option.Some(std.sys.Fs.read_text("${state_dir}/wallpaper")?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }) ?? "")).trim()
     if wp_path.len() == 0u64 { return ([], 0u32, 0u32) }
-    let raw: Vec<u8> = try { std.sys.Fs.read(wp_path)? } catch { _ => return ([], 0u32, 0u32) }
-    let img = try { image.decode(raw.view_of(), image.Caps.default())? } catch { _ => return ([], 0u32, 0u32) }
+    let raw: Vec<u8> = try { std.sys.Fs.read(wp_path)? } catch { std.sys.IoError { .. } => return ([], 0u32, 0u32) }
+    let img = try { image.decode(raw.view_of(), image.Caps.default())? } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return ([], 0u32, 0u32) }
     // Downscale to 320x180 before 3-pass sliding-window box blur -> velvety full-screen lock blur
-    let small = try { image.resize(img, 320u32, 180u32)? } catch { _ => return ([], 0u32, 0u32) }
+    let small = try { image.resize(img, 320u32, 180u32)? } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return ([], 0u32, 0u32) }
     let blurred = box_blur_rgba(move small.pixels, small.w, small.h, 8u32, 6u32, 4u32)
     (blurred, small.w, small.h)
 }
 
 priv fn passwd_field(field_idx: u64) -> str needs { std.sys.Process } {
-    let (ok_u, uid_raw, _) = try { proc.capture_output("id", ["-u"], 64u64, 1000000000u64)? } catch { _ => (false, "", "") }
+    let (ok_u, uid_raw, _) = try { proc.capture_output("id", ["-u"], 64u64, 1000000000u64)? } catch { std.sys.IoError { .. } => (false, "", "") }
     if !ok_u { return "" }
     let uid = uid_raw.trim()
     if uid.len() == 0u64 { return "" }
-    let (ok_p, line_raw, _) = try { proc.capture_output("getent", ["passwd", uid], 512u64, 1000000000u64)? } catch { _ => (false, "", "") }
+    let (ok_p, line_raw, _) = try { proc.capture_output("getent", ["passwd", uid], 512u64, 1000000000u64)? } catch { std.sys.IoError { .. } => (false, "", "") }
     if !ok_p { return "" }
     let line = line_raw.trim()
     let cur: u64 = 0u64
@@ -260,7 +252,7 @@ pub fn main() -> u8 {
         if arg0 == "--check" {
             if pam_ok {
                 let msg: [u8] = "evo-lock: pam ready (${pam_dir})\n"
-                let _ = try { std.sys.Stdio.write_out(msg)?; true } catch { _ => false }
+                let _ = try { std.sys.Stdio.write_out(msg)?; true } catch { std.sys.IoError { .. } => false }
                 return 0u8
             }
             std.sys.Stdio.eprintln("evo-lock: pam NOT ready (${pam_dir})")
@@ -270,6 +262,10 @@ pub fn main() -> u8 {
         let fsm = LockFsm.new(pam_ok)
         if !fsm.arm() {
             std.sys.Stdio.eprintln("evo-lock: refusing to lock without valid PAM config")
+            return 1u8
+        }
+        if !fsm.submit() {
+            std.sys.Stdio.eprintln("evo-lock: lock FSM refused submit")
             return 1u8
         }
 
@@ -290,11 +286,11 @@ pub fn main() -> u8 {
             }
         }
         if ipc_sock.len() > 0u64 {
-            let fd_opt: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(ipc_sock)?) } catch { _ => .None }
+            let fd_opt: Option<std.os.Fd> = try { Option.Some(std.sys.Unix.connect(ipc_sock)?) } catch { std.sys.IoError { .. } => .None }
             match move fd_opt {
                 .Some(fd) => {
                     let req: [u8] = "{\"cmd\":\"lock\"}\n"
-                    let _ = try { std.sys.Net.send(fd, req)?; true } catch { _ => false }
+                    let _ = try { std.sys.Net.send(fd, req)?; true } catch { std.sys.IoError { .. } => false }
                     std.sys.Net.close_quiet(move fd)
                 },
                 .None => {},
@@ -321,15 +317,21 @@ pub fn main() -> u8 {
 
         // Notify evo-overlays that lock is released
         if ipc_sock.len() > 0u64 {
-            let fd_opt2: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(ipc_sock)?) } catch { _ => .None }
+            let fd_opt2: Option<std.os.Fd> = try { Option.Some(std.sys.Unix.connect(ipc_sock)?) } catch { std.sys.IoError { .. } => .None }
             match move fd_opt2 {
                 .Some(fd2) => {
                     let req2: [u8] = "{\"cmd\":\"unlock\"}\n"
-                    let _ = try { std.sys.Net.send(fd2, req2)?; true } catch { _ => false }
+                    let _ = try { std.sys.Net.send(fd2, req2)?; true } catch { std.sys.IoError { .. } => false }
                     std.sys.Net.close_quiet(move fd2)
                 },
                 .None => {},
             }
+        }
+
+        if rc == 0 {
+            let _ = fsm.auth_succeeded()
+        } else {
+            let _ = fsm.auth_failed()
         }
 
         // Run monitor wake helper after clean unlock

@@ -43,10 +43,8 @@ test "ring buffer wraps cleanly and preserves chronological order" {
 test "ring buffer push is zero-alloc after init" {
     let rb = RingBuf.new(64u64)
     let before = std.perf.heap_allocs()
-    let i: u64 = 0u64
-    while i < 200u64 {
+    for i in 0u64..200u64 {
         rb.push(i.to_f64())
-        i += 1u64
     }
     let after = std.perf.heap_allocs()
     assert(after == before)

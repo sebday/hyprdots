@@ -30,8 +30,7 @@ pub fn run_local_worker(
         while running && waited < interval_ms && !stop_flag.load(std.sync.Ordering.Acquire) {
             let batch = drain_host_cmds(cmd_queues, host_idx)
             let refresh_now = false
-            let bi: u64 = 0u64
-            while bi < batch.len() {
+            for bi in 0u64..batch.len() {
                 match batch[bi] {
                     .Shutdown => { running = false; break },
                     .Reconnect => { refresh_now = true; break },
@@ -81,7 +80,6 @@ pub fn run_local_worker(
                         }
                     },
                 }
-                bi += 1u64
             }
             if !running || refresh_now { break }
             let step: u64 = if interval_ms - waited < 100u64 { interval_ms - waited } else { 100u64 }

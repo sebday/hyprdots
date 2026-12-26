@@ -228,16 +228,11 @@ test "all 9 tray parsers decode realistic payloads and never panic on fuzz input
     let vol = parse_wpctl_volume("Volume: 0.20 [MUTED]")
     assert vol.percent == 20 && vol.muted
 
-    let bt = parse_bluetooth_devices(
-        "Device AA:BB:CC:DD:EE:FF Sony WH-1000XM5\nDevice 5F:D7:4D:32:09:B8 5F-D7-4D-32-09-B8\n",
-        "Device AA:BB:CC:DD:EE:FF Sony WH-1000XM5\n",
-        "Powered: yes\n",
-        "{\"ok\":true,\"devices\":{\"5F:D7:4D:32:09:B8\":{\"label\":\"Samsung device\"}}}",
-    )
+    let bt = parse_bluetooth_devices(BluetoothRaw { paired: "Device AA:BB:CC:DD:EE:FF Sony WH-1000XM5\nDevice 5F:D7:4D:32:09:B8 5F-D7-4D-32-09-B8\n", connected: "Device AA:BB:CC:DD:EE:FF Sony WH-1000XM5\n", show: "Powered: yes\n", hints_json: "{\"ok\":true,\"devices\":{\"5F:D7:4D:32:09:B8\":{\"label\":\"Samsung device\"}}}" })
     assert bt.powered && bt.devices.len() == 2u64 && bt.devices[0].connected && bt.devices[0].name == "Sony WH-1000XM5" && bt.devices[1].name == "Samsung device"
-    let bt_fb = parse_bluetooth_devices("Device 5F:D7:4D:32:09:B8 5F-D7-4D-32-09-B8\n", "", "Powered: yes\n", "")
+    let bt_fb = parse_bluetooth_devices(BluetoothRaw { paired: "Device 5F:D7:4D:32:09:B8 5F-D7-4D-32-09-B8\n", connected: "", show: "Powered: yes\n", hints_json: "" })
     assert bt_fb.devices.len() == 1u64 && bt_fb.devices[0].name == "Nearby device"
-    let bt_off = parse_bluetooth_devices("", "", "Powered: no\n", "")
+    let bt_off = parse_bluetooth_devices(BluetoothRaw { paired: "", connected: "", show: "Powered: no\n", hints_json: "" })
     assert !bt_off.powered
 
     let np = parse_evoplayer_state("{\"id\":1,\"ok\":true,\"data\":{\"state\":\"playing\",\"title\":\"Angel\",\"artist\":\"Massive Attack\",\"album\":\"Mezzanine\",\"position\":191.0,\"duration\":378.0,\"position_label\":\"3:11\",\"duration_label\":\"6:18\"}}")
@@ -258,12 +253,7 @@ test "all 9 tray parsers decode realistic payloads and never panic on fuzz input
     )
     assert wx.ok && wx.temp_c == 12 && wx.feels_c == 9 && wx.wind_kmh == 21 && wx.humidity == 84 && wx.sunrise == "08:17" && wx.sunset == "15:53" && wx.days.len() == 3u64 && wx.days[0].day_name == "Friday"
 
-    let mkt = parse_market_snapshot(
-        "{\"source\":\"Trading 212\",\"quote\":{\"price\":156.45},\"position\":{\"quantity\":9.0422,\"value\":1104.96,\"upnlPct\":12.92},\"bars\":[{\"date\":\"2026-11-25\",\"open\":118.4,\"high\":128.4,\"low\":112.9,\"close\":127.4},{\"date\":\"2026-12-24\",\"open\":155.0,\"high\":157.0,\"low\":154.0,\"close\":156.45}]}",
-        "{\"ok\":true,\"items\":[{\"title\":\"SpaceX Starship milestone\",\"source\":\"CNBC\",\"url\":\"https://cnbc.com/a\"}]}",
-        "SPCX",
-        "Trading 212",
-    )
+    let mkt = parse_market_snapshot(MarketRaw { quote: "{\"source\":\"Trading 212\",\"quote\":{\"price\":156.45},\"position\":{\"quantity\":9.0422,\"value\":1104.96,\"upnlPct\":12.92},\"bars\":[{\"date\":\"2026-11-25\",\"open\":118.4,\"high\":128.4,\"low\":112.9,\"close\":127.4},{\"date\":\"2026-12-24\",\"open\":155.0,\"high\":157.0,\"low\":154.0,\"close\":156.45}]}", news: "{\"ok\":true,\"items\":[{\"title\":\"SpaceX Starship milestone\",\"source\":\"CNBC\",\"url\":\"https://cnbc.com/a\"}]}", symbol: "SPCX", fallback_src: "Trading 212" })
     assert mkt.ok && mkt.source == "Trading 212" && mkt.bars.len() == 2u64 && mkt.news.len() == 1u64
     assert format_market_date("2026-11-29") == "Nov 29" && format_market_date("2026-12-04") == "Dec 4"
     assert format_signed_pct2(12.9204) == "+12.92%" && format_signed_pct2(-35.0217) == "-35.02%"
@@ -314,10 +304,10 @@ test "all 9 tray parsers decode realistic payloads and never panic on fuzz input
         let _ = parse_watch_snapshot(raw)
         let _ = parse_secmon_snapshot(raw)
         let _ = parse_hypr_monitors(raw, raw)
-        let _ = parse_bluetooth_devices(raw, raw, raw, raw)
+        let _ = parse_bluetooth_devices(BluetoothRaw { paired: raw.clone(), connected: raw.clone(), show: raw.clone(), hints_json: raw.clone() })
         let _ = parse_open_meteo_weather(raw, wloc)
         let _ = parse_radar_snapshot(raw)
-        let _ = parse_wifi_iwd(raw, utf8_raw, utf8_raw, utf8_raw, "wlan0")
+        let _ = parse_wifi_iwd(WifiIwdRaw { device: raw.clone(), station: utf8_raw.clone(), networks: utf8_raw.clone(), known: utf8_raw.clone(), fallback_device: "wlan0" })
         let v = parse_wpctl_volume(raw)
         v.percent >= 0 && v.percent <= 150
     }
@@ -333,12 +323,7 @@ test "regression tests: UTF-8 safety, budget-0 BT check, overflow guards, untrun
     // @budget(max_heap_allocs: 0) is_bt_addr_like on >23B names (previously trapped heap_budget_exceeded)
     assert !is_bt_addr_like("Very Long Bluetooth Headphones Model Name 2026")
     assert is_bt_addr_like("  AA:BB:CC:DD:EE:FF  ")
-    let bt_long = parse_bluetooth_devices(
-        "Device AA:BB:CC:DD:EE:FF Very Long Bluetooth Headphones Model 26\n",
-        "",
-        "Powered: yes\n",
-        "",
-    )
+    let bt_long = parse_bluetooth_devices(BluetoothRaw { paired: "Device AA:BB:CC:DD:EE:FF Very Long Bluetooth Headphones Model 26\n", connected: "", show: "Powered: yes\n", hints_json: "" })
     assert bt_long.devices.len() == 1u64 && bt_long.devices[0].name == "Very Long Bluetooth Headphones Model 26"
 
     // Untruncated GitHub repo paths >64 chars
@@ -380,13 +365,7 @@ test "regression tests: UTF-8 safety, budget-0 BT check, overflow guards, untrun
     assert mrects.len() == 1u64 && mrects[0].name == "DP-ON"
 
     // parse_wifi_iwd deduplicates multi-band SSIDs and avoids labeling unseen active network "Open"
-    let iwd_dup = parse_wifi_iwd(
-        "  wlan0                 a8:41:f4:bc:b3:81     on          phy0        station\n",
-        "            State                 connected\n            Connected network     HiddenCorp\n            RSSI                  -45 dBm\n",
-        "      DualBand                          psk                 -7200\n      DualBand                          psk                 -4800\n",
-        "  HiddenCorp                        psk                     Dec 25,  3:37 AM\n",
-        "wlan0",
-    )
+    let iwd_dup = parse_wifi_iwd(WifiIwdRaw { device: "  wlan0                 a8:41:f4:bc:b3:81     on          phy0        station\n", station: "            State                 connected\n            Connected network     HiddenCorp\n            RSSI                  -45 dBm\n", networks: "      DualBand                          psk                 -7200\n      DualBand                          psk                 -4800\n", known: "  HiddenCorp                        psk                     Dec 25,  3:37 AM\n", fallback_device: "wlan0" })
     assert iwd_dup.networks.len() == 2u64
     assert iwd_dup.networks[0].ssid == "HiddenCorp" && iwd_dup.networks[0].active && iwd_dup.networks[0].security == "psk"
     assert iwd_dup.networks[1].ssid == "DualBand" && iwd_dup.networks[1].signal == 100
@@ -401,14 +380,7 @@ test "regression tests: UTF-8 safety, budget-0 BT check, overflow guards, untrun
     let imap = build_taskbar_icon_map([], [], dmap)
     assert find_icon_for_class_cached("Brave-Browser", imap, []) == "/tmp/dock/brave.png"
 
-    let updated = update_shell_json(
-        "{\"launcher\":{\"width\":600},\"bar\":{\"output\":\"OLD\",\"position\":\"top\",\"order\":[\"github\"],\"hidden\":[\"steam\"]},\"notifications\":{\"output\":\"OLD\",\"position\":\"top\",\"align\":\"left\"}}",
-        "DP-1",
-        "bottom",
-        "DP-2",
-        "bottom",
-        "right",
-    )
+    let updated = update_shell_json(ShellJsonPatch { existing: "{\"launcher\":{\"width\":600},\"bar\":{\"output\":\"OLD\",\"position\":\"top\",\"order\":[\"github\"],\"hidden\":[\"steam\"]},\"notifications\":{\"output\":\"OLD\",\"position\":\"top\",\"align\":\"left\"}}", bar_out: "DP-1", bar_pos: "bottom", notif_out: "DP-2", notif_pos: "bottom", notif_align: "right" })
     assert updated.contains("\"launcher\"") && updated.contains("\"order\"") && updated.contains("\"hidden\"")
     assert updated.contains("\"DP-1\"") && updated.contains("\"DP-2\"") && updated.contains("\"right\"")
 }
@@ -483,13 +455,7 @@ priv layer FakeBarFeed: BarFeed {
     }
     fn set_power_profile(_profile: str) {}
     fn query_wifi(_full_scan: bool) -> WifiSnapshot {
-        parse_wifi_nmcli(
-            "enabled\n",
-            "wlan0:wifi:connected:Studio5G\n",
-            "*:Studio5G:82:5180 MHz:WPA2\n :GuestNet:58:2437 MHz:WPA2\n :CafeOpen:36:2412 MHz:--\n",
-            "IP4.ADDRESS[1]:192.168.1.42/24\n",
-            "Studio5G:802-11-wireless\n",
-        )
+        parse_wifi_nmcli(WifiNmcliRaw { radio: "enabled\n", dev: "wlan0:wifi:connected:Studio5G\n", list: "*:Studio5G:82:5180 MHz:WPA2\n :GuestNet:58:2437 MHz:WPA2\n :CafeOpen:36:2412 MHz:--\n", ip: "IP4.ADDRESS[1]:192.168.1.42/24\n", saved: "Studio5G:802-11-wireless\n" })
     }
     fn set_wifi_radio(_on: bool) {}
     fn wifi_rescan() {}
@@ -612,13 +578,7 @@ test "WifiSnapshot nmcli parsing handles escaped colons, dedup, icons, and radio
     let parts = split_nmcli_terse_line("*:My\\:Home:84:5180 MHz:WPA2")
     assert parts.len() == 5u64 && parts[0] == "*" && parts[1] == "My:Home" && parts[2] == "84"
 
-    let w = parse_wifi_nmcli(
-        "enabled\n",
-        "enp4s0:ethernet:connected:Wired\nwlan0:wifi:connected:My\\:Home\n",
-        "*:My\\:Home:84:5180 MHz:WPA2\n :My\\:Home:40:2437 MHz:WPA2\n :Office5G:62:5220 MHz:WPA2\n :Office5G:71:5220 MHz:WPA2\n :OpenCafe:30:2412 MHz:--\n",
-        "IP4.ADDRESS[1]:10.0.0.15/24\n",
-        "My\\:Home:802-11-wireless\nOffice5G:802-11-wireless\nWired:802-3-ethernet\n",
-    )
+    let w = parse_wifi_nmcli(WifiNmcliRaw { radio: "enabled\n", dev: "enp4s0:ethernet:connected:Wired\nwlan0:wifi:connected:My\\:Home\n", list: "*:My\\:Home:84:5180 MHz:WPA2\n :My\\:Home:40:2437 MHz:WPA2\n :Office5G:62:5220 MHz:WPA2\n :Office5G:71:5220 MHz:WPA2\n :OpenCafe:30:2412 MHz:--\n", ip: "IP4.ADDRESS[1]:10.0.0.15/24\n", saved: "My\\:Home:802-11-wireless\nOffice5G:802-11-wireless\nWired:802-3-ethernet\n" })
     assert w.has_device && w.device == "wlan0" && w.radio_on
     assert w.active_ssid == "My:Home" && w.active_signal == 84 && w.active_freq == "5180 MHz" && w.active_ip == "10.0.0.15"
     assert w.networks.len() == 3u64
@@ -627,15 +587,15 @@ test "WifiSnapshot nmcli parsing handles escaped colons, dedup, icons, and radio
     assert w.networks[2].ssid == "OpenCafe" && w.networks[2].security == "Open" && !wifi_network_is_secured(w.networks[2].security)
     assert wifi_icon(w) == "󰤨"
 
-    let w_off = parse_wifi_nmcli("disabled\n", "wlan0:wifi:unavailable:\n", "", "", "")
+    let w_off = parse_wifi_nmcli(WifiNmcliRaw { radio: "disabled\n", dev: "wlan0:wifi:unavailable:\n", list: "", ip: "", saved: "" })
     assert w_off.has_device && !w_off.radio_on && wifi_icon(w_off) == "󰤮"
 
-    let w_none = parse_wifi_nmcli("enabled\n", "enp4s0:ethernet:connected:Wired\n", "", "", "")
+    let w_none = parse_wifi_nmcli(WifiNmcliRaw { radio: "enabled\n", dev: "enp4s0:ethernet:connected:Wired\n", list: "", ip: "", saved: "" })
     assert !w_none.has_device && wifi_icon(w_none) == "󰤮"
 
     verify.property(.{ name: "wifi_nmcli_fuzz", seed: 705u64, trials: 120u64 }) { mut t =>
         let raw = t.ascii(120u64)
-        let parsed = parse_wifi_nmcli(raw.clone(), "wlan0:wifi:connected:x\n", raw.clone(), raw.clone(), raw)
+        let parsed = parse_wifi_nmcli(WifiNmcliRaw { radio: raw.clone(), dev: "wlan0:wifi:connected:x\n", list: raw.clone(), ip: raw.clone(), saved: raw.clone() })
         parsed.networks.len() <= 10u64 && parsed.active_signal >= 0 && parsed.active_signal <= 100
     }
 }
@@ -645,7 +605,7 @@ test "WifiSnapshot iwd parsing reads station state, scan rows, and known network
     let station = "            State                 connected\n            Connected network     G-Wifi\n            IPv4 address          192.168.2.149\n            Frequency             2412\n            RSSI                  -29 dBm\n"
     let networks = "      Network name                      Security            Signal\n  >   G-Wifi                            psk                 -3000\n      Office 5G                         psk                 -6200\n      Cafe Open                         open                -7100\n"
     let known = "  Name                              Security     Hidden     Last connected\n  G-Wifi                            psk                     Dec 25,  3:37 AM\n  Office 5G                         psk                     Nov 12,  3:42 PM\n"
-    let w = parse_wifi_iwd(devices, station, networks, known, "wlan0")
+    let w = parse_wifi_iwd(WifiIwdRaw { device: devices, station: station, networks: networks, known: known, fallback_device: "wlan0" })
     assert w.has_device && w.device == "wlan0" && w.radio_on
     assert w.active_ssid == "G-Wifi" && w.active_ip == "192.168.2.149" && w.active_freq == "2412 MHz"
     assert w.active_signal == 100
@@ -655,23 +615,17 @@ test "WifiSnapshot iwd parsing reads station state, scan rows, and known network
     assert w.networks[2].ssid == "Cafe Open" && w.networks[2].security == "Open" && !w.networks[2].saved
     assert wifi_icon(w) == "󰤨"
 
-    let off = parse_wifi_iwd(
-        "  wlan0                 a8:41:f4:bc:b3:81     off         phy0        station\n",
-        "",
-        "",
-        "",
-        "wlan0",
-    )
+    let off = parse_wifi_iwd(WifiIwdRaw { device: "  wlan0                 a8:41:f4:bc:b3:81     off         phy0        station\n", station: "", networks: "", known: "", fallback_device: "wlan0" })
     assert off.has_device && !off.radio_on && wifi_icon(off) == "󰤮"
 
-    let none = parse_wifi_iwd("", "", "", "", "")
+    let none = parse_wifi_iwd(WifiIwdRaw { device: "", station: "", networks: "", known: "", fallback_device: "" })
     assert !none.has_device
 
     let devices_ansi = "                                    Devices\u{1b}[1;90m                                    \u{1b}[0m\n\u{1b}[90m--------------------------------------------------------------------------------\u{1b}[0m\n\u{1b}[1;90m  Name                  Address               Powered     Adapter     Mode      \u{1b}[0m\n  wlan0                 a8:41:f4:bc:b3:81     on          phy0        station\n"
     let station_ansi = "            State                 connected\n            Connected network     G-Wifi\n            IPv4 address          192.168.2.149\n            Frequency             2412\n            RSSI                  -29 dBm\n"
     let networks_ansi = "                               Available networks\u{1b}[1;90m                              \u{1b}[0m\n\u{1b}[90m--------------------------------------------------------------------------------\u{1b}[0m\n\u{1b}[1;90m      Network name                      Security            Signal\u{1b}[0m\n\u{1b}[90m--------------------------------------------------------------------------------\u{1b}[0m\n  \u{1b}[1;90m> \u{1b}[0m  G-Wifi                            psk                 -3000\n      Office 5G                         psk                 -6200\n"
     let known_ansi = "                                 Known Networks\u{1b}[1;90m                                \u{1b}[0m\n\u{1b}[90m--------------------------------------------------------------------------------\u{1b}[0m\n\u{1b}[1;90m  Name                              Security     Hidden     Last connected     \u{1b}[0m\n  G-Wifi                            psk                     Dec 25,  3:37 AM\n  Office 5G                         psk                     Nov 12,  3:42 PM\n"
-    let painted = parse_wifi_iwd(devices_ansi, station_ansi, networks_ansi, known_ansi, "wlan0")
+    let painted = parse_wifi_iwd(WifiIwdRaw { device: devices_ansi, station: station_ansi, networks: networks_ansi, known: known_ansi, fallback_device: "wlan0" })
     assert painted.has_device && painted.device == "wlan0" && painted.radio_on
     assert painted.active_ssid == "G-Wifi" && painted.networks.len() == 2u64
     assert painted.networks[0].ssid == "G-Wifi" && painted.networks[0].active

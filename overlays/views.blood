@@ -147,12 +147,10 @@ priv fn first_utf8_char(s: str) -> str {
 priv fn filtered_dock_indices(s: OverlayUiState) -> Vec<u64> {
     let out: Vec<u64> = []
     let q = ascii_lower(s.dock_filter.trim())
-    let i: u64 = 0u64
-    while i < s.dock_apps.len() {
+    for i in 0u64..s.dock_apps.len() {
         if q.len() == 0u64 || ascii_lower(s.dock_apps[i].name).contains(q) || ascii_lower(s.dock_apps[i].id).contains(q) {
             out.push(i)
         }
-        i += 1u64
     }
     out
 }
@@ -181,8 +179,7 @@ priv fn draw_power(s: OverlayUiState, mut v: ui.View<Msg>) {
     let card_st = v.style(theme.overlay_card_style(p, p.accent))
     let actions = power_actions()
     v.row("power_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: theme.CARD_GAP, align: .Center, justify: .Center }) { mut v =>
-        let i: u64 = 0u64
-        while i < actions.len() {
+        for i in 0u64..actions.len() {
             let act = actions[i]
             let hot = (i == s.power_sel)
             let cell_st = v.style(ui.Style {
@@ -199,7 +196,6 @@ priv fn draw_power(s: OverlayUiState, mut v: ui.View<Msg>) {
                 v.text("ic", act.icon, ico_st)
                 v.text("nm", act.name, lbl_st)
             }
-            i += 1u64
         }
     }
 }
@@ -218,8 +214,7 @@ priv fn dock_window_size(s: OverlayUiState) -> (f32, f32) {
 priv fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
     let shown = filtered_dock_indices(s)
-    let card_st = v.style(theme.overlay_card_style(p, p.accent))
-    v.col("dock_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: theme.CARD_GAP, align: .Center, justify: .Center }) { mut v =>
+    v.col("dock_card", ui.Box { style: v.style(theme.overlay_card_style(p, p.accent)), w: .Fill, h: .Fill, gap: theme.CARD_GAP, align: .Center, justify: .Center }) { mut v =>
         if s.dock_filter.len() > 0u64 {
             let f_st = v.style(theme.pill_style(p, p.accent, theme.ALPHA_TRACK))
             let ft = v.style(theme.text_style(p.accent, theme.TYPE_BODY, true))
@@ -229,11 +224,9 @@ priv fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
         }
         v.row("dock_icons", ui.Box { w: .Hug, h: .Hug, gap: theme.CARD_GAP, align: .Center, justify: .Center }) { mut v =>
             if shown.len() == 0u64 {
-                let mt = v.style(theme.muted_style(p, theme.TYPE_BODY))
-                v.text("dock_empty", "No matching apps", mt)
+                v.text("dock_empty", "No matching apps", v.style(theme.muted_style(p, theme.TYPE_BODY)))
             } else {
-                let si: u64 = 0u64
-                while si < shown.len() {
+                for si in 0u64..shown.len() {
                     let app_idx = shown[si]
                     let app = s.dock_apps[app_idx]
                     let hot = (si == s.dock_sel)
@@ -283,7 +276,6 @@ priv fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
                         }
                         v.text("nm", theme.truncate_utf8(app.name, 10u64), lbl_st)
                     }
-                    si += 1u64
                 }
             }
         }

@@ -292,6 +292,7 @@ pub enum IpcCmd {
     Unlock
     PolkitBegin
     PolkitFinish
+    Hypr { event: str }
     Shutdown
     Invalid { reason: str }
 }
@@ -327,6 +328,13 @@ pub fn parse_ipc_request(line: str) -> IpcCmd {
     if cmd == "unlock" { return IpcCmd.Unlock }
     if cmd == "polkit_begin" { return IpcCmd.PolkitBegin }
     if cmd == "polkit_finish" { return IpcCmd.PolkitFinish }
+    if cmd == "hypr" {
+        let event = match doc.get_view("event") {
+            .Some(v) => config.plain_text(v.as_str() ?? "", 512u64),
+            .None => "",
+        }
+        return IpcCmd.Hypr { event }
+    }
     if cmd == "shutdown" { return IpcCmd.Shutdown }
     IpcCmd.Invalid { reason: "unknown_cmd" }
 }
@@ -472,6 +480,11 @@ pub fn dispatch_ipc(mut st: DaemonState, move cmd: IpcCmd) -> str needs { Daemon
         IpcCmd.PolkitFinish => {
             let _ = st.router.finish_polkit()
             "{\"ok\":true,\"polkit\":false}\n"
+        },
+        IpcCmd.Hypr { event } => {
+            let applied = st.hypr.apply_event(event)
+            let ok = if applied { "true" } else { "false" }
+            "{\"ok\":true,\"applied\":${ok},\"workspace\":${st.hypr.active_workspace}}\n"
         },
         IpcCmd.Shutdown => {
             st.should_stop = true

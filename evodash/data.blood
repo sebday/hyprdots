@@ -518,7 +518,7 @@ pub fn reset_remain_label(iso: str, now_ns: i64) -> str {
 
 // ---- Wire Structs (`@derive(std.Json)`) ----
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct EmptyRow {}
 
 @derive(std.Json)
@@ -618,7 +618,7 @@ priv struct MonitorWire {
     scraping: Option<MonitorScrapingWire> = .None,
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct CloudflareZoneWire {
     requests: Option<f64> = .None,
 }
@@ -1297,7 +1297,7 @@ pub fn shopify_cache_path(p: config.Paths, api_url: str) -> str {
     let slug = ""
     for i in 0u64..api_url.len() {
         let b = api_url.byte(i)
-        if b == 47u8 || b == 58u8 || b == 64u8 || b == 126u8 || b == 32u8 {
+        if b == 47u8 || b == 58u8 || b == 64u8 || b == 126u8 || b == 32u8 || b >= 128u8 {
             slug.push_byte(95u8)
         } else {
             slug.push_byte(b)
@@ -1318,7 +1318,7 @@ priv fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
-pub fn empty_state(pal: evotui.TuiPalette) -> DashTuiState {
+pub fn empty_state(move pal: evotui.TuiPalette) -> DashTuiState {
     DashTuiState {
         paths: config.Paths {
             home: "",
@@ -1409,30 +1409,21 @@ pub fn load_cached_state(move p: config.Paths, move cfg: config.ShopifyConfig) -
     let now_ns = std.sys.Clock.wall().ns
     let has_data = shop.stores.len() > 0u64 || mon.ok || cf.ok || usage.ok
 
-    DashTuiState {
-        paths: move p,
-        cfg: move cfg,
-        monitor_url: mon_url,
-        pal,
-        shopify: shop,
-        monitor: mon,
-        cloudflare: cf,
-        usage,
-        raw_shop: shop_raw,
-        raw_mon: mon_raw,
-        raw_cf: cf_raw,
-        raw_usage: usage_raw,
-        focused_section: SECTION_STORE_0,
-        store_offset: 0u8,
-        prev_store_offset: 0u8,
-        solo_store: UNFOCUSED_STORE,
-        scroll_y: 0u32,
-        refreshing: false,
-        help_open: false,
-        status_text: if has_data { "live" } else { "loading…" },
-        now_ns,
-        last_refresh_ns: 0,
-    }
+    let s = empty_state(move pal)
+    s.paths = move p
+    s.cfg = move cfg
+    s.monitor_url = mon_url
+    s.shopify = shop
+    s.monitor = mon
+    s.cloudflare = cf
+    s.usage = usage
+    s.raw_shop = shop_raw
+    s.raw_mon = mon_raw
+    s.raw_cf = cf_raw
+    s.raw_usage = usage_raw
+    s.status_text = if has_data { "live" } else { "loading…" }
+    s.now_ns = now_ns
+    s
 }
 
 pub fn reload_theme(mut s: DashTuiState) -> bool needs { std.sys.Fs } {

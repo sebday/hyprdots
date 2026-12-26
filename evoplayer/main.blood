@@ -394,12 +394,10 @@ priv fn sync_liked_rows(mut s: Model, path: str, liked: bool) {
     if s.path == path {
         s.liked = liked
     }
-    let i: u64 = 0u64
-    while i < s.tracks.len() {
+    for i in 0u64..s.tracks.len() {
         if s.tracks[i].path == path {
             s.tracks[i].liked = liked
         }
-        i += 1u64
     }
 }
 
@@ -891,10 +889,8 @@ pub fn run_tui() -> u8 needs {
         let theme_watcher = evotui.ThemeWatcher.open(home)
 
         let scratch_vec: Vec<u8> = Vec.with_capacity<u8>(4096u64)
-        let si: u64 = 0u64
-        while si < 4096u64 {
+        for si in 0u64..4096u64 {
             scratch_vec.push(0u8)
-            si += 1u64
         }
         let empty_bytes: Vec<u8> = []
         let events = Vec.with_capacity<terminal.Event>(32u64)

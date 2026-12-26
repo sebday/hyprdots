@@ -165,13 +165,11 @@ priv fn kpi_inline_width(card: KpiCard) -> u64 {
 priv fn kpi_row_width(cards: [KpiCard]) -> u64 {
     let w: u64 = 0u64
     let n = if cards.len() < 4u64 { cards.len() } else { 4u64 }
-    let i: u64 = 0u64
-    while i < n {
+    for i in 0u64..n {
         if i > 0u64 {
             w += 1u64
         }
         w += kpi_inline_width(cards[i])
-        i += 1u64
     }
     w
 }
@@ -795,16 +793,33 @@ priv fn draw_ai_panel(
 
 // ---- Cloudflare Section (compact 2-row summary on pal.bg with semantic colors) ----
 
-priv fn draw_cf_item(
-    mut v: tui.View<Msg>,
+priv struct CfItemText {
     key: str,
     label: str,
     value: str,
     extra: str,
+}
+
+priv struct CfInvUrls {
+    workers: str,
+    pages: str,
+    r2: str,
+    d1: str,
+    kv: str,
+    queues: str,
+}
+
+priv fn draw_cf_item(
+    mut v: tui.View<Msg>,
+    labels: CfItemText,
     val_col: tui.Color,
     url: str,
     pal: evotui.TuiPalette,
 ) {
+    let key = labels.key
+    let label = labels.label
+    let value = labels.value
+    let extra = labels.extra
     let muted = muted_text_color(pal)
     let hover = if url.len() > 0u64 { hover_row_bg(pal) } else { pal.bg }
     let cell_bg = tui.Color.default()
@@ -840,15 +855,16 @@ priv fn draw_cf_inventory_bounded(
     mut v: tui.View<Msg>,
     cf: CloudflareSnapshot,
     pal: evotui.TuiPalette,
-    workers_url: str,
-    pages_url: str,
-    r2_url: str,
-    d1_url: str,
-    kv_url: str,
-    queues_url: str,
+    urls: CfInvUrls,
     short_labels: bool,
     max_w: u64,
 ) {
+    let workers_url = urls.workers
+    let pages_url = urls.pages
+    let r2_url = urls.r2
+    let d1_url = urls.d1
+    let kv_url = urls.kv
+    let queues_url = urls.queues
     let used: u64 = 0u64
     let sep = false
 
@@ -862,7 +878,7 @@ priv fn draw_cf_inventory_bounded(
         let need = if sep { 3u64 + iw } else { iw }
         if used + need <= max_w {
             if sep { draw_cf_dot(mut v, pal) }
-            draw_cf_item(mut v, "cf_inv_workers", w_lbl, vs, "", pal.magenta, workers_url, pal)
+            draw_cf_item(mut v, CfItemText { key: "cf_inv_workers", label: w_lbl, value: vs, extra: "" }, pal.magenta, workers_url, pal)
             used += need
             sep = true
         }
@@ -873,7 +889,7 @@ priv fn draw_cf_inventory_bounded(
         let need = if sep { 3u64 + iw } else { iw }
         if used + need <= max_w {
             if sep { draw_cf_dot(mut v, pal) }
-            draw_cf_item(mut v, "cf_inv_pages", p_lbl, vs, "", pal.blue, pages_url, pal)
+            draw_cf_item(mut v, CfItemText { key: "cf_inv_pages", label: p_lbl, value: vs, extra: "" }, pal.blue, pages_url, pal)
             used += need
             sep = true
         }
@@ -884,7 +900,7 @@ priv fn draw_cf_inventory_bounded(
         let need = if sep { 3u64 + iw } else { iw }
         if used + need <= max_w {
             if sep { draw_cf_dot(mut v, pal) }
-            draw_cf_item(mut v, "cf_inv_r2", "R2", vs, "", pal.yellow, r2_url, pal)
+            draw_cf_item(mut v, CfItemText { key: "cf_inv_r2", label: "R2", value: vs, extra: "" }, pal.yellow, r2_url, pal)
             used += need
             sep = true
         }
@@ -895,7 +911,7 @@ priv fn draw_cf_inventory_bounded(
         let need = if sep { 3u64 + iw } else { iw }
         if used + need <= max_w {
             if sep { draw_cf_dot(mut v, pal) }
-            draw_cf_item(mut v, "cf_inv_d1", "D1", vs, "", pal.green, d1_url, pal)
+            draw_cf_item(mut v, CfItemText { key: "cf_inv_d1", label: "D1", value: vs, extra: "" }, pal.green, d1_url, pal)
             used += need
             sep = true
         }
@@ -906,7 +922,7 @@ priv fn draw_cf_inventory_bounded(
         let need = if sep { 3u64 + iw } else { iw }
         if used + need <= max_w {
             if sep { draw_cf_dot(mut v, pal) }
-            draw_cf_item(mut v, "cf_inv_kv", "KV", vs, "", pal.orange, kv_url, pal)
+            draw_cf_item(mut v, CfItemText { key: "cf_inv_kv", label: "KV", value: vs, extra: "" }, pal.orange, kv_url, pal)
             used += need
             sep = true
         }
@@ -917,7 +933,7 @@ priv fn draw_cf_inventory_bounded(
         let need = if sep { 3u64 + iw } else { iw }
         if used + need <= max_w {
             if sep { draw_cf_dot(mut v, pal) }
-            draw_cf_item(mut v, "cf_inv_queues", q_lbl, vs, "", pal.cyan, queues_url, pal)
+            draw_cf_item(mut v, CfItemText { key: "cf_inv_queues", label: q_lbl, value: vs, extra: "" }, pal.cyan, queues_url, pal)
         }
     }
 }
@@ -985,15 +1001,11 @@ priv fn draw_cloudflare_panel(mut v: tui.View<Msg>, s: DashTuiState, focused: bo
                 }
                 if s.cloudflare.ok && !wrap_inv {
                     let use_short = inner_w < 62u16
-                    draw_cf_inventory_bounded(
-                        mut v, s.cloudflare, pal,
-                        workers_url, pages_url, r2_url, d1_url, kv_url, queues_url,
-                        use_short, inline_inv_avail,
-                    )
+                    draw_cf_inventory_bounded(mut v, s.cloudflare, pal, CfInvUrls { workers: workers_url.clone(), pages: pages_url.clone(), r2: r2_url.clone(), d1: d1_url.clone(), kv: kv_url.clone(), queues: queues_url.clone() }, use_short, inline_inv_avail)
                 }
             }
             if s.cloudflare.ok {
-                draw_cf_item(mut v, "cf_spend", "Spend", spend_val, "", spend_col, spend_url, pal)
+                draw_cf_item(mut v, CfItemText { key: "cf_spend", label: "Spend", value: spend_val, extra: "" }, spend_col, spend_url, pal)
             }
         }
         if wrap_inv {
@@ -1004,11 +1016,7 @@ priv fn draw_cloudflare_panel(mut v: tui.View<Msg>, s: DashTuiState, focused: bo
                 justify: .Start,
                 gap: 1u8,
             }) { mut v =>
-                draw_cf_inventory_bounded(
-                    mut v, s.cloudflare, pal,
-                    workers_url, pages_url, r2_url, d1_url, kv_url, queues_url,
-                    true, inner_w.to_u64(),
-                )
+                draw_cf_inventory_bounded(mut v, s.cloudflare, pal, CfInvUrls { workers: workers_url.clone(), pages: pages_url.clone(), r2: r2_url.clone(), d1: d1_url.clone(), kv: kv_url.clone(), queues: queues_url.clone() }, true, inner_w.to_u64())
             }
         }
 
@@ -1026,8 +1034,8 @@ priv fn draw_cloudflare_panel(mut v: tui.View<Msg>, s: DashTuiState, focused: bo
                 justify: .SpaceBetween,
                 gap: 2u8,
             }) { mut v =>
-                draw_cf_item(mut v, "cf_r2", "R2 storage", format_bytes(s.cloudflare.r2_bytes), r2_extra, pal.cyan, r2_url, pal)
-                draw_cf_item(mut v, "cf_d1", "D1 reads", format_compact_count(s.cloudflare.d1_reads), "", pal.green, d1_url, pal)
+                draw_cf_item(mut v, CfItemText { key: "cf_r2", label: "R2 storage", value: format_bytes(s.cloudflare.r2_bytes), extra: r2_extra }, pal.cyan, r2_url, pal)
+                draw_cf_item(mut v, CfItemText { key: "cf_d1", label: "D1 reads", value: format_compact_count(s.cloudflare.d1_reads), extra: "" }, pal.green, d1_url, pal)
             }
         } else {
             // Tiny terminal fallback (< 36 inner cols)

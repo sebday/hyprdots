@@ -700,30 +700,14 @@ pub fn paint_evogithub_fieldsets(
 
     let act_focused = s.focused_section == SECTION_ACTIVITY
     let act_hue = activity_border_hue(pal)
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "activity_panel",
-        "¹", activity_left_title(s), activity_right_summary(s),
-        evotui.border_color(pal, act_hue, act_focused),
-        evotui.title_color(pal, act_hue, act_focused),
-        pal.urgent,
-        muted,
-        pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "activity_panel", hotkey: "¹", left: activity_left_title(s), right: activity_right_summary(s) }, evotui.border_color(pal, act_hue, act_focused), evotui.title_color(pal, act_hue, act_focused), pal.urgent, muted, pal.bg)
 
     let rp_focused = s.focused_section == SECTION_REPOS
     let rp_hue = repos_border_hue(pal)
     let rp_border = evotui.border_color(pal, rp_hue, rp_focused)
     let rp_title = evotui.title_color(pal, rp_hue, rp_focused)
     let rp_right_col = if s.gh.repos.len() == 0u64 { pal.green } else { muted }
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "repos_panel",
-        "²", "Repositories", repos_right_summary(s),
-        rp_border,
-        rp_title,
-        pal.urgent,
-        rp_right_col,
-        pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "repos_panel", hotkey: "²", left: "Repositories", right: repos_right_summary(s) }, rp_border, rp_title, pal.urgent, rp_right_col, pal.bg)
 
     let bot_right = if grid.cols >= 58u64 {
         "c commit · p push · o web · r sync"
@@ -743,10 +727,10 @@ pub fn hit_fieldset_msg(
     col: i16,
     row: i16,
 ) -> Option<Msg> {
-    if evotui.top_left_hit(decl, laid, "activity_panel", "¹", activity_left_title(s), activity_right_summary(s)).contains_i16(col, row) {
+    if evotui.top_left_hit(decl, laid, evotui.NotchText { key: "activity_panel", hotkey: "¹", left: activity_left_title(s), right: activity_right_summary(s) }).contains_i16(col, row) {
         return .Some(Msg.OpenProfile)
     }
-    if evotui.top_left_hit(decl, laid, "repos_panel", "²", "Repositories", repos_right_summary(s)).contains_i16(col, row) {
+    if evotui.top_left_hit(decl, laid, evotui.NotchText { key: "repos_panel", hotkey: "²", left: "Repositories", right: repos_right_summary(s) }).contains_i16(col, row) {
         return .Some(Msg.FocusSection { idx: SECTION_REPOS })
     }
     .None

@@ -77,12 +77,10 @@ pub fn valid_host_id(s: str) -> bool {
     if !is_host_lead_byte(s.byte(0u64)) {
         return false
     }
-    let i: u64 = 1u64
-    while i < n {
+    for i in 1u64..n {
         if !is_host_body_byte(s.byte(i)) {
             return false
         }
-        i += 1u64
     }
     true
 }
@@ -98,12 +96,10 @@ pub fn valid_ssh_target(s: str) -> bool {
     if !is_host_lead_byte(s.byte(0u64)) {
         return false
     }
-    let i: u64 = 1u64
-    while i < n {
+    for i in 1u64..n {
         if !is_host_body_byte(s.byte(i)) {
             return false
         }
-        i += 1u64
     }
     true
 }
@@ -118,8 +114,7 @@ priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
 priv fn strip_comment(line: str) -> str {
     let in_str = false
     let quote: u8 = 0u8
-    let i: u64 = 0u64
-    while i < line.len() {
+    for i in 0u64..line.len() {
         let b = line.byte(i)
         if !in_str && (b == 34u8 || b == 39u8) {
             in_str = true
@@ -129,7 +124,6 @@ priv fn strip_comment(line: str) -> str {
         } else if !in_str && b == 35u8 {
             return sub_str(line, 0u64, i).trim()
         }
-        i += 1u64
     }
     line.trim()
 }

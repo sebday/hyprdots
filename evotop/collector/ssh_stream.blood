@@ -238,8 +238,7 @@ pub fn fetch_ssh_once(host: evotop_config.HostConfig) -> (bool, evotop_model.Hos
         if n > 0u64 {
             push_line_chunk(mut line_buf, chunk, mut discarding_long_line)
             let ready = extract_byte_lines(mut line_buf)
-            let ri: u64 = 0u64
-            while ri < ready.len() {
+            for ri in 0u64..ready.len() {
                 match parse_remote_line(ready[ri], host.label) {
                     .Sample { sample } => {
                         got_sample = .Some(sample)
@@ -247,7 +246,6 @@ pub fn fetch_ssh_once(host: evotop_config.HostConfig) -> (bool, evotop_model.Hos
                     },
                     _ => {},
                 }
-                ri += 1u64
             }
             if got_sample is .Some(_) {
                 break
@@ -377,8 +375,7 @@ pub fn run_ssh_worker(
                         }
                         // Process full batch so Shutdown / SetInterval behind Reconnect are never dropped
                         let batch = drain_host_cmds(cmd_queues, host_idx)
-                        let bi: u64 = 0u64
-                        while bi < batch.len() {
+                        for bi in 0u64..batch.len() {
                             match batch[bi] {
                                 .Shutdown => {
                                     let _ = write_json_cmd(mut child, "{\"cmd\":\"quit\"}")
@@ -432,7 +429,6 @@ pub fn run_ssh_worker(
                                     }
                                 },
                             }
-                            bi += 1u64
                         }
                         if !running || want_reconnect { break }
 
@@ -448,8 +444,7 @@ pub fn run_ssh_worker(
                         if n > 0u64 {
                             push_line_chunk(mut line_buf, chunk, mut discarding_long_line)
                             let ready = extract_byte_lines(mut line_buf)
-                            let ri: u64 = 0u64
-                            while ri < ready.len() {
+                            for ri in 0u64..ready.len() {
                                 match parse_remote_line(ready[ri], host.label) {
                                     .Sample { sample } => {
                                         if !online {
@@ -473,7 +468,6 @@ pub fn run_ssh_worker(
                                     },
                                     .Ignore => {},
                                 }
-                                ri += 1u64
                             }
                         } else {
                             let exited = try {
@@ -524,8 +518,7 @@ pub fn run_ssh_worker(
         while running && waited < backoff_ms && !stop_flag.load(std.sync.Ordering.Acquire) {
             let batch = drain_host_cmds(cmd_queues, host_idx)
             let wake_now = false
-            let bi: u64 = 0u64
-            while bi < batch.len() {
+            for bi in 0u64..batch.len() {
                 match batch[bi] {
                     .Shutdown => { running = false; break },
                     .Reconnect => { wake_now = true; attempt = 0u32 },
@@ -547,7 +540,6 @@ pub fn run_ssh_worker(
                         })
                     },
                 }
-                bi += 1u64
             }
             if !running || wake_now { break }
             let _ = try {

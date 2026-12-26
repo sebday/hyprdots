@@ -1,6 +1,6 @@
 namespace evotui
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct TuiPalette {
     pub bg: tui.Color,
     pub mantle: tui.Color,
@@ -137,8 +137,7 @@ priv fn lift_muted_contrast(ink: tui.Color, toward: tui.Color, bg1: tui.Color, b
     let lo: f64 = 0.0
     let hi: f64 = 1.0
     let best = toward
-    let step: u64 = 0u64
-    while step < 12u64 {
+    for step in 0u64..12u64 {
         let mid = (lo + hi) * 0.5
         let cand = mix_color(ink, toward, mid)
         let r1 = contrast_ratio(cand, bg1)
@@ -150,7 +149,6 @@ priv fn lift_muted_contrast(ink: tui.Color, toward: tui.Color, bg1: tui.Color, b
         } else {
             lo = mid
         }
-        step += 1u64
     }
     best
 }
@@ -264,14 +262,12 @@ pub fn parse_hex_rgb(raw: str) -> Option<u32> {
         return .None
     }
     let val: u32 = 0u32
-    let i: u64 = 1u64
-    while i < 7u64 {
+    for i in 1u64..7u64 {
         let d = hex_digit(s.byte(i))
         if d < 0 {
             return .None
         }
         val = (val << 4u32) | d.to_u32()
-        i += 1u64
     }
     .Some(val)
 }
@@ -308,8 +304,7 @@ priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
 pub fn strip_toml_comment(line: str) -> str {
     let in_str = false
     let quote: u8 = 0u8
-    let i: u64 = 0u64
-    while i < line.len() {
+    for i in 0u64..line.len() {
         let b = line.byte(i)
         if !in_str && (b == 34u8 || b == 39u8) {
             in_str = true
@@ -319,7 +314,6 @@ pub fn strip_toml_comment(line: str) -> str {
         } else if !in_str && b == 35u8 {
             return sub_str(line, 0u64, i).trim()
         }
-        i += 1u64
     }
     line.trim()
 }
@@ -354,8 +348,8 @@ pub fn finalize_derived(mut p: TuiPalette, has_surface: bool) {
 }
 
 /// Parses `colors.toml` preferring base ANSI `color2..color6` over bright `color10..color14`.
-pub fn parse_colors_toml(text: str, base: TuiPalette) -> TuiPalette {
-    let p = base
+pub fn parse_colors_toml(text: str, move base: TuiPalette) -> TuiPalette {
+    let p = move base
     let has_surface = false
     let has_green = false
     let has_yellow = false
@@ -424,8 +418,8 @@ pub fn parse_colors_toml(text: str, base: TuiPalette) -> TuiPalette {
     p
 }
 
-pub fn parse_theme_json(text: str, base: TuiPalette) -> TuiPalette {
-    let p = base
+pub fn parse_theme_json(text: str, move base: TuiPalette) -> TuiPalette {
+    let p = move base
     let parsed = try {
         std.json.Value.parse(text)?
     } catch {
@@ -471,7 +465,7 @@ pub fn load_live_palette_dirs(theme_dir: str, state_dir: str) -> TuiPalette need
         match read_optional("${theme_dir}/colors.toml") {
             .Some(toml_txt) => {
                 if toml_txt.len() > 0u64 {
-                    p = parse_colors_toml(toml_txt, p)
+                    p = parse_colors_toml(toml_txt, move p)
                 }
             },
             .None => {},
@@ -481,7 +475,7 @@ pub fn load_live_palette_dirs(theme_dir: str, state_dir: str) -> TuiPalette need
         match read_optional("${state_dir}/theme.json") {
             .Some(json_txt) => {
                 if json_txt.len() > 0u64 {
-                    p = parse_theme_json(json_txt, p)
+                    p = parse_theme_json(json_txt, move p)
                 }
             },
             .None => {},

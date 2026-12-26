@@ -33,7 +33,7 @@ pub shareable extern service SysHost {
 }
 
 /// Non-blocking Linux `inotify` directory watcher for zero-polling `ui.app.Shell.fd` and theme reload.
-pub struct DirWatcher {
+pub linear struct DirWatcher {
     fd: i32,
 }
 
@@ -75,10 +75,10 @@ pub fn DirWatcher.drain(w: DirWatcher) -> i32 needs { SysHost } {
     SysHost.inotify_drain(w.fd)
 }
 
-pub fn DirWatcher.close(mut w: DirWatcher) needs { SysHost } {
-    if w.fd >= 0 {
-        SysHost.inotify_close(w.fd)
-        w.fd = -1
+pub fn DirWatcher.close(move w: DirWatcher) needs { SysHost } {
+    let DirWatcher { fd } = move w
+    if fd >= 0 {
+        SysHost.inotify_close(fd)
     }
 }
 
@@ -178,10 +178,8 @@ pub fn stat_uid(path: str) -> Option<u64> needs { SysHost } {
 
 pub fn arch() -> str needs { SysHost } {
     let buf: Vec<u8> = Vec.with_capacity<u8>(64u64)
-    let i: u64 = 0u64
-    while i < 64u64 {
+    for i in 0u64..64u64 {
         buf.push(0u8)
-        i += 1u64
     }
     let slice = buf.items.slice_mut(0u64, 64u64)
     let n = SysHost.arch_raw(mut slice)

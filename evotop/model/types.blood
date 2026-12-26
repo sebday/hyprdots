@@ -267,11 +267,9 @@ pub fn clamp_pct(v: f64) -> f64 {
 @budget(max_heap_allocs: 0)
 pub fn max_disk_used_pct(disks: [DiskSample]) -> f64 {
     let best: f64 = 0.0
-    let i: u64 = 0u64
-    while i < disks.len() {
+    for i in 0u64..disks.len() {
         let p = disks[i].used_pct()
         if p > best { best = p }
-        i += 1u64
     }
     best
 }
@@ -279,19 +277,16 @@ pub fn max_disk_used_pct(disks: [DiskSample]) -> f64 {
 pub fn select_net_index(nets: [NetSample], preferred_iface: str) -> u64 {
     if nets.len() == 0u64 { return 0u64 }
     if preferred_iface.len() > 0u64 {
-        let i: u64 = 0u64
-        while i < nets.len() {
+        for i in 0u64..nets.len() {
             if nets[i].iface == preferred_iface {
                 return i
             }
-            i += 1u64
         }
     }
     // Prefer first active non-loopback interface with traffic, then any up interface
     let best: u64 = 0u64
     let best_score: f64 = -1.0
-    let i: u64 = 0u64
-    while i < nets.len() {
+    for i in 0u64..nets.len() {
         let n = nets[i]
         let score = if n.iface == "lo" {
             -10.0
@@ -305,7 +300,6 @@ pub fn select_net_index(nets: [NetSample], preferred_iface: str) -> u64 {
             best_score = score
             best = i
         }
-        i += 1u64
     }
     best
 }

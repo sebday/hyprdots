@@ -24,10 +24,8 @@ priv fn set_subpixel(mut masks: Vec<u8>, pw: u64, ph: u64, sx: u64, sy: u64) {
 
 priv fn make_zero_masks(count: u64) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity<u8>(count)
-    let i: u64 = 0u64
-    while i < count {
+    for i in 0u64..count {
         out.push(0u8)
-        i += 1u64
     }
     out
 }
@@ -54,12 +52,10 @@ priv fn compute_monotone_tangents(xs: [f64], ys: [f64]) -> Vec<f64> {
 
     let segs = m - 1u64
     let secants: Vec<f64> = Vec.with_capacity<f64>(segs)
-    let k: u64 = 0u64
-    while k < segs {
+    for k in 0u64..segs {
         let dx = xs[k + 1u64] - xs[k]
         let slope = if dx > 0.000001 { (ys[k + 1u64] - ys[k]) / dx } else { 0.0 }
         secants.push(slope)
-        k += 1u64
     }
 
     // Initial tangents
@@ -78,8 +74,7 @@ priv fn compute_monotone_tangents(xs: [f64], ys: [f64]) -> Vec<f64> {
     tangents.push(secants[segs - 1u64])
 
     // Fritsch-Carlson clamp: |alpha| <= 2, |beta| <= 2 guarantees alpha^2 + beta^2 <= 8 < 9 (strict monotonicity).
-    k = 0u64
-    while k < segs {
+    for k in 0u64..segs {
         let dk = secants[k]
         let abs_dk = if dk < 0.0 { -dk } else { dk }
         if abs_dk < 0.0000001 {
@@ -99,7 +94,6 @@ priv fn compute_monotone_tangents(xs: [f64], ys: [f64]) -> Vec<f64> {
                 tangents[k + 1u64] = 0.0
             }
         }
-        k += 1u64
     }
     tangents
 }
@@ -297,14 +291,10 @@ pub fn paint_store_revenue_chart(
                 raw_h
             }
             let y_top = sub_h - bh
-            let sx = bx0
-            while sx < bx1 {
-                let sy = y_top
-                while sy < sub_h {
+            for sx in bx0..bx1 {
+                for sy in y_top..sub_h {
                     set_subpixel(mut bar_masks, pw, ph, sx, sy)
-                    sy += 1u64
                 }
-                sx += 1u64
             }
         }
     }
@@ -329,8 +319,7 @@ pub fn paint_store_revenue_chart(
     let bar_base = evotui.mix_color(pal.bg, hue, 0.65)
     let bar_peak = evotui.mix_color(hue, pal.fg, 0.22)
 
-    let cy: u64 = 0u64
-    while cy < ph {
+    for cy in 0u64..ph {
         let t = if ph > 1u64 {
             ((ph - 1u64 - cy).to_f64() + 0.5) / ph.to_f64()
         } else {
@@ -338,8 +327,7 @@ pub fn paint_store_revenue_chart(
         }
         let bar_st = terminal.style_fg_bg(evotui.mix_color(bar_base, bar_peak, t).to_term(), bg_term)
 
-        let cx: u64 = 0u64
-        while cx < pw {
+        for cx in 0u64..pw {
             let idx = cy * pw + cx
             let bm = bar_masks[idx]
             if bm != 0u8 {
@@ -347,9 +335,7 @@ pub fn paint_store_revenue_chart(
             } else {
                 evotui.put_scalar_safe(mut grid, px + cx, py + cy, 0x0020u32, bg_style)
             }
-            cx += 1u64
         }
-        cy += 1u64
     }
 
     // 5. Crisp continuous horizontal bottom baseline (`─`).
@@ -501,8 +487,7 @@ priv fn paint_smooth_area_chart(
     // Precompute filled subpixel heights (0..=sub_h) with monotonic segment cursor `seg_k`.
     let heights: Vec<u64> = Vec.with_capacity<u64>(sub_w)
     let seg_k: u64 = 0u64
-    let sx: u64 = 0u64
-    while sx < sub_w {
+    for sx in 0u64..sub_w {
         let r = eval_monotone_spline_at(xs.view_of(), ys.view_of(), tangents.view_of(), sx.to_f64(), mut seg_k)
         if r <= 0.0001 {
             heights.push(0u64)
@@ -511,7 +496,6 @@ priv fn paint_smooth_area_chart(
             let clamped = if px_h == 0u64 { 1u64 } else if px_h > sub_h { sub_h } else { px_h }
             heights.push(clamped)
         }
-        sx += 1u64
     }
 
     // Paint area with soft base -> hue mid -> bright peak crest gradient onto `pal.bg`.
@@ -541,29 +525,24 @@ priv fn paint_smooth_area_chart(
         let cell_y_top = cy * 4u64
         let cell_y_bot = cell_y_top + 4u64
 
-        let cx: u64 = 0u64
-        while cx < pw {
+        for cx in 0u64..pw {
             let mask: u8 = 0u8
             let touches_crest = false
-            let dx: u64 = 0u64
-            while dx < 2u64 {
+            for dx in 0u64..2u64 {
                 let col_h = heights[cx * 2u64 + dx]
                 if col_h > 0u64 {
                     let crest_global_y = sub_h - col_h
                     if crest_global_y >= cell_y_top && crest_global_y < cell_y_bot {
                         touches_crest = true
                     }
-                    let dy: u64 = 0u64
-                    while dy < 4u64 {
+                    for dy in 0u64..4u64 {
                         let global_y = cell_y_top + dy
                         let from_bot = sub_h - 1u64 - global_y
                         if from_bot < col_h {
                             mask = mask | evotui.braille_dot_bit(dx, dy)
                         }
-                        dy += 1u64
                     }
                 }
-                dx += 1u64
             }
 
             if mask != 0u8 {
@@ -574,7 +553,6 @@ priv fn paint_smooth_area_chart(
             } else {
                 evotui.put_scalar_safe(mut grid, px + cx, py + cy, 0x0020u32, bg_style)
             }
-            cx += 1u64
         }
         cy += 1u64
     }
@@ -664,20 +642,12 @@ pub fn paint_evodash_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut
             let hue = evotui.store_accent(pal, ix0)
             let border_c = evotui.border_color(pal, hue, focused)
             let title_c = evotui.title_color(pal, hue, focused)
-            let _ = evotui.paint_top_notch(
-                decl, laid, mut grid, "store_slot_0", "¹", store_fieldset_label(st), toggle_glyph,
-                border_c, title_c, pal.urgent, title_c, pal.bg,
-            )
+            let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "store_slot_0", hotkey: "¹", left: store_fieldset_label(st), right: toggle_glyph }, border_c, title_c, pal.urgent, title_c, pal.bg)
         }
     } else {
         let hue = evotui.store_accent(pal, 0u64)
         let focused = s.focused_section == SECTION_STORE_0
-        let _ = evotui.paint_top_notch(
-            decl, laid, mut grid, "stores_empty", "", "stores", "",
-            evotui.border_color(pal, hue, focused),
-            evotui.title_color(pal, hue, focused),
-            pal.urgent, pal.muted, pal.bg,
-        )
+        let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "stores_empty", hotkey: "", left: "stores", right: "" }, evotui.border_color(pal, hue, focused), evotui.title_color(pal, hue, focused), pal.urgent, pal.muted, pal.bg)
     }
     if s1_opt is .Some(ix1) {
         if ix1 < s.shopify.stores.len() {
@@ -686,29 +656,16 @@ pub fn paint_evodash_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut
             let hue = evotui.store_accent(pal, ix1)
             let border_c = evotui.border_color(pal, hue, focused)
             let title_c = evotui.title_color(pal, hue, focused)
-            let _ = evotui.paint_top_notch(
-                decl, laid, mut grid, "store_slot_1", "²", store_fieldset_label(st), if multi_store { "+" } else { "" },
-                border_c, title_c, pal.urgent, title_c, pal.bg,
-            )
+            let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "store_slot_1", hotkey: "²", left: store_fieldset_label(st), right: if multi_store { "+" } else { "" } }, border_c, title_c, pal.urgent, title_c, pal.bg)
         }
     }
 
     let apps_focused = s.focused_section == SECTION_APPS
     let apps_hue = apps_border_hue(pal)
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "apps_panel", "³", "Apps", "",
-        evotui.border_color(pal, apps_hue, apps_focused),
-        evotui.title_color(pal, apps_hue, apps_focused),
-        pal.urgent, pal.muted, pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "apps_panel", hotkey: "³", left: "Apps", right: "" }, evotui.border_color(pal, apps_hue, apps_focused), evotui.title_color(pal, apps_hue, apps_focused), pal.urgent, pal.muted, pal.bg)
     let scrap_focused = s.focused_section == SECTION_SCRAPING
     let scrap_hue = scraping_border_hue(pal)
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "scraping_panel", "⁴", "Scraping", "",
-        evotui.border_color(pal, scrap_hue, scrap_focused),
-        evotui.title_color(pal, scrap_hue, scrap_focused),
-        pal.urgent, pal.muted, pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "scraping_panel", hotkey: "⁴", left: "Scraping", right: "" }, evotui.border_color(pal, scrap_hue, scrap_focused), evotui.title_color(pal, scrap_hue, scrap_focused), pal.urgent, pal.muted, pal.bg)
 
     let ai_focused = s.focused_section == SECTION_AI
     let ai_hue = ai_border_hue(pal)
@@ -717,21 +674,11 @@ pub fn paint_evodash_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut
     } else {
         ""
     }
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "ai_panel", "⁵", "AI", ai_right,
-        evotui.border_color(pal, ai_hue, ai_focused),
-        evotui.title_color(pal, ai_hue, ai_focused),
-        pal.urgent, pal.muted, pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "ai_panel", hotkey: "⁵", left: "AI", right: ai_right }, evotui.border_color(pal, ai_hue, ai_focused), evotui.title_color(pal, ai_hue, ai_focused), pal.urgent, pal.muted, pal.bg)
     let cf_focused = s.focused_section == SECTION_CLOUDFLARE
     let cf_hue = cf_border_hue(pal)
     let cf_border = evotui.border_color(pal, cf_hue, cf_focused)
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "cf_panel", "⁶", "Cloudflare", "",
-        cf_border,
-        evotui.title_color(pal, cf_hue, cf_focused),
-        pal.urgent, pal.muted, pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "cf_panel", hotkey: "⁶", left: "Cloudflare", right: "" }, cf_border, evotui.title_color(pal, cf_hue, cf_focused), pal.urgent, pal.muted, pal.bg)
 }
 
 /// Returns the action when a left-click lands on a fieldset border notch
@@ -752,10 +699,10 @@ pub fn hit_fieldset_msg(
         if ix0 < s.shopify.stores.len() {
             let st = s.shopify.stores[ix0]
             let lbl = store_fieldset_label(st)
-            if st.url.len() > 0u64 && evotui.top_left_hit(decl, laid, "store_slot_0", "¹", lbl, toggle_glyph).contains_i16(col, row) {
+            if st.url.len() > 0u64 && evotui.top_left_hit(decl, laid, evotui.NotchText { key: "store_slot_0", hotkey: "¹", left: lbl.clone(), right: toggle_glyph.clone() }).contains_i16(col, row) {
                 return .Some(Msg.OpenUrl { url: st.url.clone() })
             }
-            if multi_store && evotui.top_right_hit(decl, laid, "store_slot_0", "¹", lbl, toggle_glyph).contains_i16(col, row) {
+            if multi_store && evotui.top_right_hit(decl, laid, evotui.NotchText { key: "store_slot_0", hotkey: "¹", left: lbl, right: toggle_glyph }).contains_i16(col, row) {
                 return .Some(Msg.ToggleStoreSolo { idx: ix0.to_u8() })
             }
         }
@@ -765,27 +712,27 @@ pub fn hit_fieldset_msg(
             let st = s.shopify.stores[ix1]
             let lbl = store_fieldset_label(st)
             let r_str = if multi_store { "+" } else { "" }
-            if st.url.len() > 0u64 && evotui.top_left_hit(decl, laid, "store_slot_1", "²", lbl, r_str).contains_i16(col, row) {
+            if st.url.len() > 0u64 && evotui.top_left_hit(decl, laid, evotui.NotchText { key: "store_slot_1", hotkey: "²", left: lbl.clone(), right: r_str.clone() }).contains_i16(col, row) {
                 return .Some(Msg.OpenUrl { url: st.url.clone() })
             }
-            if multi_store && evotui.top_right_hit(decl, laid, "store_slot_1", "²", lbl, r_str).contains_i16(col, row) {
+            if multi_store && evotui.top_right_hit(decl, laid, evotui.NotchText { key: "store_slot_1", hotkey: "²", left: lbl, right: r_str }).contains_i16(col, row) {
                 return .Some(Msg.ToggleStoreSolo { idx: ix1.to_u8() })
             }
         }
     }
     let mon_base = monitor_base_url(s)
     if mon_base.len() > 0u64 {
-        if evotui.top_left_hit(decl, laid, "apps_panel", "³", "Apps", "").contains_i16(col, row) {
+        if evotui.top_left_hit(decl, laid, evotui.NotchText { key: "apps_panel", hotkey: "³", left: "Apps", right: "" }).contains_i16(col, row) {
             return .Some(Msg.OpenUrl { url: "${mon_base}/apps" })
         }
-        if evotui.top_left_hit(decl, laid, "scraping_panel", "⁴", "Scraping", "").contains_i16(col, row) {
+        if evotui.top_left_hit(decl, laid, evotui.NotchText { key: "scraping_panel", hotkey: "⁴", left: "Scraping", right: "" }).contains_i16(col, row) {
             return .Some(Msg.OpenUrl { url: "${mon_base}/scraping" })
         }
     }
-    if evotui.top_left_hit(decl, laid, "ai_panel", "⁵", "AI", "").contains_i16(col, row) {
+    if evotui.top_left_hit(decl, laid, evotui.NotchText { key: "ai_panel", hotkey: "⁵", left: "AI", right: "" }).contains_i16(col, row) {
         return .Some(Msg.OpenUrl { url: "https://gemini.google.com/u/1/usage" })
     }
-    if evotui.top_left_hit(decl, laid, "cf_panel", "⁶", "Cloudflare", "").contains_i16(col, row) {
+    if evotui.top_left_hit(decl, laid, evotui.NotchText { key: "cf_panel", hotkey: "⁶", left: "Cloudflare", right: "" }).contains_i16(col, row) {
         return .Some(Msg.OpenUrl { url: cf_dash_url(s.cloudflare.account_id, "home") })
     }
     .None

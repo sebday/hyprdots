@@ -23,10 +23,8 @@ priv fn ratio_to_height(r: f64, sub_h: u64) -> u64 {
 /// into `sub_w` subpixel column heights in `0..=sub_h`, right-aligned inside `cap_slots`.
 priv fn resample_heights(rb: evotop_model.RingBuf, cap_slots: u64, max_val: f64, sub_w: u64, sub_h: u64) -> Vec<u64> {
     let out: Vec<u64> = Vec.with_capacity<u64>(sub_w)
-    let i: u64 = 0u64
-    while i < sub_w {
+    for i in 0u64..sub_w {
         out.push(0u64)
-        i += 1u64
     }
     let n = rb.len()
     if n == 0u64 || sub_w == 0u64 || sub_h == 0u64 {
@@ -39,37 +37,30 @@ priv fn resample_heights(rb: evotop_model.RingBuf, cap_slots: u64, max_val: f64,
 
     if n == 1u64 {
         let h = ratio_to_height(clamp_ratio(rb.get(0u64), max_val), sub_h)
-        let sx = x_start
-        while sx < sub_w {
+        for sx in x_start..sub_w {
             out[sx] = h
-            sx += 1u64
         }
         return out
     }
 
     if n >= active_w {
         // Downsample with peak-preserving buckets so spikes are never missed.
-        let k: u64 = 0u64
-        while k < active_w {
+        for k in 0u64..active_w {
             let s0 = (k * n) / active_w
             let s1_raw = ((k + 1u64) * n) / active_w
             let s1 = if s1_raw <= s0 { s0 + 1u64 } else if s1_raw > n { n } else { s1_raw }
             let peak: f64 = 0.0
-            let j = s0
-            while j < s1 {
+            for j in s0..s1 {
                 let r = clamp_ratio(rb.get(j), max_val)
                 if r > peak { peak = r }
-                j += 1u64
             }
             out[x_start + k] = ratio_to_height(peak, sub_h)
-            k += 1u64
         }
     } else {
         // Upsample with smooth linear interpolation across `active_w` columns.
         let denom_f = if active_w > 1u64 { (active_w - 1u64).to_f64() } else { 1.0 }
         let max_idx_f = (n - 1u64).to_f64()
-        let k: u64 = 0u64
-        while k < active_w {
+        for k in 0u64..active_w {
             let pos = (k.to_f64() / denom_f) * max_idx_f
             let lo = pos.to_u64()
             let hi = if lo + 1u64 < n { lo + 1u64 } else { n - 1u64 }
@@ -77,7 +68,6 @@ priv fn resample_heights(rb: evotop_model.RingBuf, cap_slots: u64, max_val: f64,
             let v0 = clamp_ratio(rb.get(lo), max_val)
             let v1 = clamp_ratio(rb.get(hi), max_val)
             out[x_start + k] = ratio_to_height(v0 * (1.0 - frac) + v1 * frac, sub_h)
-            k += 1u64
         }
     }
     out
@@ -140,8 +130,7 @@ pub fn paint_braille_area(
         let row_st = terminal.style_fg_bg(row_col.to_term(), term_bg)
         let is_mid_grid_row = show_mid_grid && cy == mid_row
 
-        let cx: u64 = 0u64
-        while cx < eff_w {
+        for cx in 0u64..eff_w {
             let lh = heights[cx * 2u64]
             let rh = heights[cx * 2u64 + 1u64]
             let ldots = if lh > row_base {
@@ -161,7 +150,6 @@ pub fn paint_braille_area(
             } else {
                 evotui.put_scalar_safe(mut g, ax + cx, ay + cy, 0x0020u32, bg_st)
             }
-            cx += 1u64
         }
         cy += 1u64
     }
@@ -233,10 +221,8 @@ pub fn paint_split_area(
 
     // Crisp horizontal center baseline (`─`)
     let div_st = terminal.style_fg_bg(divider_col.to_term(), bg.to_term())
-    let cx: u64 = 0u64
-    while cx < eff_w {
+    for cx in 0u64..eff_w {
         evotui.put_scalar_safe(mut g, ax + cx, div_y, 0x2500u32, div_st)
-        cx += 1u64
     }
 
     paint_braille_area(mut g, lo_area, lower, cap_slots, lower_max, lo_base, lower_col, bg, grid_col, true, .None)
@@ -290,8 +276,7 @@ pub fn paint_sparkline(
         let row_st = terminal.style_fg_bg(evotui.mix_color(low_col, col, t).to_term(), term_bg)
         let is_bottom_row = cy == eff_h - 1u64
 
-        let cx: u64 = 0u64
-        while cx < eff_w {
+        for cx in 0u64..eff_w {
             let lh = heights[cx * 2u64]
             let rh = heights[cx * 2u64 + 1u64]
             let ldots = if lh > row_base {
@@ -311,7 +296,6 @@ pub fn paint_sparkline(
             } else {
                 evotui.put_scalar_safe(mut g, ax + cx, ay + cy, 0x0020u32, bg_st)
             }
-            cx += 1u64
         }
         cy += 1u64
     }
@@ -703,8 +687,7 @@ pub fn paint_evotop_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut 
     let root_id = tui.Id.root().child("root")
     let fleet_id = root_id.child("fleet_strip")
 
-    let hi: u64 = 0u64
-    while hi < s.hosts.len() {
+    for hi in 0u64..s.hosts.len() {
         let hs = s.hosts[hi]
         let active = s.active_host == hi
         let border_c = evotui.border_color(pal, pal.accent, active)
@@ -724,7 +707,6 @@ pub fn paint_evotop_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut 
             pal.muted,
             pal.bg,
         )
-        hi += 1u64
     }
 
     if s.active_host >= s.hosts.len() {
@@ -753,15 +735,9 @@ pub fn paint_evotop_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut 
     )
 
     let mem_bc = mem_border_color(pal)
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "mem_panel", "", "mem", "",
-        mem_bc, pal.yellow, pal.urgent, pal.fg, pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "mem_panel", hotkey: "", left: "mem", right: "" }, mem_bc, pal.yellow, pal.urgent, pal.fg, pal.bg)
     let disks_bc = disks_border_color(pal)
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "disks_panel", "", "disks", "",
-        disks_bc, pal.orange, pal.urgent, pal.muted, pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "disks_panel", hotkey: "", left: "disks", right: "" }, disks_bc, pal.orange, pal.urgent, pal.muted, pal.bg)
 
     let nidx = evotop_model.select_net_index(hs.sample.nets.view_of(), hs.net_iface)
     let has_net = nidx < hs.sample.nets.len()
@@ -776,18 +752,12 @@ pub fn paint_evotop_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut 
         ""
     }
     let net_bc = net_border_color(pal)
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "net_panel", "", "net · ${truncate_utf8(ifc_name, 12u64)}", net_tot,
-        net_bc, pal.urgent, pal.urgent, pal.muted, pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "net_panel", hotkey: "", left: "net · ${truncate_utf8(ifc_name, 12u64)}", right: net_tot }, net_bc, pal.urgent, pal.urgent, pal.muted, pal.bg)
     paint_net_bottom_speeds_notch(decl, laid, mut grid, rx_bps, tx_bps, net_bc, pal)
 
     let proc_bc = proc_border_color(pal, s.filter_focused)
     let proc_title_c = evotui.title_color(pal, pal.magenta, s.filter_focused)
-    let _ = evotui.paint_top_notch(
-        decl, laid, mut grid, "procs_panel", "", "proc · ${safe_host}", "",
-        proc_bc, proc_title_c, pal.urgent, pal.muted, pal.bg,
-    )
+    let _ = evotui.paint_top_notch(decl, laid, mut grid, evotui.NotchText { key: "procs_panel", hotkey: "", left: "proc · ${safe_host}", right: "" }, proc_bc, proc_title_c, pal.urgent, pal.muted, pal.bg)
     paint_proc_top_right_notch(decl, laid, mut grid, s, proc_bc, pal)
     let proc_range = proc_range_text(s)
     let _ = evotui.paint_right_notch(decl, laid, mut grid, "procs_panel", true, proc_range, proc_bc, evotui.muted_text(pal), pal.bg)
@@ -825,7 +795,7 @@ pub fn paint_all_canvases(decl: tui.engine.Decl, laid: tui.engine.Laid, mut grid
                 pal.bg,
                 pal.border,
                 split_r,
-                .Some(pal),
+                .Some(pal.clone()),
             )
             return
         }
@@ -889,31 +859,24 @@ pub fn sparkline_str(values: Vec<f64>, width: u64, max_val: f64) -> str {
     let n = values.len()
     let b = std.text.Builder.with_capacity(width * 3u64)
     if n == 0u64 {
-        let i: u64 = 0u64
-        while i < width {
+        for i in 0u64..width {
             b.push_str("▁")
-            i += 1u64
         }
         return b.finish()
     }
     let pad = if n < width { width - n } else { 0u64 }
-    let p: u64 = 0u64
-    while p < pad {
+    for p in 0u64..pad {
         b.push_str("▁")
-        p += 1u64
     }
     let active = width - pad
-    let i: u64 = 0u64
-    while i < active {
+    for i in 0u64..active {
         let s0 = if n > active { (i * n) / active } else { i }
         let s1_raw = if n > active { ((i + 1u64) * n) / active } else { i + 1u64 }
         let s1 = if s1_raw <= s0 { s0 + 1u64 } else if s1_raw > n { n } else { s1_raw }
         let peak: f64 = 0.0
-        let j = s0
-        while j < s1 {
+        for j in s0..s1 {
             let r = clamp_ratio(values[j], max_val)
             if r > peak { peak = r }
-            j += 1u64
         }
         let lvl = (peak * 7.0 + 0.5).to_u64()
         if lvl == 0u64 { b.push_str("▁") }
@@ -924,7 +887,6 @@ pub fn sparkline_str(values: Vec<f64>, width: u64, max_val: f64) -> str {
         else if lvl == 5u64 { b.push_str("▆") }
         else if lvl == 6u64 { b.push_str("▇") }
         else { b.push_str("█") }
-        i += 1u64
     }
     b.finish()
 }

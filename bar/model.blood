@@ -338,6 +338,7 @@ pub struct MonitorItem {
     pub disabled: bool,
 }
 
+@derive(Copy)
 pub struct VolumeState {
     pub percent: i64,
     pub muted: bool,
@@ -579,7 +580,41 @@ pub fn parse_stock_quote(raw: str, sym: str) -> StockQuote {
     StockQuote { ok: true, symbol: sym.clone(), price_text: format_stock_price(cur), delta_text: delta_s, tone }
 }
 
-pub fn parse_market_snapshot(quote_raw: str, news_raw: str, sym: str, fallback_src: str) -> MarketSnapshot {
+pub struct MarketRaw {
+    pub quote: str,
+    pub news: str,
+    pub symbol: str,
+    pub fallback_src: str,
+}
+
+pub struct BluetoothRaw {
+    pub paired: str,
+    pub connected: str,
+    pub show: str,
+    pub hints_json: str,
+}
+
+pub struct WifiNmcliRaw {
+    pub radio: str,
+    pub dev: str,
+    pub list: str,
+    pub ip: str,
+    pub saved: str,
+}
+
+pub struct WifiIwdRaw {
+    pub device: str,
+    pub station: str,
+    pub networks: str,
+    pub known: str,
+    pub fallback_device: str,
+}
+
+pub fn parse_market_snapshot(raw: MarketRaw) -> MarketSnapshot {
+    let quote_raw = raw.quote
+    let news_raw = raw.news
+    let sym = raw.symbol
+    let fallback_src = raw.fallback_src
     let empty = MarketSnapshot {
         ok: false, symbol: sym.clone(), source: fallback_src.clone(),
         price: 0.0, value_gbp: 0.0, qty: 0.0, upnl_pct: 0.0, bars: [], news: [],
@@ -593,7 +628,7 @@ pub fn parse_market_snapshot(quote_raw: str, news_raw: str, sym: str, fallback_s
     let upnl: f64 = 0.0
     let bars: Vec<OhlcBar> = []
     if qt.len() > 0u64 {
-        let doc_opt: Option<std.json.Doc> = try { .Some(std.json.Doc.parse(qt)?) } catch { std.json.Bad { .. } => .None }
+        let doc_opt: Option<std.json.Doc> = try { Option.Some(std.json.Doc.parse(qt)?) } catch { std.json.Bad { .. } => .None }
         match doc_opt {
             .Some(d) => {
                 let doc = d.root()
@@ -652,7 +687,7 @@ pub fn parse_market_snapshot(quote_raw: str, news_raw: str, sym: str, fallback_s
     let news: Vec<NewsItem> = []
     let nt = news_raw.trim_view()
     if nt.len() > 0u64 {
-        let nd_opt: Option<std.json.Doc> = try { .Some(std.json.Doc.parse(nt)?) } catch { std.json.Bad { .. } => .None }
+        let nd_opt: Option<std.json.Doc> = try { Option.Some(std.json.Doc.parse(nt)?) } catch { std.json.Bad { .. } => .None }
         match nd_opt {
             .Some(nd_doc) => match nd_doc.root().get("items") {
                 .Some(arr) => {
@@ -727,40 +762,58 @@ pub fn format_qty_fixed(v: f64, decimals: i64) -> str {
     "${h / 100}.${fs}"
 }
 
+@derive(std.Json)
+priv struct SteamGameWire {
+    appid: Option<str> = .None,
+    name: Option<str> = .None,
+    playtime_min: Option<i64> = .None,
+    last_played: Option<i64> = .None,
+    icon_path: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct SteamWire {
+    ok: Option<bool> = .None,
+    running: Option<bool> = .None,
+    installed_count: Option<i64> = .None,
+    owned_count: Option<i64> = .None,
+    total_playtime_min: Option<i64> = .None,
+    download_bps: Option<i64> = .None,
+    played_games: Option<Vec<SteamGameWire>> = .None,
+}
+
 pub fn parse_steam_snapshot(raw: str) -> SteamSnapshot {
     let empty = SteamSnapshot { ok: false, running: false, installed_count: 0, owned_count: 0, total_playtime_hrs: 0, download_bps: 0u64, games: [] }
     let trimmed = raw.trim_view()
     if trimmed.len() == 0u64 { return empty }
-    let d = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
-    let doc = d.root()
-    if !j_bool(doc, "ok") { return empty }
+    let parsed: Option<SteamWire> = try { Option.Some(std.json.decode<SteamWire>(trimmed)?) } catch { std.json.Bad { .. } => .None }
+    let wire = match parsed { .Some(w) => w, .None => return empty }
+    if !(wire.ok ?? false) { return empty }
     let games: Vec<SteamGame> = []
-    match doc.get("played_games") {
+    match wire.played_games {
         .Some(arr) => {
-            if arr.is_array() {
-                let it = arr.elems()
-                while it.next(arr) is .Some(g) {
-                    if games.len() >= 6u64 { break }
-                    let mins = j_i64(g, "playtime_min")
-                    games.push(SteamGame {
-                        appid: config.plain_text(j_str(g, "appid"), 24u64),
-                        name: config.plain_text(j_str(g, "name"), 64u64),
-                        playtime_hrs: (mins + 30) / 60,
-                        last_played: j_i64(g, "last_played"),
-                        icon_path: j_str(g, "icon_path"),
-                    })
-                }
+            for i in 0u64..arr.len() {
+                if games.len() >= 6u64 { break }
+                let g = arr[i]
+                let mins = g.playtime_min ?? 0
+                games.push(SteamGame {
+                    appid: config.plain_text(g.appid ?? "", 24u64),
+                    name: config.plain_text(g.name ?? "", 64u64),
+                    playtime_hrs: (mins + 30) / 60,
+                    last_played: g.last_played ?? 0,
+                    icon_path: (g.icon_path ?? "").clone(),
+                })
             }
         },
         .None => {},
     }
-    let dl = j_i64(doc, "download_bps")
-    let tot_min = j_i64(doc, "total_playtime_min")
+    let dl = wire.download_bps ?? 0
+    let tot_min = wire.total_playtime_min ?? 0
     SteamSnapshot {
         ok: true,
-        running: j_bool(doc, "running"),
-        installed_count: j_i64(doc, "installed_count"),
-        owned_count: j_i64(doc, "owned_count"),
+        running: wire.running ?? false,
+        installed_count: wire.installed_count ?? 0,
+        owned_count: wire.owned_count ?? 0,
         total_playtime_hrs: (tot_min + 30) / 60,
         download_bps: if dl > 0 { dl.to_u64() } else { 0u64 },
         games,
@@ -785,81 +838,119 @@ pub fn format_last_played(ts_sec: i64, now_sec: i64) -> str {
     "${d}/${m}"
 }
 
+@derive(std.Json)
+priv struct EvoSyncAccountWire {
+    id: Option<str> = .None,
+    name: Option<str> = .None,
+    email: Option<str> = .None,
+    state: Option<str> = .None,
+    local: Option<str> = .None,
+    usedBytes: Option<i64> = .None,
+    freeBytes: Option<i64> = .None,
+    totalBytes: Option<i64> = .None,
+    paused: Option<bool> = .None,
+}
+
+@derive(std.Json, Copy)
+priv struct JsonSkip {}
+
+@derive(std.Json)
+priv struct EvoSyncWire {
+    ok: Option<bool> = .None,
+    status: Option<str> = .None,
+    paused: Option<bool> = .None,
+    syncedFiles: Option<i64> = .None,
+    syncedBytes: Option<i64> = .None,
+    accounts: Option<Vec<EvoSyncAccountWire>> = .None,
+    files: Option<Vec<JsonSkip>> = .None,
+}
+
 pub fn parse_evosync_snapshot(raw: str) -> EvoSyncSnapshot {
     let empty = EvoSyncSnapshot { ok: false, status: "Offline", paused: false, synced_files: 0, syncing_count: 0, synced_bytes: 0, accounts: [] }
     let trimmed = raw.trim_view()
     if trimmed.len() == 0u64 { return empty }
-    let d = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
-    let doc = d.root()
-    if !j_bool(doc, "ok") { return empty }
+    let parsed: Option<EvoSyncWire> = try { Option.Some(std.json.decode<EvoSyncWire>(trimmed)?) } catch { std.json.Bad { .. } => .None }
+    let wire = match parsed { .Some(w) => w, .None => return empty }
+    if !(wire.ok ?? false) { return empty }
     let accs: Vec<EvoSyncAccount> = []
-    match doc.get("accounts") {
+    match wire.accounts {
         .Some(arr) => {
-            if arr.is_array() {
-                let it = arr.elems()
-                while it.next(arr) is .Some(a) {
-                    if accs.len() >= 6u64 { break }
-                    let used_b = j_i64(a, "usedBytes")
-                    let tot_b = j_i64(a, "totalBytes")
-                    let free_raw = j_i64(a, "freeBytes")
-                    let free_b = if free_raw > 0 { free_raw } else if tot_b > used_b { tot_b - used_b } else { 0 }
-                    accs.push(EvoSyncAccount {
-                        id: config.plain_text(j_str(a, "id"), 32u64),
-                        name: config.plain_text(j_str(a, "name"), 32u64),
-                        email: config.plain_text(j_str(a, "email"), 48u64),
-                        state: config.plain_text(j_str(a, "state"), 24u64),
-                        local_path: j_str(a, "local"),
-                        used_bytes: used_b,
-                        free_bytes: free_b,
-                        total_bytes: tot_b,
-                        paused: j_bool(a, "paused"),
-                    })
-                }
+            for i in 0u64..arr.len() {
+                if accs.len() >= 6u64 { break }
+                let a = arr[i]
+                let used_b = a.usedBytes ?? 0
+                let tot_b = a.totalBytes ?? 0
+                let free_raw = a.freeBytes ?? 0
+                let free_b = if free_raw > 0 { free_raw } else if tot_b > used_b { tot_b - used_b } else { 0 }
+                accs.push(EvoSyncAccount {
+                    id: config.plain_text(a.id ?? "", 32u64),
+                    name: config.plain_text(a.name ?? "", 32u64),
+                    email: config.plain_text(a.email ?? "", 48u64),
+                    state: config.plain_text(a.state ?? "", 24u64),
+                    local_path: (a.local ?? "").clone(),
+                    used_bytes: used_b,
+                    free_bytes: free_b,
+                    total_bytes: tot_b,
+                    paused: a.paused ?? false,
+                })
             }
         },
         .None => {},
     }
-    let paused = j_bool(doc, "paused")
+    let paused = wire.paused ?? false
     let syncing_n: i64 = if paused {
         0
     } else {
-        match doc.get("files") {
-            .Some(farr) => if farr.is_array() { farr.len().to_i64() } else { 0 },
+        match wire.files {
+            .Some(farr) => farr.len().to_i64(),
             .None => 0,
         }
     }
     EvoSyncSnapshot {
         ok: true,
-        status: config.plain_text(j_str(doc, "status"), 24u64),
+        status: config.plain_text(wire.status ?? "", 24u64),
         paused,
-        synced_files: j_i64(doc, "syncedFiles"),
+        synced_files: wire.syncedFiles ?? 0,
         syncing_count: syncing_n,
-        synced_bytes: j_i64(doc, "syncedBytes"),
+        synced_bytes: wire.syncedBytes ?? 0,
         accounts: accs,
     }
+}
+
+@derive(std.Json)
+priv struct EvoSyncFolderWire {
+    name: Option<str> = .None,
+    path: Option<str> = .None,
+    included: Option<bool> = .None,
+}
+
+@derive(std.Json)
+priv struct EvoSyncFoldersWire {
+    folders: Option<Vec<EvoSyncFolderWire>> = .None,
 }
 
 pub fn parse_evosync_folders(raw: str) -> Vec<EvoSyncFolder> {
     let out: Vec<EvoSyncFolder> = []
     let trimmed = raw.trim_view()
     if trimmed.len() == 0u64 { return out }
-    let d = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
-    match d.root().get("folders") {
-        .Some(arr) => {
-            if arr.is_array() {
-                let it = arr.elems()
-                while it.next(arr) is .Some(f) {
+    let parsed: Option<EvoSyncFoldersWire> = try { Option.Some(std.json.decode<EvoSyncFoldersWire>(trimmed)?) } catch { std.json.Bad { .. } => .None }
+    match parsed {
+        .Some(wire) => match wire.folders {
+            .Some(arr) => {
+                for i in 0u64..arr.len() {
                     if out.len() >= 40u64 { break }
-                    let name = config.plain_text(j_str(f, "name"), 44u64)
+                    let f = arr[i]
+                    let name = config.plain_text(f.name ?? "", 44u64)
                     if name.len() > 0u64 {
                         out.push(EvoSyncFolder {
                             name,
-                            path: j_str(f, "path"),
-                            included: j_bool(f, "included"),
+                            path: (f.path ?? "").clone(),
+                            included: f.included ?? false,
                         })
                     }
                 }
-            }
+            },
+            .None => {},
         },
         .None => {},
     }
@@ -1008,6 +1099,38 @@ pub fn format_gh_cell_date(iso: str) -> str {
     "${day} ${mname}"
 }
 
+@derive(std.Json)
+priv struct GithubCellWire {
+    color: Option<str> = .None,
+    count: Option<i64> = .None,
+    date: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct GithubWire {
+    username: Option<str> = .None,
+    profileUrl: Option<str> = .None,
+    today: Option<i64> = .None,
+    streak: Option<i64> = .None,
+    best: Option<i64> = .None,
+    total30: Option<i64> = .None,
+    cells: Option<Vec<GithubCellWire>> = .None,
+}
+
+@derive(std.Json)
+priv struct DirtyRepoWire {
+    name: Option<str> = .None,
+    path: Option<str> = .None,
+    branch: Option<str> = .None,
+    dirtyCount: Option<i64> = .None,
+    unpushed: Option<i64> = .None,
+}
+
+@derive(std.Json)
+priv struct DirtyReposWire {
+    repos: Option<Vec<DirtyRepoWire>> = .None,
+}
+
 pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
     let empty = GithubSnapshot {
         ok: false, username: "", profile_url: "https://github.com",
@@ -1015,25 +1138,21 @@ pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
     }
     let trimmed = gh_raw.trim_view()
     if trimmed.len() == 0u64 { return empty }
-    let d = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
-    let doc = d.root()
-    if !doc.is_object() { return empty }
+    let parsed: Option<GithubWire> = try { Option.Some(std.json.decode<GithubWire>(trimmed)?) } catch { std.json.Bad { .. } => .None }
+    let wire = match parsed { .Some(w) => w, .None => return empty }
 
     let colors: Vec<u32> = []
     let counts: Vec<i64> = []
     let dates: Vec<str> = []
-    match doc.get("cells") {
+    match wire.cells {
         .Some(arr) => {
-            if arr.is_array() {
-                let it = arr.elems()
-                while it.next(arr) is .Some(cell) {
-                    if colors.len() >= 30u64 { break }
-                    let c_hex = j_str(cell, "color")
-                    let rgb = theme.parse_hex_rgb(c_hex) ?? CELL_COLOR_DEFAULT
-                    colors.push(rgb)
-                    counts.push(j_i64(cell, "count"))
-                    dates.push(config.plain_text(j_str(cell, "date"), 16u64))
-                }
+            for i in 0u64..arr.len() {
+                if colors.len() >= 30u64 { break }
+                let cell = arr[i]
+                let rgb = theme.parse_hex_rgb(cell.color ?? "") ?? CELL_COLOR_DEFAULT
+                colors.push(rgb)
+                counts.push(cell.count ?? 0)
+                dates.push(config.plain_text(cell.date ?? "", 16u64))
             }
         },
         .None => {},
@@ -1042,21 +1161,19 @@ pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
     let repos: Vec<DirtyRepo> = []
     let dt = dirty_raw.trim_view()
     if dt.len() > 0u64 {
-        let d_opt: Option<std.json.Doc> = try { .Some(std.json.Doc.parse(dt)?) } catch { std.json.Bad { .. } => .None }
-        match d_opt {
-            .Some(dd) => match dd.root().get("repos") {
+        let dirty_opt: Option<DirtyReposWire> = try { Option.Some(std.json.decode<DirtyReposWire>(dt)?) } catch { std.json.Bad { .. } => .None }
+        match dirty_opt {
+            .Some(dw) => match dw.repos {
                 .Some(arr) => {
-                    if arr.is_array() {
-                        let it = arr.elems()
-                        while it.next(arr) is .Some(r) {
-                            repos.push(DirtyRepo {
-                                name: config.plain_text(j_str(r, "name"), 36u64),
-                                path: j_str(r, "path"),
-                                branch: config.plain_text(j_str(r, "branch"), 24u64),
-                                dirty_count: j_i64(r, "dirtyCount"),
-                                unpushed: j_i64(r, "unpushed"),
-                            })
-                        }
+                    for i in 0u64..arr.len() {
+                        let r = arr[i]
+                        repos.push(DirtyRepo {
+                            name: config.plain_text(r.name ?? "", 36u64),
+                            path: (r.path ?? "").clone(),
+                            branch: config.plain_text(r.branch ?? "", 24u64),
+                            dirty_count: r.dirtyCount ?? 0,
+                            unpushed: r.unpushed ?? 0,
+                        })
                     }
                 },
                 .None => {},
@@ -1065,17 +1182,17 @@ pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
         }
     }
 
-    let user = config.plain_text(j_str(doc, "username"), 40u64)
-    let prof = config.sanitize_https_url(j_str(doc, "profileUrl"))
+    let user = config.plain_text(wire.username ?? "", 40u64)
+    let prof = config.sanitize_https_url(wire.profileUrl ?? "")
     let fallback_prof = if user.len() > 0u64 { "https://github.com/${user}" } else { "https://github.com" }
     GithubSnapshot {
         ok: user.len() > 0u64 || colors.len() > 0u64,
         username: user,
         profile_url: if prof.len() > 0u64 { prof } else { fallback_prof },
-        today: j_i64(doc, "today"),
-        streak: j_i64(doc, "streak"),
-        best: j_i64(doc, "best"),
-        total_30: j_i64(doc, "total30"),
+        today: wire.today ?? 0,
+        streak: wire.streak ?? 0,
+        best: wire.best ?? 0,
+        total_30: wire.total30 ?? 0,
         cell_colors: colors,
         cell_counts: counts,
         cell_dates: dates,
@@ -1263,24 +1380,26 @@ priv fn is_hex_byte(b: u8) -> bool {
 priv fn is_bt_addr_like(s: str) -> bool {
     let t = s.trim_view()
     if t.len() != 17u64 { return false }
-    let i: u64 = 0u64
-    while i < 17u64 {
+    for i in 0u64..17u64 {
         let b = t.byte(i)
         if i % 3u64 == 2u64 {
             if b != 58u8 && b != 45u8 { return false }
         } else {
             if !is_hex_byte(b) { return false }
         }
-        i += 1u64
     }
     true
 }
 
-pub fn parse_bluetooth_devices(paired_raw: str, connected_raw: str, show_raw: str, hints_json: str) -> BluetoothSnapshot {
+pub fn parse_bluetooth_devices(raw: BluetoothRaw) -> BluetoothSnapshot {
+    let paired_raw = raw.paired
+    let connected_raw = raw.connected
+    let show_raw = raw.show
+    let hints_json = raw.hints_json
     let powered = if show_raw.len() == 0u64 { true } else { show_raw.contains("Powered: yes") }
     let ht = hints_json.trim_view()
     let hints_doc_opt: Option<std.json.Doc> = if ht.len() > 0u64 {
-        try { .Some(std.json.Doc.parse(ht)?) } catch { std.json.Bad { .. } => .None }
+        try { Option.Some(std.json.Doc.parse(ht)?) } catch { std.json.Bad { .. } => .None }
     } else {
         .None
     }
@@ -1304,7 +1423,7 @@ pub fn parse_bluetooth_devices(paired_raw: str, connected_raw: str, show_raw: st
             name_buf.push(line.byte(j))
             j += 1u64
         }
-        let raw_name = try { std.bytes.to_str(name_buf.view_of())? } catch { std.Malformed { .. } => "" }
+        let raw_name = ((try { Option.Some(std.bytes.to_str(name_buf.view_of())?) } catch { std.Malformed { .. } => .None }) ?? "")
         let clean_name = config.plain_text(raw_name, 40u64)
         let hinted_label = ""
         match hints_doc_opt {
@@ -1340,7 +1459,7 @@ pub fn parse_hypr_monitors(raw: str, workspaces_raw: str) -> Vec<MonitorItem> {
     if !arr.is_array() { return out }
     let wt = workspaces_raw.trim_view()
     let ws_doc_opt: Option<std.json.Doc> = if wt.len() > 0u64 {
-        try { .Some(std.json.Doc.parse(wt)?) } catch { std.json.Bad { .. } => .None }
+        try { Option.Some(std.json.Doc.parse(wt)?) } catch { std.json.Bad { .. } => .None }
     } else {
         .None
     }
@@ -1422,6 +1541,35 @@ pub fn parse_wpctl_volume(raw: str) -> VolumeState {
     VolumeState { percent: clamped, muted }
 }
 
+@derive(std.Json)
+priv struct EvoPlayerDataWire {
+    state: Option<str> = .None,
+    title: Option<str> = .None,
+    artist: Option<str> = .None,
+    album: Option<str> = .None,
+    path: Option<str> = .None,
+    art: Option<str> = .None,
+    position: Option<f64> = .None,
+    duration: Option<f64> = .None,
+    position_label: Option<str> = .None,
+    duration_label: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct EvoPlayerWire {
+    data: Option<EvoPlayerDataWire> = .None,
+    state: Option<str> = .None,
+    title: Option<str> = .None,
+    artist: Option<str> = .None,
+    album: Option<str> = .None,
+    path: Option<str> = .None,
+    art: Option<str> = .None,
+    position: Option<f64> = .None,
+    duration: Option<f64> = .None,
+    position_label: Option<str> = .None,
+    duration_label: Option<str> = .None,
+}
+
 pub fn parse_evoplayer_state(raw: str) -> NowPlaying {
     let empty = NowPlaying {
         connected: false, playing: false, title: "", artist: "", album: "", path: "", art_path: "",
@@ -1429,24 +1577,35 @@ pub fn parse_evoplayer_state(raw: str) -> NowPlaying {
     }
     let trimmed = raw.trim_view()
     if trimmed.len() == 0u64 { return empty }
-    let d = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return empty }
-    let doc = d.root()
-    let data = match doc.get("data") {
+    let parsed: Option<EvoPlayerWire> = try { Option.Some(std.json.decode<EvoPlayerWire>(trimmed)?) } catch { std.json.Bad { .. } => .None }
+    let wire = match parsed { .Some(w) => w, .None => return empty }
+    let data = match wire.data {
         .Some(inner) => inner,
-        .None => doc,
+        .None => EvoPlayerDataWire {
+            state: wire.state,
+            title: wire.title,
+            artist: wire.artist,
+            album: wire.album,
+            path: wire.path,
+            art: wire.art,
+            position: wire.position,
+            duration: wire.duration,
+            position_label: wire.position_label,
+            duration_label: wire.duration_label,
+        },
     }
     NowPlaying {
         connected: true,
-        playing: j_str(data, "state") == "playing",
-        title: config.plain_text(j_str(data, "title"), 48u64),
-        artist: config.plain_text(j_str(data, "artist"), 36u64),
-        album: config.plain_text(j_str(data, "album"), 42u64),
-        path: j_str(data, "path"),
-        art_path: j_str(data, "art"),
-        position_sec: j_f64(data, "position"),
-        duration_sec: j_f64(data, "duration"),
-        position_label: config.plain_text(j_str(data, "position_label"), 16u64),
-        duration_label: config.plain_text(j_str(data, "duration_label"), 16u64),
+        playing: (data.state ?? "") == "playing",
+        title: config.plain_text(data.title ?? "", 48u64),
+        artist: config.plain_text(data.artist ?? "", 36u64),
+        album: config.plain_text(data.album ?? "", 42u64),
+        path: (data.path ?? "").clone(),
+        art_path: (data.art ?? "").clone(),
+        position_sec: data.position ?? 0.0,
+        duration_sec: data.duration ?? 0.0,
+        position_label: config.plain_text(data.position_label ?? "", 16u64),
+        duration_label: config.plain_text(data.duration_label ?? "", 16u64),
     }
 }
 
@@ -1459,13 +1618,12 @@ pub fn format_commas_i64(n: i64) -> str {
     if len <= 3u64 { return if neg { "-${s}" } else { s } }
     let out = if neg { "-" } else { "" }
     let rem = len % 3u64
-    let i: u64 = 0u64
-    while i < len {
+    for i in 0u64..len {
         if i > 0u64 && ((i >= rem && (i - rem) % 3u64 == 0u64) || (rem == 0u64 && i % 3u64 == 0u64)) {
             out.push_byte(44u8)
         }
-        out.push_byte(s.byte(i))
-        i += 1u64
+        let b = s.byte(i)
+        if b < 128u8 { out.push_byte(b) }
     }
     out
 }
@@ -1541,7 +1699,7 @@ pub fn decode_thumb_rgba(bytes: [u8], w_px: u32, h_px: u32) -> Option<Vec<u8>> {
     let img_opt: Option<image.Image> = try {
         .Some(image.decode(bytes, image.Caps.default())?)
     } catch {
-        _ => .None,
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
     }
     let img = match move img_opt { .Some(im) => move im, .None => return .None }
     if img.w == 0u32 || img.h == 0u32 { return .None }
@@ -1581,7 +1739,7 @@ pub fn decode_thumb_rgba(bytes: [u8], w_px: u32, h_px: u32) -> Option<Vec<u8>> {
     let resized_opt: Option<image.Image> = try {
         .Some(image.resize(src, w_px, h_px)?)
     } catch {
-        _ => .None,
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
     }
     match move resized_opt {
         .Some(r) => .Some(r.pixels),
@@ -1596,7 +1754,7 @@ pub fn decode_art_rgba(bytes: [u8], size_px: u32) -> Option<Vec<u8>> {
     let img_opt: Option<image.Image> = try {
         .Some(image.decode(bytes, image.Caps.default())?)
     } catch {
-        _ => .None,
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
     }
     let img = match move img_opt { .Some(im) => move im, .None => return .None }
     let src = if img.w != img.h && img.w > 0u32 && img.h > 0u32 {
@@ -1622,7 +1780,7 @@ pub fn decode_art_rgba(bytes: [u8], size_px: u32) -> Option<Vec<u8>> {
     let resized_opt: Option<image.Image> = try {
         .Some(image.resize(src, size_px, size_px)?)
     } catch {
-        _ => .None,
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
     }
     match move resized_opt {
         .Some(r) => .Some(r.pixels),
@@ -1635,7 +1793,7 @@ pub fn parse_hypr_workspaces(active_json: str, list_json: str) -> (u8, u16) {
     let mask: u16 = 0u16
     let a_trim = active_json.trim_view()
     if a_trim.len() > 0u64 {
-        let doc_opt: Option<std.json.Doc> = try { .Some(std.json.Doc.parse(a_trim)?) } catch { std.json.Bad { .. } => .None }
+        let doc_opt: Option<std.json.Doc> = try { Option.Some(std.json.Doc.parse(a_trim)?) } catch { std.json.Bad { .. } => .None }
         match doc_opt {
             .Some(d) => {
                 let id = j_i64(d.root(), "id")
@@ -1646,7 +1804,7 @@ pub fn parse_hypr_workspaces(active_json: str, list_json: str) -> (u8, u16) {
     }
     let l_trim = list_json.trim_view()
     if l_trim.len() > 0u64 {
-        let arr_opt: Option<std.json.Doc> = try { .Some(std.json.Doc.parse(l_trim)?) } catch { std.json.Bad { .. } => .None }
+        let arr_opt: Option<std.json.Doc> = try { Option.Some(std.json.Doc.parse(l_trim)?) } catch { std.json.Bad { .. } => .None }
         match arr_opt {
             .Some(ld) => {
                 let arr = ld.root()
@@ -1667,6 +1825,7 @@ pub fn parse_hypr_workspaces(active_json: str, list_json: str) -> (u8, u16) {
     (active, mask)
 }
 
+@derive(Copy)
 pub struct CalDay {
     pub day: i64,
     pub in_month: bool,
@@ -1913,16 +2072,21 @@ pub struct RadarSnapshot {
     pub cells: Vec<u32>,
 }
 
+@derive(std.Json)
+priv struct WeatherLocWire {
+    name: Option<str> = .None,
+    latitude: Option<f64> = .None,
+    longitude: Option<f64> = .None,
+}
+
 pub fn parse_weather_location(raw: str) -> WeatherLocation {
     let fallback = WeatherLocation { name: "Derby", lat: 52.92277, lon: -1.47663, has_coords: true }
     let trimmed = raw.trim_view()
     if trimmed.len() == 0u64 { return fallback }
-    let d = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return fallback }
-    let doc = d.root()
-    let name = config.plain_text(j_str(doc, "name"), 32u64)
-    let lat_opt: Option<f64> = match doc.get("latitude") { .Some(v) => v.as_f64(), .None => Option.None }
-    let lon_opt: Option<f64> = match doc.get("longitude") { .Some(v) => v.as_f64(), .None => Option.None }
-    match (lat_opt, lon_opt) {
+    let parsed: Option<WeatherLocWire> = try { Option.Some(std.json.decode<WeatherLocWire>(trimmed)?) } catch { std.json.Bad { .. } => .None }
+    let wire = match parsed { .Some(w) => w, .None => return fallback }
+    let name = config.plain_text(wire.name ?? "", 32u64)
+    match (wire.latitude, wire.longitude) {
         (.Some(lat), .Some(lon)) => WeatherLocation {
             name: if name.len() > 0u64 { name } else { "Local" },
             lat,
@@ -1960,26 +2124,20 @@ pub fn iso_date_weekday(date: str) -> str {
     let y: i64 = 0
     let m: i64 = 0
     let d: i64 = 0
-    let i: u64 = 0u64
-    while i < 4u64 {
+    for i in 0u64..4u64 {
         let b = date.byte(i)
         if b < 48u8 || b > 57u8 { return "" }
         y = y * 10 + (b - 48u8).to_i64()
-        i += 1u64
     }
-    i = 5u64
-    while i < 7u64 {
+    for i in 5u64..7u64 {
         let b = date.byte(i)
         if b < 48u8 || b > 57u8 { return "" }
         m = m * 10 + (b - 48u8).to_i64()
-        i += 1u64
     }
-    i = 8u64
-    while i < 10u64 {
+    for i in 8u64..10u64 {
         let b = date.byte(i)
         if b < 48u8 || b > 57u8 { return "" }
         d = d * 10 + (b - 48u8).to_i64()
-        i += 1u64
     }
     if m < 1 || m > 12 || d < 1 || d > 31 { return "" }
     let yy = if m < 3 { y - 1 } else { y }
@@ -2185,11 +2343,9 @@ pub fn build_radar_rgba(radar: RadarSnapshot, view_w: f32, view_h: f32) -> (Vec<
     let buf: Vec<u8> = Vec.with_capacity<u8>(total_bytes)
     let has_cells = radar.ok && radar.cells.len() == g * g
 
-    let py: u64 = 0u64
-    while py < out_h {
+    for py in 0u64..out_h {
         let gy = y0 + (py / scale)
-        let px: u64 = 0u64
-        while px < out_w {
+        for px in 0u64..out_w {
             let gx = px / scale
             let rr: u8 = 0u8
             let gg: u8 = 0u8
@@ -2209,9 +2365,7 @@ pub fn build_radar_rgba(radar: RadarSnapshot, view_w: f32, view_h: f32) -> (Vec<
             buf.push(gg)
             buf.push(bb)
             buf.push(aa)
-            px += 1u64
         }
-        py += 1u64
     }
     (buf, out_w, out_h)
 }
@@ -2346,15 +2500,13 @@ pub fn compute_drop_preview(
     cx: i64,
     cy: i64,
 ) -> DropPreview {
-    let mi: u64 = 0u64
-    while mi < mons.len() {
+    for mi in 0u64..mons.len() {
         let m = mons[mi]
         if cx >= m.x && cx < m.x + m.w && cy >= m.y && cy < m.y + m.h {
             let mw = m.w.to_f32()
             let mh = m.h.to_f32()
             // Search tiled clients on this monitor's active workspace
-            let ci: u64 = 0u64
-            while ci < clients.len() {
+            for ci in 0u64..clients.len() {
                 let c = clients[ci]
                 if c.ws_id == m.ws_id && cx >= c.x && cx < c.x + c.w && cy >= c.y && cy < c.y + c.h {
                     // Normalized position [0..1] inside the target tiled window
@@ -2409,7 +2561,6 @@ pub fn compute_drop_preview(
                         rx, ry, rw, rh,
                     }
                 }
-                ci += 1u64
             }
             // Empty workspace on this monitor: preview full workspace area with inset
             let pad: f32 = 12.0
@@ -2427,7 +2578,6 @@ pub fn compute_drop_preview(
                 rh: if mh > pad * 2.0 { mh - pad * 2.0 } else { mh },
             }
         }
-        mi += 1u64
     }
     empty_drop_preview()
 }
@@ -2446,12 +2596,10 @@ pub fn parse_window_mode(raw: str) -> bool {
 
 /// Returns the first enabled (non-disabled) connected monitor name, or `""` if none.
 pub fn first_connected_monitor(mons: Vec<MonitorItem>) -> str {
-    let i: u64 = 0u64
-    while i < mons.len() {
+    for i in 0u64..mons.len() {
         if !mons[i].disabled && mons[i].name.len() > 0u64 {
             return mons[i].name.clone()
         }
-        i += 1u64
     }
     if mons.len() > 0u64 { return mons[0].name.clone() }
     ""
@@ -2517,7 +2665,7 @@ pub fn BatterySnapshot.absent() -> BatterySnapshot {
 priv fn parse_sysfs_i64(raw: str) -> Option<i64> {
     let t = raw.trim_view()
     if t.len() == 0u64 { return .None }
-    try { .Some(t.parse_i64()?) } catch { _ => .None }
+    try { Option.Some(t.parse_i64()?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
 }
 
 priv fn abs_i64(v: i64) -> i64 {
@@ -2708,7 +2856,7 @@ pub fn split_nmcli_terse_line(line: str) -> Vec<str> {
             cur.push(line.byte(i + 1u64))
             i += 2u64
         } else if b == 58u8 {
-            let s = try { std.bytes.to_str(cur.view_of())? } catch { std.Malformed { .. } => "" }
+            let s = ((try { Option.Some(std.bytes.to_str(cur.view_of())?) } catch { std.Malformed { .. } => .None }) ?? "")
             out.push(s)
             cur = []
             i += 1u64
@@ -2717,7 +2865,7 @@ pub fn split_nmcli_terse_line(line: str) -> Vec<str> {
             i += 1u64
         }
     }
-    let last = try { std.bytes.to_str(cur.view_of())? } catch { std.Malformed { .. } => "" }
+    let last = ((try { Option.Some(std.bytes.to_str(cur.view_of())?) } catch { std.Malformed { .. } => .None }) ?? "")
     out.push(last)
     out
 }
@@ -2733,13 +2881,12 @@ pub fn wifi_network_is_secured(sec: str) -> bool {
 /// - `list_raw`: `nmcli -t -f IN-USE,SSID,SIGNAL,FREQ,SECURITY device wifi list`
 /// - `ip_raw`: `nmcli -t -f IP4.ADDRESS device show <dev>`
 /// - `saved_raw`: `nmcli -t -f NAME,TYPE connection show`
-pub fn parse_wifi_nmcli(
-    radio_raw: str,
-    dev_raw: str,
-    list_raw: str,
-    ip_raw: str,
-    saved_raw: str,
-) -> WifiSnapshot {
+pub fn parse_wifi_nmcli(raw: WifiNmcliRaw) -> WifiSnapshot {
+    let radio_raw = raw.radio
+    let dev_raw = raw.dev
+    let list_raw = raw.list
+    let ip_raw = raw.ip
+    let saved_raw = raw.saved
     let radio_t = radio_raw.trim_view()
     let radio_on = radio_t == "enabled" || radio_t == "ENABLED"
 
@@ -2820,13 +2967,11 @@ pub fn parse_wifi_nmcli(
 
             // Deduplicate by SSID (keep active entry or strongest BSSID)
             let found_idx: i64 = -1
-            let ni: u64 = 0u64
-            while ni < nets.len() {
+            for ni in 0u64..nets.len() {
                 if nets[ni].ssid == ssid {
                     found_idx = ni.to_i64()
                     break
                 }
-                ni += 1u64
             }
             if found_idx >= 0 {
                 let fi = found_idx.to_u64()
@@ -2909,7 +3054,7 @@ pub fn split_iwctl_columns(line: str) -> Vec<str> {
             let spaces = i - start
             if spaces >= 2u64 {
                 if cur.len() > 0u64 {
-                    let s = try { std.bytes.to_str(cur.view_of())? } catch { std.Malformed { .. } => "" }
+                    let s = ((try { Option.Some(std.bytes.to_str(cur.view_of())?) } catch { std.Malformed { .. } => .None }) ?? "")
                     out.push(s)
                     cur.clear()
                 }
@@ -2922,7 +3067,7 @@ pub fn split_iwctl_columns(line: str) -> Vec<str> {
         }
     }
     if cur.len() > 0u64 {
-        let s = try { std.bytes.to_str(cur.view_of())? } catch { std.Malformed { .. } => "" }
+        let s = ((try { Option.Some(std.bytes.to_str(cur.view_of())?) } catch { std.Malformed { .. } => .None }) ?? "")
         out.push(s)
     }
     out
@@ -2945,25 +3090,21 @@ priv fn wifi_percent_from_iwd_signal(raw: str) -> i64 {
     if t.len() == 0u64 { return 0 }
     if t.starts_with("*") {
         let stars: i64 = 0
-        let i: u64 = 0u64
-        while i < t.len() {
+        for i in 0u64..t.len() {
             if t.byte(i) == 42u8 { stars += 1 }
-            i += 1u64
         }
         let pct = stars * 25
         if pct > 100 { return 100 }
         return pct
     }
     let num = ""
-    let i: u64 = 0u64
-    while i < t.len() {
+    for i in 0u64..t.len() {
         let b = t.byte(i)
         if (b >= 48u8 && b <= 57u8) || b == 45u8 {
             num.push_byte(b)
         } else if num.len() > 0u64 {
             break
         }
-        i += 1u64
     }
     let n = parse_sysfs_i64(num) ?? 0
     let dbm = if n <= -200 || n >= 200 { n / 100 } else { n }
@@ -2993,13 +3134,12 @@ priv fn sort_wifi_networks(mut nets: Vec<WifiNetwork>) {
 }
 
 /// Parses `iwctl` device, station, scan, and known-network tables into a `WifiSnapshot`.
-pub fn parse_wifi_iwd(
-    device_raw: str,
-    station_raw: str,
-    networks_raw: str,
-    known_raw: str,
-    fallback_device: str,
-) -> WifiSnapshot {
+pub fn parse_wifi_iwd(raw: WifiIwdRaw) -> WifiSnapshot {
+    let device_raw = raw.device
+    let station_raw = raw.station
+    let networks_raw = raw.networks
+    let known_raw = raw.known
+    let fallback_device = raw.fallback_device
     let device = config.plain_text(fallback_device, 32u64)
     let radio_on = true
     let found_device = device.len() > 0u64
@@ -3060,13 +3200,11 @@ pub fn parse_wifi_iwd(
             }
             // Deduplicate multi-band SSIDs (keep active entry or strongest signal)
             let found_idx: i64 = -1
-            let ni: u64 = 0u64
-            while ni < nets.len() {
+            for ni in 0u64..nets.len() {
                 if nets[ni].ssid == ssid {
                     found_idx = ni.to_i64()
                     break
                 }
-                ni += 1u64
             }
             if found_idx >= 0 {
                 let fi = found_idx.to_u64()
@@ -3094,12 +3232,9 @@ pub fn parse_wifi_iwd(
     }
 
     if active_ssid.len() > 0u64 && radio_on {
-        let seen = false
-        let ni: u64 = 0u64
-        while ni < nets.len() {
-            if nets[ni].ssid == active_ssid { seen = true; break }
-            ni += 1u64
-        }
+        let seen = for ni in 0u64..nets.len() {
+            if nets[ni].ssid == active_ssid { break true }
+        } else { false }
         if !seen {
             let active_sec = match saved_sec.get_view_str(active_ssid) {
                 .Some(sv) => sv.to_owned(),

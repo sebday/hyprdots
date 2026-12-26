@@ -28,32 +28,24 @@ pub fn contains_ascii_ci(haystack: str, needle: str) -> bool {
     let hlen = haystack.len()
     if nlen > hlen { return false }
     let limit = hlen - nlen
-    let i: u64 = 0u64
-    while i <= limit {
-        let j: u64 = 0u64
-        let matched = true
-        while j < nlen {
+    for i in 0u64..=limit {
+        let matched = for j in 0u64..nlen {
             if to_lower_ascii(haystack.byte(i + j)) != to_lower_ascii(needle.byte(j)) {
-                matched = false
-                break
+                break false
             }
-            j += 1u64
-        }
+        } else { true }
         if matched { return true }
-        i += 1u64
     }
     false
 }
 
 priv fn cmp_str_ci(a: str, b: str) -> std.Ordering {
     let min_len = if a.len() < b.len() { a.len() } else { b.len() }
-    let i: u64 = 0u64
-    while i < min_len {
+    for i in 0u64..min_len {
         let ca = to_lower_ascii(a.byte(i))
         let cb = to_lower_ascii(b.byte(i))
         if ca < cb { return std.Ordering.Less }
         if ca > cb { return std.Ordering.Greater }
-        i += 1u64
     }
     if a.len() < b.len() { std.Ordering.Less }
     else if a.len() > b.len() { std.Ordering.Greater }
@@ -133,22 +125,17 @@ priv fn append_tree_order(
 ) -> Vec<DisplayProc> {
     let n = sorted.len()
     let pid_to_idx = Map.new<i32, u64>()
-    let i: u64 = 0u64
-    while i < n {
+    for i in 0u64..n {
         pid_to_idx.insert(sorted[i].pid, i)
-        i += 1u64
     }
 
     let children: Vec<Vec<u64>> = Vec.with_capacity<Vec<u64>>(n)
-    let ci: u64 = 0u64
-    while ci < n {
+    for ci in 0u64..n {
         children.push([])
-        ci += 1u64
     }
 
     let roots: Vec<u64> = []
-    let r: u64 = 0u64
-    while r < n {
+    for r in 0u64..n {
         let p = sorted[r]
         if p.ppid != p.pid {
             match pid_to_idx.lookup(p.ppid) {
@@ -162,7 +149,6 @@ priv fn append_tree_order(
         } else {
             roots.push(r)
         }
-        r += 1u64
     }
 
     let slots: Vec<Option<ProcRow>> = Vec.with_capacity<Option<ProcRow>>(n)
@@ -171,10 +157,8 @@ priv fn append_tree_order(
     }
 
     let visited: Vec<bool> = Vec.with_capacity<bool>(n)
-    let vi: u64 = 0u64
-    while vi < n {
+    for vi in 0u64..n {
         visited.push(false)
-        vi += 1u64
     }
 
     let out: Vec<DisplayProc> = Vec.with_capacity<DisplayProc>(n)
@@ -264,13 +248,11 @@ priv fn append_tree_order(
 pub fn build_proc_view(procs: Vec<ProcRow>, q: ProcQuery) -> Vec<DisplayProc> {
     let filter_trim = q.filter.trim()
     let filtered: Vec<ProcRow> = []
-    let i: u64 = 0u64
-    while i < procs.len() {
+    for i in 0u64..procs.len() {
         let p = procs[i]
         if matches_filter(p, filter_trim) {
             filtered.push(p.clone())
         }
-        i += 1u64
     }
 
     let sort_field = q.sort

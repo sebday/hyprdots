@@ -2,7 +2,7 @@ namespace evotui
 
 /// Live `inotify`-backed theme watcher watching `~/.themes`, active theme dir (`~/.themes/current`),
 /// and evoshell state dir. Cleanly `unwatch`es the old active-theme watch descriptor on theme switches.
-pub struct ThemeWatcher {
+pub linear struct ThemeWatcher {
     watcher: sys.DirWatcher,
     theme_dir: str,
     state_dir: str,
@@ -100,7 +100,7 @@ pub fn ThemeWatcher.poll_reload(mut w: ThemeWatcher, cur: TuiPalette) -> Option<
     if fresh != cur { .Some(fresh) } else { .None }
 }
 
-pub fn ThemeWatcher.close(mut w: ThemeWatcher) needs { sys.SysHost } {
-    w.watcher.close()
-    w.current_theme_wd = -1
+pub fn ThemeWatcher.close(move w: ThemeWatcher) needs { sys.SysHost } {
+    let ThemeWatcher { watcher, theme_dir: _, state_dir: _, current_theme_wd: _ } = move w
+    watcher.close()
 }

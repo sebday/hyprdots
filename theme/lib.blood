@@ -81,8 +81,7 @@ priv fn lift_muted_contrast(ink: ui.Color, toward: ui.Color, bg1: ui.Color, bg2:
     let lo: f32 = 0.0
     let hi: f32 = 1.0
     let best = toward
-    let step: u64 = 0u64
-    while step < 12u64 {
+    for step in 0u64..12u64 {
         let mid = (lo + hi) * 0.5
         let cand = ui.Color.mix_srgb(ink, toward, mid)
         let r1 = contrast_ratio(cand, bg1)
@@ -94,7 +93,6 @@ priv fn lift_muted_contrast(ink: ui.Color, toward: ui.Color, bg1: ui.Color, bg2:
         } else {
             lo = mid
         }
-        step += 1u64
     }
     best
 }
@@ -117,14 +115,12 @@ pub fn parse_hex_rgb(raw: str) -> Option<u32> {
         return .None
     }
     let val: u32 = 0u32
-    let i: u64 = 1u64
-    while i < 7u64 {
+    for i in 1u64..7u64 {
         let d = hex_digit(s.byte(i))
         if d < 0 {
             return .None
         }
         val = (val << 4u32) | d.to_u32()
-        i += 1u64
     }
     .Some(val)
 }
@@ -151,8 +147,7 @@ priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
 pub fn strip_toml_comment(line: str) -> str {
     let in_str = false
     let quote: u8 = 0u8
-    let i: u64 = 0u64
-    while i < line.len() {
+    for i in 0u64..line.len() {
         let b = line.byte(i)
         if !in_str && (b == 34u8 || b == 39u8) {
             in_str = true
@@ -162,7 +157,6 @@ pub fn strip_toml_comment(line: str) -> str {
         } else if !in_str && b == 35u8 {
             return sub_str(line, 0u64, i).trim()
         }
-        i += 1u64
     }
     line.trim()
 }
@@ -301,11 +295,7 @@ pub fn store_color(_key: str, index: u64, p: Palette) -> ui.Color {
 }
 
 priv fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
-    try {
-        .Some(std.sys.Fs.read_text(path)?)
-    } catch {
-        _ => .None,
-    }
+    try { Option.Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
 }
 
 pub fn load_live(theme_dir: str, state_dir: str) -> Palette needs { std.sys.Fs } {

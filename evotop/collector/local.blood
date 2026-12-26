@@ -116,10 +116,9 @@ priv fn parse_f64_clean(s: str) -> f64 {
 priv fn split_ws(line: str) -> Vec<str> {
     let out: Vec<str> = []
     let n = line.len()
-    let i: u64 = 0u64
     let start: u64 = 0u64
     let in_tok = false
-    while i < n {
+    for i in 0u64..n {
         let b = line.byte(i)
         if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
             if in_tok {
@@ -130,7 +129,6 @@ priv fn split_ws(line: str) -> Vec<str> {
             start = i
             in_tok = true
         }
-        i += 1u64
     }
     if in_tok {
         out.push(line[start..n].clone())
@@ -186,11 +184,9 @@ priv fn detect_cpu_model() -> str needs { std.sys.Fs } {
 
 priv fn is_digits(s: str) -> bool {
     if s.len() == 0u64 { return false }
-    let i: u64 = 0u64
-    while i < s.len() {
+    for i in 0u64..s.len() {
         let b = s.byte(i)
         if b < 48u8 || b > 57u8 { return false }
-        i += 1u64
     }
     true
 }
@@ -222,10 +218,8 @@ priv fn discover_cpu_paths() -> (Vec<str>, Vec<Option<u32>>) needs { std.sys.Fs 
     }
     let core_ids: Vec<Option<u32>> = []
     if saw_any {
-        let i: u64 = 0u64
-        while i <= max_cpu {
+        for i in 0u64..=max_cpu {
             core_ids.push(core_ids_map.lookup(i))
-            i += 1u64
         }
     }
     (freq_paths, core_ids)
@@ -371,8 +365,7 @@ priv fn cpu_delta_pct(cur: CpuTimes, prev: CpuTimes) -> (f64, f64, f64, f64) {
 priv fn read_cpu_freq_mhz(cpufreq_paths: Vec<str>, mut scratch: std.bytes.Bytes) -> f64 needs { std.sys.Fs } {
     let sum: f64 = 0.0
     let cnt: u64 = 0u64
-    let i: u64 = 0u64
-    while i < cpufreq_paths.len() {
+    for i in 0u64..cpufreq_paths.len() {
         match read_into_str_opt(cpufreq_paths[i], mut scratch) {
             .Some(raw) => {
                 let khz = parse_u64_clean(raw)
@@ -383,7 +376,6 @@ priv fn read_cpu_freq_mhz(cpufreq_paths: Vec<str>, mut scratch: std.bytes.Bytes)
             },
             .None => {},
         }
-        i += 1u64
     }
     if cnt > 0u64 { return sum / cnt.to_f64() }
     let raw = read_opt("/proc/cpuinfo")
@@ -503,20 +495,16 @@ priv fn mount_label(mp: str) -> str {
         end -= 1u64
     }
     let slash: u64 = 0u64
-    let i: u64 = 0u64
-    while i < end {
+    for i in 0u64..end {
         if mp.byte(i) == 47u8 { slash = i }
-        i += 1u64
     }
     sub_str(mp, slash + 1u64, end)
 }
 
 priv fn dev_basename(dev: str) -> str {
     let slash: u64 = 0u64
-    let i: u64 = 0u64
-    while i < dev.len() {
+    for i in 0u64..dev.len() {
         if dev.byte(i) == 47u8 { slash = i + 1u64 }
-        i += 1u64
     }
     sub_str(dev, slash, dev.len())
 }
@@ -674,12 +662,10 @@ priv fn read_nets_local(mut prev: Map<str, NetPrev>, dt_sec: f64, mut scratch: s
 
 priv fn find_last_byte(s: str, target: u8) -> i64 {
     let pos: i64 = -1
-    let i: u64 = 0u64
-    while i < s.len() {
+    for i in 0u64..s.len() {
         if s.byte(i) == target {
             pos = i.to_i64()
         }
-        i += 1u64
     }
     pos
 }
@@ -698,8 +684,7 @@ priv fn read_cmdline_clean(path: str, fallback: str, mut scratch: std.bytes.Byte
     let lim = if scratch.len() > 240u64 { 240u64 } else { scratch.len() }
     let clean = std.bytes.Bytes.with_capacity(lim)
     let raw = scratch.view_of()
-    let i: u64 = 0u64
-    while i < lim {
+    for i in 0u64..lim {
         let b = raw[i]
         if b == 0u8 {
             if i + 1u64 < lim { clean.push_byte(32u8) }
@@ -707,7 +692,6 @@ priv fn read_cmdline_clean(path: str, fallback: str, mut scratch: std.bytes.Byte
             // Preserve printable ASCII AND UTF-8 multi-byte bytes (>= 0x80)
             clean.push_byte(b)
         }
-        i += 1u64
     }
     // If the 240-byte cap cut a multi-byte UTF-8 sequence, trim up to 3 trailing bytes
     let decoded = ""
@@ -835,8 +819,7 @@ pub fn LocalCollector.sample(mut lc: LocalCollector) -> evotop_model.HostSample 
         .None => {},
     }
 
-    let ci: u64 = 0u64
-    while ci < cur_cores.len() {
+    for ci in 0u64..cur_cores.len() {
         let pct: f64 = if ci < lc.prev_cores.len() {
             let (t, _, _, _) = cpu_delta_pct(cur_cores[ci], lc.prev_cores[ci])
             t
@@ -860,7 +843,6 @@ pub fn LocalCollector.sample(mut lc: LocalCollector) -> evotop_model.HostSample 
             },
         }
         cpu.cores.push(evotop_model.CoreSample { id: cid, pct, temp_c: ctemp })
-        ci += 1u64
     }
     lc.prev_cores = cur_cores
 

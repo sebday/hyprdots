@@ -754,18 +754,26 @@ priv fn draw_list_panel(mut v: tui.View<Msg>, s: Model, cols: u16, _list_h: u16)
 
 // ---- Centered Track Tag Editor Modal Overlay ----
 
-priv fn draw_tag_field_row(
-    mut v: tui.View<Msg>,
+priv struct TagFieldText {
     key: str,
     label: str,
     value: str,
     placeholder: str,
+}
+
+priv fn draw_tag_field_row(
+    mut v: tui.View<Msg>,
+    labels: TagFieldText,
     field: TagField,
     focused: bool,
     cursor_pos: u64,
     input_w: u64,
     pal: evotui.TuiPalette,
 ) {
+    let key = labels.key
+    let label = labels.label
+    let value = labels.value
+    let placeholder = labels.placeholder
     let bg = pal.surface
     let box_bg = if focused { pal.selection_bg } else { pal.bg }
     let hover_bg = if focused { pal.selection_bg } else { evotui.hover_bg(pal) }
@@ -903,12 +911,12 @@ priv fn draw_tag_modal(mut v: tui.View<Msg>, s: Model, cols: u16) {
             height: .Hug,
             gap: 1u8,
         }) { mut v =>
-            draw_tag_field_row(mut v, "tag_field_title", "Title", s.tag_title, "", TagField.Title, s.tag_field == TagField.Title, s.tag_cursor, input_w, pal)
-            draw_tag_field_row(mut v, "tag_field_artist", "Artist", s.tag_artist, "", TagField.Artist, s.tag_field == TagField.Artist, s.tag_cursor, input_w, pal)
-            draw_tag_field_row(mut v, "tag_field_album", "Album", s.tag_album, "", TagField.Album, s.tag_field == TagField.Album, s.tag_cursor, input_w, pal)
-            draw_tag_field_row(mut v, "tag_field_genre", "Genre", s.tag_genre, "", TagField.Genre, s.tag_field == TagField.Genre, s.tag_cursor, input_w, pal)
-            draw_tag_field_row(mut v, "tag_field_year", "Year", s.tag_year, "", TagField.Year, s.tag_field == TagField.Year, s.tag_cursor, input_w, pal)
-            draw_tag_field_row(mut v, "tag_field_tags", "Tags", s.tag_tags, "comma-separated", TagField.Tags, s.tag_field == TagField.Tags, s.tag_cursor, input_w, pal)
+            draw_tag_field_row(mut v, TagFieldText { key: "tag_field_title", label: "Title", value: s.tag_title.clone(), placeholder: "" }, TagField.Title, s.tag_field == TagField.Title, s.tag_cursor, input_w, pal)
+            draw_tag_field_row(mut v, TagFieldText { key: "tag_field_artist", label: "Artist", value: s.tag_artist.clone(), placeholder: "" }, TagField.Artist, s.tag_field == TagField.Artist, s.tag_cursor, input_w, pal)
+            draw_tag_field_row(mut v, TagFieldText { key: "tag_field_album", label: "Album", value: s.tag_album.clone(), placeholder: "" }, TagField.Album, s.tag_field == TagField.Album, s.tag_cursor, input_w, pal)
+            draw_tag_field_row(mut v, TagFieldText { key: "tag_field_genre", label: "Genre", value: s.tag_genre.clone(), placeholder: "" }, TagField.Genre, s.tag_field == TagField.Genre, s.tag_cursor, input_w, pal)
+            draw_tag_field_row(mut v, TagFieldText { key: "tag_field_year", label: "Year", value: s.tag_year.clone(), placeholder: "" }, TagField.Year, s.tag_field == TagField.Year, s.tag_cursor, input_w, pal)
+            draw_tag_field_row(mut v, TagFieldText { key: "tag_field_tags", label: "Tags", value: s.tag_tags.clone(), placeholder: "comma-separated" }, TagField.Tags, s.tag_field == TagField.Tags, s.tag_cursor, input_w, pal)
         }
 
         if s.tag_error.len() > 0u64 {
