@@ -1,25 +1,20 @@
 #!/usr/bin/env bash
-# Toggle, open, or close the native evoplayer desktop panel.
+# Toggle, open, or close the native Blood Evoplayer TUI in Ghostty (backed by `evoplayer serve`).
 
 set -euo pipefail
 
 ROOT="${EVOPLAYER_ROOT:-${HOME}/Projects/evoplayer}"
-SHELL_ROOT="${EVOSHELL_REPO:-${HOME}/Projects/evoshell}"
-PANEL_BIN="${EVOPLAYER_PANEL_BIN:-${SHELL_ROOT}/.build/evoplayer-panel}"
-DAEMON_BIN="${EVOPLAYER_BIN:-${ROOT}/.build/evoplayer}"
+EVOPLAYER_BIN="${EVOPLAYER_BIN:-${ROOT}/.build/evoplayer}"
 RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 SOCKET="${EVOPLAYER_SOCKET:-${RUNTIME}/evoplayer.sock}"
-PANEL_LOG="${EVOPLAYER_PANEL_LOG:-/tmp/evoplayer-panel.log}"
 DAEMON_LOG="${EVOPLAYER_DAEMON_LOG:-/tmp/evoplayer-daemon.log}"
 
-panel_pids() {
-	local pid exe
-	for pid in /proc/[0-9]*; do
-		exe="$(readlink "${pid}/exe" 2>/dev/null || true)"
-		if [[ "$exe" == "$PANEL_BIN" || "$exe" == "${PANEL_BIN} (deleted)" || "$exe" == */evoplayer-panel || "$exe" == */evoplayer-panel\ \(deleted\) ]]; then
-			printf '%s\n' "${pid##*/}"
-		fi
-	done
+if [[ ! -x "$EVOPLAYER_BIN" ]] && [[ -x "${HOME}/.local/bin/evoplayer" ]]; then
+	EVOPLAYER_BIN="$(readlink -f "${HOME}/.local/bin/evoplayer")"
+fi
+
+tui_pids() {
+	pgrep -f 'ghostty.*--class=evoplayer' 2>/dev/null || true
 }
 
 daemon_ready() {
@@ -31,16 +26,16 @@ start_daemon() {
 		return 0
 	fi
 	rm -f "$SOCKET"
-	if [[ ! -x "$DAEMON_BIN" ]]; then
-		echo "evoplayer: missing ${DAEMON_BIN}" >&2
+	if [[ ! -x "$EVOPLAYER_BIN" ]]; then
+		echo "evoplayer: missing ${EVOPLAYER_BIN}" >&2
 		return 1
 	fi
 	(
-		cd "$ROOT"
+		cd "$ROOT" 2>/dev/null || true
 		env -u EVOPLAYER_ROOT -u EVO_PLAYER_MUSIC_CACHE -u EVO_PLAYER_MUSIC_STATE \
 			EVOPLAYER_SOCKET="$SOCKET" \
-			EVOPLAYER_BIN="$DAEMON_BIN" \
-			setsid "$DAEMON_BIN" serve >>"$DAEMON_LOG" 2>&1 </dev/null &
+			EVOPLAYER_BIN="$EVOPLAYER_BIN" \
+			setsid "$EVOPLAYER_BIN" serve >>"$DAEMON_LOG" 2>&1 </dev/null &
 	)
 	local i
 	for i in $(seq 40); do
@@ -49,7 +44,7 @@ start_daemon() {
 		fi
 		sleep 0.1
 	done
-	echo "evoplayer: daemon socket did not appear" >&2
+	echo "evoplayer: daemon socket did not appear at ${SOCKET}" >&2
 	return 1
 }
 
@@ -60,28 +55,32 @@ close_panel() {
 		[[ -n "$pid" ]] || continue
 		found=1
 		kill "$pid" 2>/dev/null || true
-	done < <(panel_pids)
+	done < <(tui_pids)
 	[[ "$found" -eq 1 ]]
 }
 
 open_panel() {
-	if [[ ! -x "$PANEL_BIN" ]]; then
-		echo "evoplayer: missing ${PANEL_BIN}" >&2
+	if [[ ! -x "$EVOPLAYER_BIN" ]]; then
+		echo "evoplayer: missing ${EVOPLAYER_BIN}" >&2
 		return 1
 	fi
 	start_daemon
 	(
-		cd "$ROOT"
+		cd "$ROOT" 2>/dev/null || true
 		env -u EVOPLAYER_ROOT -u EVO_PLAYER_MUSIC_CACHE -u EVO_PLAYER_MUSIC_STATE \
 			EVOPLAYER_SOCKET="$SOCKET" \
-			EVOPLAYER_BIN="$DAEMON_BIN" \
-			setsid "$PANEL_BIN" >>"$PANEL_LOG" 2>&1 </dev/null &
+			EVOPLAYER_BIN="$EVOPLAYER_BIN" \
+			setsid /usr/bin/ghostty \
+			--gtk-single-instance=false \
+			--class=evoplayer \
+			--title=Evoplayer \
+			-e "$EVOPLAYER_BIN" >/dev/null 2>&1 </dev/null &
 	)
 }
 
 case "${1:-toggle}" in
 open)
-	if [[ -n "$(panel_pids)" ]]; then
+	if [[ -n "$(tui_pids)" ]]; then
 		exit 0
 	fi
 	open_panel

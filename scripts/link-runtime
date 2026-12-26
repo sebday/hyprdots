@@ -146,10 +146,7 @@ for bin_name in evobar evoctl evodaemon evodash evo-overlays evo-lock evo-notify
     link_path "${LOCAL_BIN}/${bin_name}" "${BUILD_DIR}/${bin_name}"
   fi
 done
-if [[ -x "${BUILD_DIR}/evoplayer-panel" ]]; then
-  link_path "${HOME}/.local/lib/evoplayer/evoplayer-panel" "${BUILD_DIR}/evoplayer-panel"
-  link_path "${LOCAL_BIN}/evoplayer-panel" "${HOME}/.local/lib/evoplayer/evoplayer-panel"
-fi
+rm -f "${HOME}/.local/lib/evoplayer/evoplayer-panel" "${LOCAL_BIN}/evoplayer-panel" "${HOME}/.local/lib/evoplayer/evoplayer-tui" "${LOCAL_BIN}/evoplayer-tui"
 rm -f "${HOME}/.local/lib/evotop/evotop-panel" "${LOCAL_BIN}/evotop-panel" "${LOCAL_BIN}/evodash-tui"
 
 migrate_themes_dir

@@ -1,6 +1,6 @@
 # Agent guide
 
-Desktop shell for Hyprland — native Blood workspace at repo root (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evoctl`, + C desktop bridges) plus `evoshell/` themes, runtime assets, and helper scripts. Zero Quickshell. Personal dotfiles live in `~/Projects/dotfiles` (`sebday/dotfiles`).
+Desktop shell for Hyprland — native Blood workspace at repo root (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoctl`, + C desktop bridges) plus `evoshell/` themes, runtime assets, and helper scripts. Zero Quickshell. Personal dotfiles live in `~/Projects/dotfiles` (`sebday/dotfiles`).
 
 ## Paths
 
@@ -27,7 +27,6 @@ Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and `conf
 | `overlays/` | `evo-overlays` layer-shell daemon (Power, Dock, Clipboard + Noto Color Emoji, Runner + inline math, Settings/Themes/Wallpapers/Looks, OSD, Notifications, Polkit prompt, 4-output Wallpaper) |
 | `lock/` | `evo-lock` (`ext-session-lock-v1` + Cairo + xkbcommon + `libpam` C shim) |
 | `evodash/` | `evodash` native Blood terminal TUI dashboard (Shopify / Monitor / AI / Cloudflare; old GPU panel archived on `evodash-gui`) |
-| `evoplayer/` | `evoplayer-panel` native Blood music UI talking to `~/Projects/evoplayer` daemon |
 | `evoctl/` | `evoctl` Unix-socket IPC CLI (`$XDG_RUNTIME_DIR/evoshell/ipc.sock`) |
 | `bridges/` | Lightweight C desktop bridges (`evo-idle-bridge`, `evo-notify-bridge`, `evo-polkit-bridge`, `evo-tray-bridge`) spawned by `evo-overlays` |
 | `evoshell/` | Themes, systemd user units, helper scripts (`evoshell/bin/`), and module data/helpers (`evoshell/modules/`) |
@@ -54,7 +53,6 @@ BLOOD_CC="$HOME/.local/libexec/blood-cc" blood test
 BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin bar.main -o .build/evobar
 BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin overlays.main -o .build/evo-overlays
 BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin evodash.main -o .build/evodash
-BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin evoplayer.main -o .build/evoplayer-panel
 BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin lock.main -o .build/evo-lock
 BLOOD_CC="$HOME/.local/libexec/blood-cc" blood build --release --lto thin evoctl.main -o .build/evoctl
 ```
@@ -93,7 +91,7 @@ The reason appears on the next matching prompt within a minute. Run one `pkexec`
 
 ## Companion Repos
 
-- **Evoplayer** (`~/Projects/evoplayer`): Headless Blood music daemon, CLI, DSP/EQ, library DB, and MPRIS bridge. The native Blood UI (`evoplayer-panel`) lives here in `evoplayer/` and shares `theme/`.
+- **Evoplayer** (`~/Projects/evoplayer`): Native Blood music daemon, CLI, embedded terminal UI (`evoplayer`), DSP/EQ, library DB, and MPRIS bridge (old GPU panel archived on `evoplayer-gui`).
 - **EvoSync** (`~/Projects/evosync`): Headless Blood Google Drive sync daemon (`evosync.service`) and CLI. After clone or pull, run `bash scripts/link-evosync`.
 - **Evotop** (`~/Projects/evotop`): Headless multi-host telemetry daemon (`evotop serve` over `$XDG_RUNTIME_DIR/evotop.sock`), CLI, and Blood terminal UI.
 

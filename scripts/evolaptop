@@ -145,8 +145,7 @@ build_local_binaries() {
       "overlays.main:evo-overlays" \
       "lock.main:evo-lock" \
       "evoctl.main:evoctl" \
-      "evodash.main:evodash" \
-      "evoplayer.main:evoplayer-panel"
+      "evodash.main:evodash"
     do
       target="${entry%%:*}"
       out="${entry#*:}"
@@ -289,7 +288,7 @@ for u in "$@"; do
   fi
 
   echo "  binaries (${uhome}/Projects/evoshell/.build):"
-  for b in evobar evo-overlays evo-lock evoctl evodash evoplayer-panel; do
+  for b in evobar evo-overlays evo-lock evoctl evodash; do
     p="${uhome}/Projects/evoshell/.build/${b}"
     if [[ -e "$p" ]]; then
       ts="$(stat -c '%y' "$p" 2>/dev/null | cut -d. -f1)"
@@ -434,7 +433,7 @@ cmd_push() {
 
   echo "==> Staging release payload locally..."
   # Evoshell binaries & C bridges
-  for bin in evobar evo-overlays evo-lock evoctl evodash evoplayer-panel \
+  for bin in evobar evo-overlays evo-lock evoctl evodash \
              evo-idle-bridge evo-notify-bridge evo-polkit-bridge evo-tray-bridge; do
     if [[ -x "${EVOSHELL_REPO}/.build/${bin}" ]]; then
       cp -a "${EVOSHELL_REPO}/.build/${bin}" "${stage_local}/evoshell/.build/${bin}"

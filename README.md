@@ -61,7 +61,7 @@ The companion `webthemes` extension themes websites in Brave to the system colou
 - [Blood](https://github.com/anomalyco/blood) `v0.0.21+` on `PATH`
 - Clang 19+, `jq`, `pass`, Hyprland
 - `mise` and `gh` (`gh` comes from mise; the GitHub panel uses it)
-- `wgpu-native` v29 installed in `/usr/local` and a Vulkan driver for GPU apps (`evobar`, `evo-overlays`, `evoplayer-panel`)
+- `wgpu-native` v29 installed in `/usr/local` and a Vulkan driver for GPU apps (`evobar`, `evo-overlays`)
 - `BLOOD_CC` wrapper (`~/.local/libexec/blood-cc`) when building `pkg/ui` targets
 
 The rest of the personal mise tools (`python`, `node`, `yt-dlp`, Shopify CLI, Wrangler, and the others) are listed in [sebday/dotfiles](https://github.com/sebday/dotfiles) `.config/mise/config.toml`. The machine installer runs `mise install` from that config.
@@ -74,9 +74,9 @@ From a checkout at `$HOME/Projects/evoshell`:
 bash scripts/install
 ```
 
-`scripts/install` links `evoshell/` runtime helpers, built `.build/*` binaries (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoplayer-panel`, `evodaemon`, `evoctl`, and C desktop bridges), `~/.themes`, systemd units, and companion repos (`evoplayer`, `evosync`, `evotop`, `trading`).
+`scripts/install` links `evoshell/` runtime helpers, built `.build/*` binaries (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evodaemon`, `evoctl`, and C desktop bridges), `~/.themes`, systemd units, and companion repos (`evoplayer`, `evosync`, `evotop`, `trading`).
 
-The previous Quickshell/QML implementation is preserved on the [`quickshell`](https://github.com/sebday/evoshell/tree/quickshell) branch, and the archived GPU dashboard panel on `evodash-gui`. Evotop is the Blood terminal UI in `~/Projects/evotop`.
+The previous Quickshell/QML implementation is preserved on the [`quickshell`](https://github.com/sebday/evoshell/tree/quickshell) branch, the archived GPU dashboard panel on `evodash-gui`, and the archived GPU music panel on `evoplayer-gui`. Evotop (`~/Projects/evotop`) and Evoplayer (`~/Projects/evoplayer`) are native Blood terminal UIs.
 
 To build and test the Blood workspace:
 
@@ -86,7 +86,6 @@ blood check
 blood test
 blood build --release --lto thin bar.main -o .build/evobar
 blood build --release --lto thin evodash.main -o .build/evodash
-blood build --release --lto thin evoplayer.main -o .build/evoplayer-panel
 ```
 
 ## Configuration
