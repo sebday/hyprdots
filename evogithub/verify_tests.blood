@@ -168,7 +168,7 @@ test "compact 64x26 and wide 110x34 layouts render fieldsets, heatmap, readout, 
 
     let compact = render_snapshot(s, 64u16, 26u16)
     assert(compact.contains("¹@sebday"))
-    assert(compact.contains("12 today · 27d streak"))
+    assert(!compact.contains("12 today · 27d streak"))
     assert(compact.contains("Today 12"))
     assert(compact.contains("30d 452"))
     assert(compact.contains("Streak 27d"))
@@ -182,7 +182,7 @@ test "compact 64x26 and wide 110x34 layouts render fieldsets, heatmap, readout, 
     assert(compact.contains("↑2"))
     assert(compact.contains("[commit]"))
     assert(compact.contains("[push]"))
-    assert(compact.contains("? help"))
+    assert(!compact.contains("? help"))
 
     let wide = render_snapshot(s, 110u16, 34u16)
     assert(wide.contains("¹@sebday"))
@@ -253,7 +253,7 @@ test "Braille spinner states, concurrent active repos, selection navigation, and
     assert(key_to_msg(terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.Quit))
     assert(key_to_msg(47u32, terminal.MOD_SHIFT, terminal.KEY_PRESS, s) is .Some(Msg.ToggleHelp))
 
-    // Fieldset border click hits `¹@sebday` -> OpenProfile and `? help` -> ToggleHelp
+    // Fieldset border click hits `¹@sebday` -> OpenProfile
     let cfg = tui.RunConfig { title: "GitHub" }
     let rt = tui.Runtime.new<Msg>(64u16, 26u16, ui.tokens.Theme.Dark, test_caps(), cfg)
     rt.set_theme(evotui.to_tui_theme(s.pal, test_caps().color))
@@ -263,7 +263,6 @@ test "Braille spinner states, concurrent active repos, selection navigation, and
         paint_evogithub_fieldsets(d, l, mut g, s)
     })
     assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, 5i16, 0i16) is .Some(Msg.OpenProfile))
-    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, 5i16, 25i16) is .Some(Msg.ToggleHelp))
 
     // Distinct focused/unfocused border colors across sections
     let pal = evotui.default_palette()
@@ -284,10 +283,10 @@ test "mouse hover selects heatmap day, nested chip clicks trigger CommitRepo/Pus
         paint_evogithub_fieldsets(d, l, mut g, s)
     })
 
-    // Scan row 3 (heatmap row) with MOUSE_MOVE to confirm hover routing yields SelectDay
+    // Scan row 4 (heatmap row, below top divider + KPI row + divider) with MOUSE_MOVE
     let hovered_day_hit = false
     for c in 2u32..62u32 {
-        let ev = terminal.Event.Mouse { kind: terminal.MOUSE_MOVE, button: 0u8, col: c, row: 3u32, mods: 0u8 }
+        let ev = terminal.Event.Mouse { kind: terminal.MOUSE_MOVE, button: 0u8, col: c, row: 4u32, mods: 0u8 }
         if rt.route_event(ev) is .Some(ix) {
             if rt.msg_at(ix) is .Some(Msg.SelectDay { idx }) {
                 if idx < 29u64 {

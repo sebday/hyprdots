@@ -217,7 +217,7 @@ test "snapshot: landscape 160x45 renders all panels and fleet hosts" {
     assert(str_contains(text, "net"))
     assert(str_contains(text, "enp4s0"))
     assert(str_contains(text, "proc"))
-    assert(str_contains(text, "? help"))
+    assert(!str_contains(text, "? help"))
     assert(str_contains(text, "brave"))
     assert(str_contains(text, "ghostty"))
     assert(s.proc_page_size > 10u64)
@@ -234,7 +234,7 @@ test "snapshot: tall 120x65 renders all panels cleanly" {
     assert(str_contains(text, "disks"))
     assert(str_contains(text, "net"))
     assert(str_contains(text, "proc"))
-    assert(str_contains(text, "? help"))
+    assert(!str_contains(text, "? help"))
     assert(str_contains(text, "brave"))
     assert(str_contains(text, "ghostty"))
 }
@@ -248,7 +248,7 @@ test "snapshot: compact 80x24 renders all panels with zero panics" {
     assert(str_contains(text, "disks"))
     assert(str_contains(text, "net"))
     assert(str_contains(text, "proc"))
-    assert(str_contains(text, "? help"))
+    assert(!str_contains(text, "? help"))
     assert(str_contains(text, "brave"))
 }
 
@@ -551,7 +551,7 @@ test "polish: cpu bottom-right Load notch, net full-width chart + bottom-right s
     let proc_bot = grid_row_slice(rt.grid, proc_area.y.to_u64() + proc_area.h.to_u64() - 1u64, proc_area.x.to_u64(), proc_area.x.to_u64() + proc_area.w.to_u64())
     assert(str_contains(proc_top, "┐ proc · workstation ┌"))
     assert(str_contains(proc_top, "┐ core rev tree [cpu▼] ┌"))
-    assert(str_contains(proc_bot, "┘ ? help └"))
+    assert(!str_contains(proc_bot, "? help"))
     assert(str_contains(proc_bot, "┘ 1-${s.proc_page_size}/40 └"))
 
     // Verify first interior row is the column header ("Pid"), NOT the removed control/count row
@@ -578,11 +578,6 @@ test "polish: cpu bottom-right Load notch, net full-width chart + bottom-right s
     // Space between controls and one row below must not hit
     assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, (lay.core_hit.x + lay.core_hit.w).to_i16(), lay.row.to_i16()).is_none())
     assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, lay.core_hit.x.to_i16(), (lay.row + 1u64).to_i16()).is_none())
-
-    // Bottom-left `? help` notch remains clickable alongside bottom-right count
-    let help_hit = evotui.help_notch_hit(rt.view.decl, rt.laid, "procs_panel")
-    assert(help_hit.valid)
-    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, help_hit.x.to_i16(), help_hit.y.to_i16()) is .Some(Msg.ToggleHelp))
 
     // Active filter badge appears in top-right notch and is clickable -> FocusFilter
     s.filter = "gho"

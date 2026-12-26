@@ -224,13 +224,6 @@ link_evosync() {
     EVOSYNC_ROOT="$evosync_root" bash "${EVOSHELL_ROOT}/scripts/link-evosync"
 }
 
-link_evotop() {
-    log "Installing Evotop..."
-    local evotop_root="${EVOTOP_ROOT:-${PROJECTS_DIR}/evotop}"
-    clone_companion_repo evotop https://github.com/sebday/evotop.git "$evotop_root"
-    EVOTOP_ROOT="$evotop_root" bash "${EVOSHELL_ROOT}/scripts/link-evotop"
-}
-
 # Limit journal size and trim old logs (audit: journald was ~4 GB before vacuum).
 configure_journald() {
     log "Configuring journald..."
@@ -406,7 +399,6 @@ main() {
     link_evoshell
     link_evoplayer
     link_evosync
-    link_evotop
     configure_greetd
     install_mise_tools
     install_grok

@@ -603,7 +603,7 @@ test "store revenue chart renders 30 daily bars crisply with 3 evenly spaced ord
     assert(txt_wide.contains("27th"))
     assert(txt_wide.contains("11th"))
     assert(txt_wide.contains("26th"))
-    assert(txt_wide.contains("? help"))
+    assert(!txt_wide.contains("? help"))
     assert(has_braille(txt_wide))
 
     let txt_compact = render_snapshot(s, 72u16, 30u16)

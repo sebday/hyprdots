@@ -732,7 +732,6 @@ pub fn paint_evodash_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut
         evotui.title_color(pal, cf_hue, cf_focused),
         pal.urgent, pal.muted, pal.bg,
     )
-    let _ = evotui.paint_help_notch(decl, laid, mut grid, "cf_panel", "", cf_border, pal)
 }
 
 /// Returns the action when a left-click lands on a fieldset border notch
@@ -788,9 +787,6 @@ pub fn hit_fieldset_msg(
     }
     if evotui.top_left_hit(decl, laid, "cf_panel", "⁶", "Cloudflare", "").contains_i16(col, row) {
         return .Some(Msg.OpenUrl { url: cf_dash_url(s.cloudflare.account_id, "home") })
-    }
-    if evotui.help_notch_hit(decl, laid, "cf_panel").contains_i16(col, row) {
-        return .Some(Msg.ToggleHelp)
     }
     .None
 }

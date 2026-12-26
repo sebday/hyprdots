@@ -73,17 +73,22 @@ pub fn ThemeWatcher.unwatch(w: ThemeWatcher, wd: i32) needs { sys.SysHost } {
 }
 
 /// Drains pending inotify events and re-arms the active `theme_dir` watch cleanly (unwatching the
-/// previous watch descriptor first so symlink swaps never leak descriptors).
+/// previous watch descriptor only when the resolved target inode changes, and draining the
+/// synchronous `IN_IGNORED` event emitted by `inotify_rm_watch` so `poll()` never busy-loops).
 pub fn ThemeWatcher.drain_and_rearm(mut w: ThemeWatcher) -> i32 needs { sys.SysHost } {
     if !w.watcher.is_open() {
         return 0
     }
     let n = w.watcher.drain()
-    if w.theme_dir.len() > 0u64 {
-        if w.current_theme_wd >= 0 {
+    if n > 0 && w.theme_dir.len() > 0u64 {
+        let new_wd = w.watcher.watch_dir(w.theme_dir)
+        if w.current_theme_wd >= 0 && w.current_theme_wd != new_wd {
             w.watcher.unwatch(w.current_theme_wd)
+            let _ = w.watcher.drain()
         }
-        w.current_theme_wd = w.watcher.watch_dir(w.theme_dir)
+        if new_wd >= 0 {
+            w.current_theme_wd = new_wd
+        }
     }
     n
 }

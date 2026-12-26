@@ -330,13 +330,13 @@ pub fn compute_net_scale(s: AppState, hs: HostSlot) -> (f64, f64) {
         let base = if s.net_sync { sync_max } else { rx_max_raw }
         if base > floor_bps { base * 1.15 } else { floor_bps }
     } else {
-        12500000.0
+        63125000.0
     }
     let tx_top = if s.net_auto {
         let base = if s.net_sync { sync_max } else { tx_max_raw }
         if base > floor_bps { base * 1.15 } else { floor_bps }
     } else {
-        12500000.0
+        8375000.0
     }
     (rx_top, tx_top)
 }
@@ -693,9 +693,6 @@ pub fn hit_fieldset_msg(
             return .Some(Msg.CycleSort { delta: 1 })
         }
     }
-    if evotui.help_notch_hit(decl, laid, "procs_panel").contains_i16(col, row) {
-        return .Some(Msg.ToggleHelp)
-    }
     .None
 }
 
@@ -793,7 +790,7 @@ pub fn paint_evotop_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut 
     )
     paint_proc_top_right_notch(decl, laid, mut grid, s, proc_bc, pal)
     let proc_range = proc_range_text(s)
-    let _ = evotui.paint_help_notch(decl, laid, mut grid, "procs_panel", proc_range, proc_bc, pal)
+    let _ = evotui.paint_right_notch(decl, laid, mut grid, "procs_panel", true, proc_range, proc_bc, evotui.muted_text(pal), pal.bg)
 }
 
 // ---- Master canvas painter invoked via `rt.render_with_canvas` ----

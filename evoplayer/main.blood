@@ -28,10 +28,14 @@ pub fn map_terminal_event(s: Model, ev: terminal.Event) -> Option<Msg> {
 
             // Track tag editor modal traps all keys
             if s.tag_open {
-                if has_ctrl && !has_alt && (code == 115u32 || code == 83u32) {
-                    return .Some(Msg.TagSave)
+                if has_ctrl && !has_alt {
+                    if code == 115u32 || code == 83u32 { return .Some(Msg.TagSave) }
+                    if code == 97u32 || code == 65u32 { return .Some(Msg.TagHome) }
+                    if code == 101u32 || code == 69u32 { return .Some(Msg.TagEnd) }
+                    if code == 117u32 || code == 85u32 { return .Some(Msg.TagClear) }
+                    return .None
                 }
-                if has_ctrl || has_alt {
+                if has_alt {
                     return .None
                 }
                 if code == terminal.KEY_ESCAPE {
@@ -49,10 +53,25 @@ pub fn map_terminal_event(s: Model, ev: terminal.Event) -> Option<Msg> {
                 if code == terminal.KEY_UP {
                     return .Some(Msg.TagPrevField)
                 }
+                if code == terminal.KEY_LEFT {
+                    return .Some(Msg.TagLeft)
+                }
+                if code == terminal.KEY_RIGHT {
+                    return .Some(Msg.TagRight)
+                }
+                if code == terminal.KEY_HOME {
+                    return .Some(Msg.TagHome)
+                }
+                if code == terminal.KEY_END {
+                    return .Some(Msg.TagEnd)
+                }
                 if code == terminal.KEY_BACKSPACE {
                     return .Some(Msg.TagBackspace)
                 }
-                if code >= 32u32 && code != 127u32 && code < 0x110000u32 {
+                if code == terminal.KEY_DELETE {
+                    return .Some(Msg.TagDelete)
+                }
+                if is_text_input_code(code) {
                     if std.text.Char.check(code).is_some() {
                         return .Some(Msg.TagChar { ch: code })
                     }
@@ -91,7 +110,7 @@ pub fn map_terminal_event(s: Model, ev: terminal.Event) -> Option<Msg> {
                 if code == terminal.KEY_DOWN {
                     return .Some(Msg.StepSel { delta: 1 })
                 }
-                if !has_ctrl && !has_alt && code >= 32u32 && code != 127u32 && code < 0x110000u32 {
+                if !has_ctrl && !has_alt && is_text_input_code(code) {
                     if std.text.Char.check(code).is_some() {
                         return .Some(Msg.SearchChar { ch: code })
                     }
@@ -211,6 +230,7 @@ pub fn apply_ui_msg(mut s: Model, move msg: Msg) -> Option<tui.Action> {
         .TagFocus { field } => {
             if s.tag_open && s.tag_field != field {
                 s.tag_field = field
+                s.tag_cursor = tag_field_value(s, s.tag_field).len()
                 .Some(tui.Action.Redraw)
             } else {
                 .Some(tui.Action.None)
@@ -219,6 +239,7 @@ pub fn apply_ui_msg(mut s: Model, move msg: Msg) -> Option<tui.Action> {
         .TagNextField => {
             if s.tag_open {
                 s.tag_field = tag_field_next(s.tag_field)
+                s.tag_cursor = tag_field_value(s, s.tag_field).len()
                 .Some(tui.Action.Redraw)
             } else {
                 .Some(tui.Action.None)
@@ -227,6 +248,7 @@ pub fn apply_ui_msg(mut s: Model, move msg: Msg) -> Option<tui.Action> {
         .TagPrevField => {
             if s.tag_open {
                 s.tag_field = tag_field_prev(s.tag_field)
+                s.tag_cursor = tag_field_value(s, s.tag_field).len()
                 .Some(tui.Action.Redraw)
             } else {
                 .Some(tui.Action.None)
@@ -234,6 +256,48 @@ pub fn apply_ui_msg(mut s: Model, move msg: Msg) -> Option<tui.Action> {
         },
         .TagBackspace => {
             if s.tag_open && tag_backspace(mut s) {
+                .Some(tui.Action.Redraw)
+            } else {
+                .Some(tui.Action.None)
+            }
+        },
+        .TagDelete => {
+            if s.tag_open && tag_delete(mut s) {
+                .Some(tui.Action.Redraw)
+            } else {
+                .Some(tui.Action.None)
+            }
+        },
+        .TagLeft => {
+            if s.tag_open && tag_cursor_left(mut s) {
+                .Some(tui.Action.Redraw)
+            } else {
+                .Some(tui.Action.None)
+            }
+        },
+        .TagRight => {
+            if s.tag_open && tag_cursor_right(mut s) {
+                .Some(tui.Action.Redraw)
+            } else {
+                .Some(tui.Action.None)
+            }
+        },
+        .TagHome => {
+            if s.tag_open && tag_cursor_home(mut s) {
+                .Some(tui.Action.Redraw)
+            } else {
+                .Some(tui.Action.None)
+            }
+        },
+        .TagEnd => {
+            if s.tag_open && tag_cursor_end(mut s) {
+                .Some(tui.Action.Redraw)
+            } else {
+                .Some(tui.Action.None)
+            }
+        },
+        .TagClear => {
+            if s.tag_open && tag_clear_field(mut s) {
                 .Some(tui.Action.Redraw)
             } else {
                 .Some(tui.Action.None)
@@ -694,6 +758,7 @@ priv fn refresh_player(
         let state = call_daemon(s.socket, "state.get", std.json.Value.Null)
         if state.ok {
             apply_state(mut s, state.data)
+            sync_track_waveform(mut s)
             s.error = ""
             let synced = ipc.Stream.set_viz(move again, s.state == PlayState.Playing)
             return (synced, true)
@@ -705,6 +770,7 @@ priv fn refresh_player(
         .Some(data) => {
             let prev_state = s.state
             apply_state(mut s, data)
+            sync_track_waveform(mut s)
             if s.error.len() > 0u64 {
                 s.error = ""
             }
@@ -784,6 +850,7 @@ pub fn run_tui() -> u8 needs {
         let boot = call_daemon(mut_state.socket, "state.get", std.json.Value.Null)
         if boot.ok {
             apply_state(mut mut_state, boot.data)
+            sync_track_waveform(mut mut_state)
         } else {
             mut_state.error = boot.error.clone()
         }
@@ -871,7 +938,11 @@ pub fn run_tui() -> u8 needs {
 
             let now_wait = h.now()
             let poll_step = if mut_state.state == PlayState.Playing { ACTIVE_POLL_NS } else { IDLE_POLL_NS }
-            let app_deadline = min_u64(now_wait + poll_step, next_theme_ns)
+            let app_deadline = if !theme_watcher.is_open() {
+                min_u64(now_wait + poll_step, next_theme_ns)
+            } else {
+                now_wait + poll_step
+            }
             if mut_state.status_msg.len() > 0u64 && mut_state.status_until_ns > 0u64 {
                 app_deadline = min_u64(app_deadline, mut_state.status_until_ns)
             }

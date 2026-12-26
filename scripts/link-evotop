@@ -1,6 +1,0 @@
-#!/usr/bin/env bash
-# Compatibility stub: evotop now lives inside the evoshell workspace and is linked by scripts/link-runtime.
-set -euo pipefail
-
-repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-exec bash "${repo}/scripts/link-runtime"

@@ -74,7 +74,7 @@ open_github() {
 			--gtk-single-instance=false \
 			--class=evo.github \
 			--title=GitHub \
-			--window-width=64 \
+			--window-width=54 \
 			--window-height=26 \
 			-e "$BIN" >/dev/null 2>&1 </dev/null &
 	)

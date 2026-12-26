@@ -61,6 +61,12 @@ pub enum Msg {
     TagNextField
     TagPrevField
     TagBackspace
+    TagDelete
+    TagLeft
+    TagRight
+    TagHome
+    TagEnd
+    TagClear
     TagChar { ch: u32 }
     TagSave
     TagCancel
@@ -148,6 +154,7 @@ pub struct Model {
     pub tag_label: str,
     pub tag_tags: str,
     pub tag_field: TagField,
+    pub tag_cursor: u64,
     pub tag_error: str,
     pub status_msg: str,
     pub status_until_ns: u64,
@@ -158,6 +165,7 @@ pub struct Model {
     pub page_size: i64,
     pub wave: Vec<i64>,
     pub wave_path: str,
+    pub wave_loaded_path: str,
     pub viz: Vec<f64>,
     pub arts: Vec<ArtImage>,
     pub evicted_ids: Vec<u32>,
@@ -213,6 +221,7 @@ pub fn blank_model(move socket: str) -> Model {
         tag_label: "",
         tag_tags: "",
         tag_field: TagField.Title,
+        tag_cursor: 0u64,
         tag_error: "",
         status_msg: "",
         status_until_ns: 0u64,
@@ -223,6 +232,7 @@ pub fn blank_model(move socket: str) -> Model {
         page_size: 16,
         wave: [],
         wave_path: "",
+        wave_loaded_path: "",
         viz: [],
         arts: [],
         evicted_ids: [],
@@ -469,11 +479,11 @@ pub fn tail_fit_utf8(s: str, max_cols: u64) -> str {
 
 pub fn now_panel_height(rows: u16) -> u16 {
     if rows >= 32u16 {
-        8u16
+        9u16
     } else if rows >= 24u16 {
-        6u16
+        7u16
     } else {
-        5u16
+        6u16
     }
 }
 
@@ -682,6 +692,7 @@ pub fn open_tag_editor_from_row(mut s: Model, index: i64) -> bool {
     s.tag_year = s.tracks[ix].year.clone()
     s.tag_label = s.tracks[ix].label.clone()
     s.tag_tags = ""
+    s.tag_cursor = s.tag_title.len()
     s.art_dirty = true
     true
 }
@@ -708,30 +719,152 @@ pub fn apply_tag_details_json(mut s: Model, data: std.json.Value) {
     if data.get_view("tags") is .Some(_) {
         s.tag_tags = json_str(data, "tags")
     }
+    s.tag_cursor = tag_field_value(s, s.tag_field).len()
+}
+
+/// Rejects control chars and Unicode PUA keycodes (e.g. Kitty functional keys `0xE000..=0xF8FF`).
+@budget(max_heap_allocs: 0)
+pub fn is_text_input_code(ch: u32) -> bool {
+    if ch < 32u32 || ch == 127u32 || (ch >= 0x80u32 && ch <= 0x9Fu32) {
+        return false
+    }
+    if (ch >= 0xE000u32 && ch <= 0xF8FFu32) || ch >= 0xF0000u32 {
+        return false
+    }
+    ch < 0x110000u32
+}
+
+pub fn clamp_tag_cursor(cur: str, pos: u64) -> u64 {
+    if pos >= cur.len() {
+        cur.len()
+    } else {
+        cur.floor_char_boundary(pos)
+    }
+}
+
+priv fn next_char_boundary(s: str, pos: u64) -> u64 {
+    if pos >= s.len() {
+        return s.len()
+    }
+    let idx = pos + 1u64
+    while idx < s.len() && s.floor_char_boundary(idx) < idx {
+        idx += 1u64
+    }
+    idx
+}
+
+pub fn tag_cursor_left(mut s: Model) -> bool {
+    let cur = tag_field_value(s, s.tag_field)
+    let pos = clamp_tag_cursor(cur, s.tag_cursor)
+    if pos == 0u64 {
+        s.tag_cursor = 0u64
+        return false
+    }
+    s.tag_cursor = cur.floor_char_boundary(pos - 1u64)
+    true
+}
+
+pub fn tag_cursor_right(mut s: Model) -> bool {
+    let cur = tag_field_value(s, s.tag_field)
+    let pos = clamp_tag_cursor(cur, s.tag_cursor)
+    if pos >= cur.len() {
+        s.tag_cursor = cur.len()
+        return false
+    }
+    s.tag_cursor = next_char_boundary(cur, pos)
+    true
+}
+
+pub fn tag_cursor_home(mut s: Model) -> bool {
+    if s.tag_cursor == 0u64 {
+        return false
+    }
+    s.tag_cursor = 0u64
+    true
+}
+
+pub fn tag_cursor_end(mut s: Model) -> bool {
+    let len = tag_field_value(s, s.tag_field).len()
+    if s.tag_cursor == len {
+        return false
+    }
+    s.tag_cursor = len
+    true
+}
+
+pub fn tag_clear_field(mut s: Model) -> bool {
+    let cur = tag_field_value(s, s.tag_field)
+    if cur.len() == 0u64 {
+        s.tag_cursor = 0u64
+        return false
+    }
+    set_tag_field_value(mut s, s.tag_field, "")
+    s.tag_cursor = 0u64
+    s.tag_error = ""
+    true
 }
 
 pub fn tag_backspace(mut s: Model) -> bool {
     let cur = tag_field_value(s, s.tag_field)
-    if cur.len() == 0u64 {
+    let pos = clamp_tag_cursor(cur, s.tag_cursor)
+    if pos == 0u64 {
+        s.tag_cursor = 0u64
         return false
     }
-    let cut = cur.floor_char_boundary(cur.len() - 1u64)
-    set_tag_field_value(mut s, s.tag_field, cur[0u64..cut].clone())
+    let cut = cur.floor_char_boundary(pos - 1u64)
+    let b = std.text.Builder.with_capacity(cur.len())
+    if cut > 0u64 {
+        b.push_str(cur[0u64..cut])
+    }
+    if pos < cur.len() {
+        b.push_str(cur[pos..cur.len()])
+    }
+    set_tag_field_value(mut s, s.tag_field, b.finish())
+    s.tag_cursor = cut
+    s.tag_error = ""
+    true
+}
+
+pub fn tag_delete(mut s: Model) -> bool {
+    let cur = tag_field_value(s, s.tag_field)
+    let pos = clamp_tag_cursor(cur, s.tag_cursor)
+    if pos >= cur.len() {
+        s.tag_cursor = cur.len()
+        return false
+    }
+    let next = next_char_boundary(cur, pos)
+    let b = std.text.Builder.with_capacity(cur.len())
+    if pos > 0u64 {
+        b.push_str(cur[0u64..pos])
+    }
+    if next < cur.len() {
+        b.push_str(cur[next..cur.len()])
+    }
+    set_tag_field_value(mut s, s.tag_field, b.finish())
+    s.tag_cursor = pos
     s.tag_error = ""
     true
 }
 
 pub fn tag_push_char(mut s: Model, ch: u32) -> bool {
-    if ch < 32u32 || ch == 127u32 {
+    if !is_text_input_code(ch) {
         return false
     }
     match std.text.Char.check(ch) {
         .Some(c) => {
             let cur = tag_field_value(s, s.tag_field)
+            let pos = clamp_tag_cursor(cur, s.tag_cursor)
             let b = std.text.Builder.with_capacity(cur.len() + 4u64)
-            b.push_str(cur)
+            if pos > 0u64 {
+                b.push_str(cur[0u64..pos])
+            }
             b.push_char(c)
+            let added_len = if ch < 0x80u32 { 1u64 } else if ch < 0x800u32 { 2u64 } else if ch < 0x10000u32 { 3u64 } else { 4u64 }
+            if pos < cur.len() {
+                b.push_str(cur[pos..cur.len()])
+            }
             set_tag_field_value(mut s, s.tag_field, b.finish())
+            s.tag_cursor = pos + added_len
             s.tag_error = ""
             true
         },
@@ -745,14 +878,14 @@ pub fn tag_push_paste(mut s: Model, text: str) -> bool {
         return false
     }
     let cur = tag_field_value(s, s.tag_field)
-    let b = std.text.Builder.with_capacity(cur.len() + cleaned.len())
-    b.push_str(cur)
+    let pos = clamp_tag_cursor(cur, s.tag_cursor)
+    let ins = std.text.Builder.with_capacity(cleaned.len())
     let added = false
     for cp in cleaned.chars() {
-        if cp >= 32u32 && cp != 127u32 {
+        if is_text_input_code(cp) {
             match std.text.Char.check(cp) {
                 .Some(ch) => {
-                    b.push_char(ch)
+                    ins.push_char(ch)
                     added = true
                 },
                 .None => {},
@@ -760,7 +893,18 @@ pub fn tag_push_paste(mut s: Model, text: str) -> bool {
         }
     }
     if added {
+        let piece = ins.finish()
+        let piece_len = piece.len()
+        let b = std.text.Builder.with_capacity(cur.len() + piece_len)
+        if pos > 0u64 {
+            b.push_str(cur[0u64..pos])
+        }
+        b.push_str(piece)
+        if pos < cur.len() {
+            b.push_str(cur[pos..cur.len()])
+        }
         set_tag_field_value(mut s, s.tag_field, b.finish())
+        s.tag_cursor = pos + piece_len
         s.tag_error = ""
     }
     added
@@ -1037,6 +1181,86 @@ pub fn apply_state(mut s: Model, data: std.json.Value) needs { std.sys.Fs } {
     if wave != s.wave_path {
         s.wave_path = wave
         s.wave = load_wave(s.wave_path)
+        s.wave_loaded_path = if s.wave.len() > 0u64 { s.path.clone() } else { "" }
+    } else if s.path != s.wave_loaded_path {
+        s.wave = []
+    }
+}
+
+priv fn parse_peaks_array(data: std.json.Value, key: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    match data.get_view(key) {
+        .Some(arr) => {
+            if arr.is_array() {
+                loop (i: u64 = 0u64) {
+                    if i >= arr.len() { break }
+                    match arr.at_view(i) {
+                        .Some(item) => out.push(item.as_i64() ?? (item.as_f64() ?? 0.0).to_i64()),
+                        .None => out.push(0),
+                    }
+                    continue(i + 1u64)
+                }
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+/// Fetches canonical waveform peaks from the `evoplayer` daemon (`library.waveform.get`,
+/// warming via `library.warm.waveform` on cache miss) whenever the active track changes.
+pub fn sync_track_waveform(mut s: Model) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if s.path.len() == 0u64 {
+        s.wave = []
+        s.wave_loaded_path = ""
+        return
+    }
+    if s.path == s.wave_loaded_path && s.wave.len() > 0u64 {
+        return
+    }
+    s.wave_loaded_path = s.path.clone()
+    if s.wave.len() > 0u64 {
+        return
+    }
+    let p = std.json.object()
+    p.push("path", std.json.Value.Str(s.path.clone()))
+    if s.wave_path.len() > 0u64 {
+        p.push("waveform", std.json.Value.Str(s.wave_path.clone()))
+    }
+    let r = call_daemon(s.socket, "library.waveform.get", p.finish())
+    if r.ok {
+        let peaks = parse_peaks_array(r.data, "peaks")
+        if peaks.len() > 0u64 {
+            s.wave = peaks
+            return
+        }
+    }
+    // Cold track: ask daemon to warm/generate waveform, then load peaks.
+    let wp = std.json.object()
+    wp.push("path", std.json.Value.Str(s.path.clone()))
+    let wr = call_daemon(s.socket, "library.warm.waveform", wp.finish())
+    if wr.ok {
+        let wf = json_str(wr.data, "waveform")
+        if wf.len() > 0u64 {
+            s.wave_path = wf
+            let from_file = load_wave(s.wave_path)
+            if from_file.len() > 0u64 {
+                s.wave = from_file
+                return
+            }
+        }
+        let p2 = std.json.object()
+        p2.push("path", std.json.Value.Str(s.path.clone()))
+        if s.wave_path.len() > 0u64 {
+            p2.push("waveform", std.json.Value.Str(s.wave_path.clone()))
+        }
+        let r2 = call_daemon(s.socket, "library.waveform.get", p2.finish())
+        if r2.ok {
+            let peaks2 = parse_peaks_array(r2.data, "peaks")
+            if peaks2.len() > 0u64 {
+                s.wave = peaks2
+            }
+        }
     }
 }
 

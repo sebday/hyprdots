@@ -202,7 +202,7 @@ priv fn draw_day_readout(mut v: tui.View<Msg>, s: GhTuiState, inner_w: u16) {
     let cell = s.gh.cells[idx]
     let swatch_col = heatmap_level_color(cell.level, pal)
     let readout = format_day_readout(cell)
-    let show_legend = inner_w >= 52u16
+    let show_legend = inner_w >= 48u16
     let max_left: u64 = if show_legend {
         if inner_w > 19u16 { (inner_w - 19u16).to_u64() } else { 16u64 }
     } else if inner_w > 4u16 {
@@ -251,9 +251,11 @@ priv fn draw_activity_panel(mut v: tui.View<Msg>, s: GhTuiState, cols: u16) {
         width: .Fill,
         height: .Hug,
     }) { mut v =>
+        v.divider(tui.DividerOptions { foreground: subtle_divider_color(pal), background: pal.bg })
         draw_kpi_strip(mut v, s, inner_w)
         v.divider(tui.DividerOptions { foreground: subtle_divider_color(pal), background: pal.bg })
         draw_heatmap_strip(mut v, s, inner_w)
+        v.divider(tui.DividerOptions { foreground: subtle_divider_color(pal), background: pal.bg })
         draw_day_readout(mut v, s, inner_w)
     }
 }
@@ -538,6 +540,7 @@ priv fn draw_repos_panel(mut v: tui.View<Msg>, s: GhTuiState, cols: u16, rows: u
                 evotui.truncate_width("Enter: lazygit · c: commit · p: push", left_lim)
             }
 
+            v.divider(tui.DividerOptions { foreground: subtle_divider_color(pal), background: pal.bg })
             v.row_keyed("repos_bulk_bar", tui.Box {
                 background: pal.bg,
                 width: .Fill,
@@ -659,10 +662,10 @@ pub fn activity_left_title(s: GhTuiState) -> str {
 }
 
 pub fn activity_right_summary(s: GhTuiState) -> str {
-    if !s.gh.ok && s.gh.cells.len() == 0u64 {
-        if s.refreshing { "syncing…" } else { "" }
+    if !s.gh.ok && s.gh.cells.len() == 0u64 && s.refreshing {
+        "syncing…"
     } else {
-        "${format_commas(s.gh.today)} today · ${s.gh.streak}d streak"
+        ""
     }
 }
 
@@ -729,10 +732,10 @@ pub fn paint_evogithub_fieldsets(
     } else {
         ""
     }
-    let _ = evotui.paint_help_notch(decl, laid, mut grid, "repos_panel", bot_right, rp_border, pal)
+    let _ = evotui.paint_right_notch(decl, laid, mut grid, "repos_panel", true, bot_right, rp_border, evotui.muted_text(pal), pal.bg)
 }
 
-/// Resolves left-clicks on top/bottom fieldset border notches (`¹@sebday`, `²Repositories`, `? help`).
+/// Resolves left-clicks on top fieldset border notches (`¹@sebday`, `²Repositories`).
 pub fn hit_fieldset_msg(
     decl: tui.engine.Decl,
     laid: tui.engine.Laid,
@@ -745,9 +748,6 @@ pub fn hit_fieldset_msg(
     }
     if evotui.top_left_hit(decl, laid, "repos_panel", "²", "Repositories", repos_right_summary(s)).contains_i16(col, row) {
         return .Some(Msg.FocusSection { idx: SECTION_REPOS })
-    }
-    if evotui.help_notch_hit(decl, laid, "repos_panel").contains_i16(col, row) {
-        return .Some(Msg.ToggleHelp)
     }
     .None
 }

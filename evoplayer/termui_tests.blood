@@ -322,8 +322,8 @@ test "headless render: standard 120x36 paints rounded fieldset notches, waveform
     assert(text.contains("⁴Mixes"))
     assert(text.contains("⁵Search"))
     assert(!text.contains("/Search"))
-    assert(text.contains("▶ Archangel"))
-    assert(text.contains("Burial · 2007 · Dubstep"))
+    assert(text.contains("▶ Archangel · Burial · 2007"))
+    assert(!text.contains("Burial · 2007 · Dubstep"))
     assert(!text.contains("Burial  ·  Untrue"))
     assert(!text.contains("78%"))
     assert(text.contains("1:24"))
@@ -333,17 +333,18 @@ test "headless render: standard 120x36 paints rounded fieldset notches, waveform
     assert(text.contains("Burial"))
     assert(text.contains("Near Dark"))
     assert(text.contains("3 tracks · 2h 14m"))
-    assert(text.contains("? help"))
+    assert(!text.contains("? help"))
     assert(!text.contains("space play"))
-    assert(text.contains("artist"))
+    assert(!text.contains("┐ artist ┌"))
     assert(text.contains("genre"))
     assert(text.contains("year"))
     assert(text.contains("time"))
+    assert(text.contains("┐ \u{f004} ┌"))
     assert(!text.contains("ARTIST"))
     assert(!text.contains("GENRE"))
 
     // Verify single-row Now Playing controls ordering:
-    // [▶] [⏮] [⏭] -> (- [bar] +) -> (⇄ ↻ ♡) -> (artist · year · genre)
+    // [▶] [⏮] [⏭] -> (- [bar] +) -> (⇄ ↻ ♡)
     match (
         keyed_node_rect(rt.view.decl, rt.laid, "btn_play"),
         keyed_node_rect(rt.view.decl, rt.laid, "btn_prev"),
@@ -354,16 +355,14 @@ test "headless render: standard 120x36 paints rounded fieldset notches, waveform
         keyed_node_rect(rt.view.decl, rt.laid, "btn_shuf"),
         keyed_node_rect(rt.view.decl, rt.laid, "btn_rep"),
         keyed_node_rect(rt.view.decl, rt.laid, "btn_like"),
-        keyed_node_rect(rt.view.decl, rt.laid, "now_meta"),
     ) {
-        (.Some(a_play), .Some(a_prev), .Some(a_next), .Some(a_vd), .Some(a_vb), .Some(a_vu), .Some(a_sh), .Some(a_rp), .Some(a_lk), .Some(a_mt)) => {
+        (.Some(a_play), .Some(a_prev), .Some(a_next), .Some(a_vd), .Some(a_vb), .Some(a_vu), .Some(a_sh), .Some(a_rp), .Some(a_lk)) => {
             assert(a_play.y == a_prev.y && a_prev.y == a_next.y && a_next.y == a_vd.y)
             assert(a_vd.y == a_vb.y && a_vb.y == a_vu.y && a_vu.y == a_sh.y)
-            assert(a_sh.y == a_rp.y && a_rp.y == a_lk.y && a_lk.y == a_mt.y)
+            assert(a_sh.y == a_rp.y && a_rp.y == a_lk.y)
             assert(a_play.x < a_prev.x && a_prev.x < a_next.x)
             assert(a_next.x < a_vd.x && a_vd.x < a_vb.x && a_vb.x < a_vu.x)
             assert(a_vu.x < a_sh.x && a_sh.x < a_rp.x && a_rp.x < a_lk.x)
-            assert(a_lk.x < a_mt.x)
             assert(a_play.w == 3u16)
             // Verify vol_bar left/mid/right click maps to 0 / ~50 / 100
             assert(hit_vol_bar(rt.view.decl, rt.laid, a_vb.x.to_i16(), a_vb.y.to_i16()) == .Some(Msg.SetVolume { volume: 0 }))
@@ -600,5 +599,30 @@ test "tag editor modal: open, keyboard/mouse editing, key trap, cancel, and save
 
     let (_, after_txt) = render_headless(mut s, 120u16, 36u16)
     assert(after_txt.contains("✓ Saved tags"))
-    assert(after_txt.contains("Burial · 2007 · Future Garage"))
+    assert(after_txt.contains("Archangel (VIP) · Burial · 2007"))
+
+    // Cursor navigation (Home/End/Left/Right/Delete/Ctrl+U) and Kitty PUA functional key rejection
+    assert(open_tag_editor_from_row(mut s, 1))
+    s.tag_title = "abc"
+    s.tag_cursor = 3u64
+    assert(map_terminal_event(s, terminal.Event.Key { code: terminal.KEY_HOME, mods: 0u8, kind: terminal.KEY_PRESS }) == .Some(Msg.TagHome))
+    assert(map_terminal_event(s, terminal.Event.Key { code: terminal.KEY_END, mods: 0u8, kind: terminal.KEY_PRESS }) == .Some(Msg.TagEnd))
+    assert(map_terminal_event(s, terminal.Event.Key { code: terminal.KEY_LEFT, mods: 0u8, kind: terminal.KEY_PRESS }) == .Some(Msg.TagLeft))
+    assert(map_terminal_event(s, terminal.Event.Key { code: terminal.KEY_RIGHT, mods: 0u8, kind: terminal.KEY_PRESS }) == .Some(Msg.TagRight))
+    assert(map_terminal_event(s, terminal.Event.Key { code: terminal.KEY_DELETE, mods: 0u8, kind: terminal.KEY_PRESS }) == .Some(Msg.TagDelete))
+    // Unknown PUA functional keys (e.g. PageUp / Insert / F1 in 0xE000..0xF8FF) must NOT insert text
+    assert(map_terminal_event(s, terminal.Event.Key { code: 0xE015u32, mods: 0u8, kind: terminal.KEY_PRESS }).is_none())
+    assert(!is_text_input_code(0xE015u32))
+    assert(!is_text_input_code(0xF0001u32))
+    assert(apply_ui_msg(mut s, Msg.TagHome) == .Some(tui.Action.Redraw))
+    assert(s.tag_cursor == 0u64)
+    assert(apply_ui_msg(mut s, Msg.TagChar { ch: 88u32 }) == .Some(tui.Action.Redraw))
+    assert(s.tag_title == "Xabc" && s.tag_cursor == 1u64)
+    assert(apply_ui_msg(mut s, Msg.TagRight) == .Some(tui.Action.Redraw))
+    assert(apply_ui_msg(mut s, Msg.TagDelete) == .Some(tui.Action.Redraw))
+    assert(s.tag_title == "Xac" && s.tag_cursor == 2u64)
+    assert(apply_ui_msg(mut s, Msg.TagEnd) == .Some(tui.Action.Redraw))
+    assert(s.tag_cursor == 3u64)
+    assert(apply_ui_msg(mut s, Msg.TagClear) == .Some(tui.Action.Redraw))
+    assert(s.tag_title == "" && s.tag_cursor == 0u64)
 }

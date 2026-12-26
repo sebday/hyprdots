@@ -271,7 +271,19 @@ priv fn now_panel_icon(s: Model) -> str {
 
 priv fn now_panel_title(s: Model) -> str {
     let t = sanitize_inline(s.title)
-    if t.len() > 0u64 { t } else { "nothing playing" }
+    if t.len() == 0u64 {
+        return "nothing playing"
+    }
+    let out = t
+    let a = sanitize_inline(s.artist)
+    if a.len() > 0u64 {
+        out = "${out} · ${a}"
+    }
+    let y = sanitize_inline(s.year)
+    if y.len() > 0u64 {
+        out = "${out} · ${y}"
+    }
+    out
 }
 
 priv fn paint_col_notch_if_fits(
@@ -351,28 +363,21 @@ priv fn paint_list_panel_fieldset(
                     if !showing_index(s) && list_len(s) > 0 && inner_w >= 20u64 {
                         let hdr_c = pal.muted
                         let cur_max = right_limit
-                        let time_x = if max_right >= 10u64 { max_right - 10u64 } else { 0u64 }
+                        if max_right >= 5u64 {
+                            let heart_x = max_right - 5u64
+                            cur_max = paint_col_notch_if_fits(mut g, heart_x, row, min_col_x, cur_max, "\u{f004}", border_c, hdr_c, bg)
+                        }
+                        let time_x = if max_right >= 14u64 { max_right - 14u64 } else { 0u64 }
                         cur_max = paint_col_notch_if_fits(mut g, time_x, row, min_col_x, cur_max, "time", border_c, hdr_c, bg)
                         let show_year = inner_w >= 86u64
-                        if show_year && max_right >= 19u64 {
-                            let year_x = max_right - 19u64
+                        if show_year && max_right >= 23u64 {
+                            let year_x = max_right - 23u64
                             cur_max = paint_col_notch_if_fits(mut g, year_x, row, min_col_x, cur_max, "year", border_c, hdr_c, bg)
                         }
                         let show_genre = inner_w >= 108u64
-                        if show_genre && max_right >= 34u64 {
-                            let genre_x = max_right - 34u64
-                            cur_max = paint_col_notch_if_fits(mut g, genre_x, row, min_col_x, cur_max, "genre", border_c, hdr_c, bg)
-                        }
-                        if inner_w >= 62u64 {
-                            let overhead: u64 = 20u64
-                                + (if show_year { 7u64 } else { 0u64 })
-                                + (if show_genre { 15u64 } else { 0u64 })
-                            if inner_w > overhead {
-                                let flex_w = inner_w - overhead
-                                let title_w = (flex_w * 5u64) / 8u64
-                                let artist_x = content_x + 7u64 + title_w
-                                let _ = paint_col_notch_if_fits(mut g, artist_x, row, min_col_x, cur_max, "artist", border_c, hdr_c, bg)
-                            }
+                        if show_genre && max_right >= 35u64 {
+                            let genre_x = max_right - 35u64
+                            let _ = paint_col_notch_if_fits(mut g, genre_x, row, min_col_x, cur_max, "genre", border_c, hdr_c, bg)
                         }
                     }
                 }
@@ -382,7 +387,7 @@ priv fn paint_list_panel_fieldset(
     }
     evotui.restore_clip(mut g, saved)
 
-    // Canonical bottom-left `? help` notch + bottom-right scroll position & track summary
+    // Bottom-right scroll position & track summary
     let total = list_len(s)
     let sum_txt = list_panel_summary(s)
     let footer_right = if total > 0 && sum_txt.len() > 0u64 {
@@ -392,7 +397,7 @@ priv fn paint_list_panel_fieldset(
     } else {
         sum_txt
     }
-    let _ = evotui.paint_help_notch(decl, laid, mut g, "list_panel", footer_right, border_c, pal)
+    let _ = evotui.paint_right_notch(decl, laid, mut g, "list_panel", true, footer_right, border_c, evotui.muted_text(pal), pal.bg)
 }
 
 priv fn sum_track_seconds(tracks: Vec<TrackRow>) -> f64 {
@@ -704,9 +709,6 @@ pub fn hit_fieldset_msg(
     }
     if (s.open_name.len() > 0u64 || is_search_active(s)) && fieldset_top_notch_hit(decl, laid, "list_panel", col, row) {
         return .Some(Msg.Back)
-    }
-    if evotui.help_notch_hit(decl, laid, "list_panel").contains_i16(col, row) {
-        return .Some(Msg.ToggleHelp)
     }
     .None
 }

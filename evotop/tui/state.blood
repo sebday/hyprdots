@@ -139,7 +139,7 @@ pub fn new_state(home: str, socket_path: str, pal: evotui.TuiPalette) -> AppStat
         reverse: false,
         tree: false,
         per_core: false,
-        net_sync: true,
+        net_sync: false,
         net_auto: true,
         mem_show_bytes: false,
         selected_pid: 0,

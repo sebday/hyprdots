@@ -249,11 +249,6 @@ priv fn draw_now_panel(mut v: tui.View<Msg>, s: Model, cols: u16, rows: u16) -> 
     }
     let show_vol = left_w >= 34u16
     let vol_bar_w: u64 = if left_w >= 58u16 { 10u64 } else { 6u64 }
-    let fixed_ctrl_w: u64 = 9u64
-        + (if show_vol { 1u64 + 6u64 + vol_bar_w } else { 0u64 })
-        + 1u64 + 9u64 + 1u64
-    let meta_avail: u64 = if left_w.to_u64() > fixed_ctrl_w { left_w.to_u64() - fixed_ctrl_w } else { 0u64 }
-    let meta_inline = if meta_avail >= 3u64 { truncate_utf8(now_meta_inline(s), meta_avail) } else { "" }
 
     v.row_keyed("now_panel", tui.Box {
         background: pal.bg,
@@ -271,6 +266,7 @@ priv fn draw_now_panel(mut v: tui.View<Msg>, s: Model, cols: u16, rows: u16) -> 
             width: tui.Sizing.Fill,
             height: tui.Sizing.Fill,
         }) { mut v =>
+            v.divider(tui.DividerOptions { foreground: evotui.subtle_divider(pal), background: pal.bg })
             // Single controls row:
             // [▶] [⏮] [⏭]  − [bar] +  ⇄ ↻ ♡  artist · year · genre
             v.row(tui.Box {
@@ -358,23 +354,9 @@ priv fn draw_now_panel(mut v: tui.View<Msg>, s: Model, cols: u16, rows: u16) -> 
                     draw_ctrl_btn(mut v, "btn_rep", "↻", if s.repeat { pal.accent } else { pal.muted }, s.repeat, pal, Msg.Repeat)
                     draw_ctrl_btn(mut v, "btn_like", if s.liked { "\u{f004}" } else { "\u{f08a}" }, if s.liked { pal.urgent } else { pal.muted }, s.liked, pal, Msg.Like)
                 }
-
-                if meta_inline.len() > 0u64 {
-                    v.box_keyed("now_meta", tui.Box {
-                        background: pal.bg,
-                        width: tui.Sizing.Fill,
-                        height: tui.Sizing.Fixed { cells: 1u16 },
-                    }) { mut v =>
-                        v.text_untrusted(meta_inline, tui.TextOptions {
-                            foreground: pal.muted,
-                            background: pal.bg,
-                            width: tui.Sizing.Fill,
-                        })
-                    }
-                }
             }
 
-            if inner_h >= 5u16 {
+            if inner_h >= 6u16 {
                 v.spacer(tui.Sizing.Hug, tui.Sizing.Fixed { cells: 1u16 })
             }
 
@@ -460,7 +442,6 @@ priv fn draw_track_row(mut v: tui.View<Msg>, s: Model, index: i64, inner_w: u16)
         pal.fg
     }
     let meta_fg = if selected { pal.fg } else { pal.muted }
-    let show_artist = inner_w >= 62u16
     let show_year = inner_w >= 86u16
     let show_genre = inner_w >= 108u16
     let key = "tr_${index}"
@@ -530,26 +511,12 @@ priv fn draw_track_row(mut v: tui.View<Msg>, s: Model, index: i64, inner_w: u16)
                 height: tui.Sizing.Fixed { cells: 1u16 },
                 gap: 1u8,
             }) { mut v =>
-                if show_artist {
-                    v.text_untrusted(s.tracks[ix].title.clone(), tui.TextOptions {
-                        foreground: title_fg,
-                        background: cell_bg,
-                        bold: playing || selected,
-                        width: tui.Sizing.FillWeight { weight: 5u8 },
-                    })
-                    v.text_untrusted(s.tracks[ix].artist.clone(), tui.TextOptions {
-                        foreground: meta_fg,
-                        background: cell_bg,
-                        width: tui.Sizing.FillWeight { weight: 3u8 },
-                    })
-                } else {
-                    v.text_untrusted(s.tracks[ix].title.clone(), tui.TextOptions {
-                        foreground: title_fg,
-                        background: cell_bg,
-                        bold: playing || selected,
-                        width: tui.Sizing.Fill,
-                    })
-                }
+                v.text_untrusted(s.tracks[ix].title.clone(), tui.TextOptions {
+                    foreground: title_fg,
+                    background: cell_bg,
+                    bold: playing || selected,
+                    width: tui.Sizing.Fill,
+                })
 
                 // Genre (wide terminals)
                 if show_genre {
@@ -594,7 +561,7 @@ priv fn draw_track_row(mut v: tui.View<Msg>, s: Model, index: i64, inner_w: u16)
                 }
             }
 
-            let sub = track_sub_line(s.tracks[ix], show_artist, show_year)
+            let sub = track_sub_line(s.tracks[ix], false, show_year)
             if sub.len() > 0u64 {
                 v.text_untrusted(sub, tui.TextOptions {
                     foreground: pal.muted,
@@ -795,6 +762,7 @@ priv fn draw_tag_field_row(
     placeholder: str,
     field: TagField,
     focused: bool,
+    cursor_pos: u64,
     input_w: u64,
     pal: evotui.TuiPalette,
 ) {
@@ -825,14 +793,51 @@ priv fn draw_tag_field_row(
             height: tui.Sizing.Fixed { cells: 1u16 },
         }) { mut v =>
             if focused {
-                let tail_w = if eff_w > 1u64 { eff_w - 1u64 } else { 1u64 }
-                let shown = "${tail_fit_utf8(sanitize_inline(value), tail_w)}▎"
-                v.text_untrusted(shown, tui.TextOptions {
-                    foreground: pal.fg,
-                    background: tui.Color.default(),
-                    bold: true,
-                    width: tui.Sizing.Fill,
-                })
+                let text_w = if eff_w > 1u64 { eff_w - 1u64 } else { 1u64 }
+                let pos = clamp_tag_cursor(value, cursor_pos)
+                let before_raw = if pos > 0u64 { sanitize_inline(value[0u64..pos].clone()) } else { "" }
+                let after_raw = if pos < value.len() { sanitize_inline(value[pos..value.len()].clone()) } else { "" }
+                let cur_ch = " "
+                let rest_raw = ""
+                if after_raw.len() > 0u64 {
+                    let split_at = 1u64
+                    while split_at < after_raw.len() && after_raw.floor_char_boundary(split_at) < split_at {
+                        split_at += 1u64
+                    }
+                    cur_ch = after_raw[0u64..split_at].clone()
+                    if split_at < after_raw.len() {
+                        rest_raw = after_raw[split_at..after_raw.len()].clone()
+                    }
+                }
+                let bw = display_width(before_raw)
+                let cw = display_width(cur_ch)
+                let rw = display_width(rest_raw)
+                let vis_before = if bw + cw + rw <= eff_w {
+                    before_raw
+                } else {
+                    let want_before = if rw == 0u64 {
+                        if eff_w > cw { eff_w - cw } else { 0u64 }
+                    } else if text_w > 8u64 {
+                        text_w - 6u64
+                    } else {
+                        text_w / 2u64
+                    }
+                    tail_fit_utf8(before_raw, want_before)
+                }
+                let used = display_width(vis_before) + cw
+                let rem = if eff_w > used { eff_w - used } else { 0u64 }
+                let vis_rest = if rem > 0u64 { truncate_utf8(rest_raw, rem) } else { "" }
+                let norm_st = tui.Style { foreground: pal.fg, background: tui.Color.default(), bold: true }
+                let cur_st = tui.Style { foreground: evotui.on_fill(pal, pal.accent), background: pal.accent, bold: true }
+                v.rich(tui.TextOptions { background: tui.Color.default(), width: tui.Sizing.Fill }) { mut v =>
+                    if vis_before.len() > 0u64 {
+                        v.span(vis_before, norm_st)
+                    }
+                    v.span(cur_ch, cur_st)
+                    if vis_rest.len() > 0u64 {
+                        v.span(vis_rest, norm_st)
+                    }
+                }
             } else if value.len() > 0u64 {
                 v.text_untrusted(truncate_utf8(sanitize_inline(value), eff_w), tui.TextOptions {
                     foreground: pal.fg,
@@ -898,12 +903,12 @@ priv fn draw_tag_modal(mut v: tui.View<Msg>, s: Model, cols: u16) {
             height: .Hug,
             gap: 1u8,
         }) { mut v =>
-            draw_tag_field_row(mut v, "tag_field_title", "Title", s.tag_title, "", TagField.Title, s.tag_field == TagField.Title, input_w, pal)
-            draw_tag_field_row(mut v, "tag_field_artist", "Artist", s.tag_artist, "", TagField.Artist, s.tag_field == TagField.Artist, input_w, pal)
-            draw_tag_field_row(mut v, "tag_field_album", "Album", s.tag_album, "", TagField.Album, s.tag_field == TagField.Album, input_w, pal)
-            draw_tag_field_row(mut v, "tag_field_genre", "Genre", s.tag_genre, "", TagField.Genre, s.tag_field == TagField.Genre, input_w, pal)
-            draw_tag_field_row(mut v, "tag_field_year", "Year", s.tag_year, "", TagField.Year, s.tag_field == TagField.Year, input_w, pal)
-            draw_tag_field_row(mut v, "tag_field_tags", "Tags", s.tag_tags, "comma-separated", TagField.Tags, s.tag_field == TagField.Tags, input_w, pal)
+            draw_tag_field_row(mut v, "tag_field_title", "Title", s.tag_title, "", TagField.Title, s.tag_field == TagField.Title, s.tag_cursor, input_w, pal)
+            draw_tag_field_row(mut v, "tag_field_artist", "Artist", s.tag_artist, "", TagField.Artist, s.tag_field == TagField.Artist, s.tag_cursor, input_w, pal)
+            draw_tag_field_row(mut v, "tag_field_album", "Album", s.tag_album, "", TagField.Album, s.tag_field == TagField.Album, s.tag_cursor, input_w, pal)
+            draw_tag_field_row(mut v, "tag_field_genre", "Genre", s.tag_genre, "", TagField.Genre, s.tag_field == TagField.Genre, s.tag_cursor, input_w, pal)
+            draw_tag_field_row(mut v, "tag_field_year", "Year", s.tag_year, "", TagField.Year, s.tag_field == TagField.Year, s.tag_cursor, input_w, pal)
+            draw_tag_field_row(mut v, "tag_field_tags", "Tags", s.tag_tags, "comma-separated", TagField.Tags, s.tag_field == TagField.Tags, s.tag_cursor, input_w, pal)
         }
 
         if s.tag_error.len() > 0u64 {

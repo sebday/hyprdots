@@ -529,7 +529,7 @@ priv fn run_tui() -> u8 needs {
         alt_screen: true,
         mouse: true,
         kitty: true,
-        probes: true,
+        probes: false,
         title: "GitHub",
         init_cap: 256u64,
     }
