@@ -51,7 +51,7 @@ pub struct BarPanelEntry {
     pub enabled: bool,
 }
 
-pub fn default_bar_panels() -> Vec<BarPanelEntry> {
+priv fn default_bar_panels() -> Vec<BarPanelEntry> {
     [
         BarPanelEntry { id: "steam", name: "Steam", icon: "󰓓", enabled: true },
         BarPanelEntry { id: "evosync", name: "Evosync", icon: "󰋼", enabled: true },
@@ -67,7 +67,7 @@ pub fn default_bar_panels() -> Vec<BarPanelEntry> {
     ]
 }
 
-pub fn default_bar_widgets() -> Vec<BarPanelEntry> {
+priv fn default_bar_widgets() -> Vec<BarPanelEntry> {
     [
         BarPanelEntry { id: "btc", name: "BTC", icon: "󰠓", enabled: true },
         BarPanelEntry { id: "spcx", name: "SPCX", icon: "󰐅", enabled: true },
@@ -77,34 +77,23 @@ pub fn default_bar_widgets() -> Vec<BarPanelEntry> {
     ]
 }
 
-pub fn parse_bar_widgets_json(raw: str) -> Vec<BarPanelEntry> {
+priv fn parse_bar_widgets_json(raw: str) -> Vec<BarPanelEntry> {
     let out = default_bar_widgets()
-    let trimmed = raw.trim()
+    let trimmed = raw.trim_view()
     if trimmed.len() == 0u64 { return out }
-    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
-    let bar = match doc.get_view("bar") {
-        .Some(b) => b,
-        .None => return out,
-    }
-    match bar.get_view("hidden") {
-        .Some(ha) => if ha.is_array() {
-            let hi: u64 = 0u64
-            while hi < ha.len() {
-                match ha.at_view(hi) {
-                    .Some(ev) => {
-                        let s = ev.as_str() ?? ""
-                        let wi: u64 = 0u64
-                        while wi < out.len() {
-                            if out[wi].id == s { out[wi].enabled = false }
-                            wi += 1u64
-                        }
-                    },
-                    .None => {},
-                }
-                hi += 1u64
+    let doc = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    let root = doc.root()
+    let .Some(bar) = root.get("bar") else { return out }
+    if bar.get("hidden") is .Some(ha) && ha.is_array() {
+        let elems = ha.elems()
+        while elems.next(ha) is .Some(ev) {
+            let s = ev.as_str() ?? ""
+            let wi: u64 = 0u64
+            while wi < out.len() {
+                if out[wi].id == s { out[wi].enabled = false }
+                wi += 1u64
             }
-        },
-        .None => {},
+        }
     }
     out
 }
@@ -118,51 +107,31 @@ priv fn find_bar_panel_by_id(list: Vec<BarPanelEntry>, id: str) -> i64 {
     -1
 }
 
-pub fn parse_bar_panels_json(raw: str) -> Vec<BarPanelEntry> {
+priv fn parse_bar_panels_json(raw: str) -> Vec<BarPanelEntry> {
     let defs = default_bar_panels()
-    let trimmed = raw.trim()
+    let trimmed = raw.trim_view()
     if trimmed.len() == 0u64 { return defs }
-    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return defs }
-    let bar = match doc.get_view("bar") {
-        .Some(b) => b,
-        .None => return defs,
-    }
-    let hidden: Vec<str> = []
-    match bar.get_view("hidden") {
-        .Some(ha) => if ha.is_array() {
-            let hi: u64 = 0u64
-            while hi < ha.len() {
-                match ha.at_view(hi) {
-                    .Some(ev) => {
-                        let s = ev.as_str() ?? ""
-                        if s.len() > 0u64 { hidden.push(s) }
-                    },
-                    .None => {},
-                }
-                hi += 1u64
-            }
-        },
-        .None => {},
+    let doc = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return defs }
+    let root = doc.root()
+    let .Some(bar) = root.get("bar") else { return defs }
+    let hidden = Set.new<str>()
+    if bar.get("hidden") is .Some(ha) && ha.is_array() {
+        let elems = ha.elems()
+        while elems.next(ha) is .Some(ev) {
+            let s = ev.as_str() ?? ""
+            if s.len() > 0u64 { let _ = hidden.insert(s) }
+        }
     }
     let out: Vec<BarPanelEntry> = []
-    match bar.get_view("order") {
-        .Some(oa) => if oa.is_array() {
-            let oi: u64 = 0u64
-            while oi < oa.len() {
-                match oa.at_view(oi) {
-                    .Some(ev) => {
-                        let id = ev.as_str() ?? ""
-                        let di = find_bar_panel_by_id(defs, id)
-                        if di >= 0 && find_bar_panel_by_id(out, id) < 0 {
-                            out.push(defs[di.to_u64()].clone())
-                        }
-                    },
-                    .None => {},
-                }
-                oi += 1u64
+    if bar.get("order") is .Some(oa) && oa.is_array() {
+        let elems = oa.elems()
+        while elems.next(oa) is .Some(ev) {
+            let id = ev.as_str() ?? ""
+            let di = find_bar_panel_by_id(defs, id)
+            if di >= 0 && find_bar_panel_by_id(out, id) < 0 {
+                out.push(defs[di.to_u64()].clone())
             }
-        },
-        .None => {},
+        }
     }
     let di: u64 = 0u64
     while di < defs.len() {
@@ -173,39 +142,125 @@ pub fn parse_bar_panels_json(raw: str) -> Vec<BarPanelEntry> {
     }
     let pi: u64 = 0u64
     while pi < out.len() {
-        let is_hid = false
-        let hi: u64 = 0u64
-        while hi < hidden.len() {
-            if hidden[hi] == out[pi].id { is_hid = true; break }
-            hi += 1u64
+        if hidden.contains_str(out[pi].id) {
+            out[pi].enabled = false
         }
-        if is_hid { out[pi].enabled = false }
         pi += 1u64
     }
     out
 }
 
-pub fn reorder_bar_panel(mut panels: Vec<BarPanelEntry>, id: str, target_idx: u64) -> bool {
+priv fn merge_bar_panels_shell_json(existing_raw: str, panels: Vec<BarPanelEntry>, widgets: Vec<BarPanelEntry>) -> str {
+    let order_ids: Vec<str> = []
+    let known = Set.new<str>()
+    let new_hidden: Vec<str> = []
+    for i in 0u64..panels.len() {
+        order_ids.push(panels[i].id.clone())
+        let _ = known.insert(panels[i].id.clone())
+        if !panels[i].enabled {
+            new_hidden.push(panels[i].id.clone())
+        }
+    }
+    for wi in 0u64..widgets.len() {
+        let _ = known.insert(widgets[wi].id.clone())
+        if !widgets[wi].enabled {
+            new_hidden.push(widgets[wi].id.clone())
+        }
+    }
+
+    let doc_opt: Option<std.json.Doc> = if existing_raw.trim_view().len() > 0u64 {
+        try { .Some(std.json.Doc.parse(existing_raw.trim_view())?) } catch { std.json.Bad { .. } => .None }
+    } else {
+        .None
+    }
+
+    let final_hidden: Vec<str> = []
+    if doc_opt is .Some(doc) {
+        let root = doc.root()
+        if root.is_object() {
+            if root.get("bar") is .Some(bar) && bar.is_object() {
+                if bar.get("hidden") is .Some(ha) && ha.is_array() {
+                    let elems = ha.elems()
+                    while elems.next(ha) is .Some(ev) {
+                        if ev.as_str() is .Some(s) {
+                            if s.len() > 0u64 && !known.contains_str(s) {
+                                final_hidden.push(s)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for i in 0u64..new_hidden.len() {
+        final_hidden.push(new_hidden[i].clone())
+    }
+
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let wrote_bar = false
+    if doc_opt is .Some(doc) {
+        let root = doc.root()
+        if root.is_object() {
+            let fields = root.fields()
+            while fields.next(root) is .Some(f) {
+                if f.key_eq("bar") {
+                    wrote_bar = true
+                    w.key("bar")
+                    w.begin_object()
+                    if f.value.is_object() {
+                        let bfields = f.value.fields()
+                        while bfields.next(f.value) is .Some(bf) {
+                            if !bf.key_eq("order") && !bf.key_eq("hidden") {
+                                let _ = try { w.field_raw(bf.key_str(), bf.value.encode())?; true } catch { std.json.Bad { .. } => false }
+                            }
+                        }
+                    }
+                    w.field("order", order_ids)
+                    w.field("hidden", final_hidden)
+                    w.end_object()
+                } else {
+                    let _ = try { w.field_raw(f.key_str(), f.value.encode())?; true } catch { std.json.Bad { .. } => false }
+                }
+            }
+        } else {
+            w.field_i64("version", 1)
+        }
+    } else {
+        w.field_i64("version", 1)
+    }
+    if !wrote_bar {
+        w.key("bar")
+        w.begin_object()
+        w.field("order", order_ids)
+        w.field("hidden", final_hidden)
+        w.end_object()
+    }
+    w.end_object()
+    let compact = std.json.Writer.finish(move w)
+    let pretty = try { std.json.format_pretty(compact)? } catch { std.json.Bad { .. } => compact }
+    pretty.push("\n")
+    pretty
+}
+
+priv fn reorder_bar_panel(mut panels: Vec<BarPanelEntry>, id: str, target_idx: u64) -> bool {
     let cur_i = find_bar_panel_by_id(panels, id)
     if cur_i < 0 || panels.len() == 0u64 { return false }
     let cur = cur_i.to_u64()
     let dst = if target_idx >= panels.len() { panels.len() - 1u64 } else { target_idx }
     if cur == dst { return false }
-    let item = panels[cur].clone()
     if cur < dst {
         let k = cur
         while k < dst {
-            panels[k] = panels[k + 1u64].clone()
+            panels.swap(k, k + 1u64)
             k += 1u64
         }
-        panels[dst] = item
     } else {
         let k = cur
         while k > dst {
-            panels[k] = panels[k - 1u64].clone()
+            panels.swap(k, k - 1u64)
             k -= 1u64
         }
-        panels[dst] = item
     }
     true
 }
@@ -274,19 +329,20 @@ priv fn parse_clip_image_meta(text: str) -> (bool, str, str) {
     (true, ext, label)
 }
 
-pub fn parse_clip_list(raw: str) -> Vec<ClipItem> {
+priv fn parse_clip_list(raw: str) -> Vec<ClipItem> {
     let out: Vec<ClipItem> = []
     let pos: u64 = 0u64
     let n = raw.len()
     while pos < n {
         let end = pos
         while end < n && raw.byte(end) != 10u8 { end += 1u64 }
-        let line = raw[pos..end]
+        let line: view str = raw[pos..end]
         pos = if end < n { end + 1u64 } else { n }
-        if line.trim().len() == 0u64 { continue }
+        if line.trim_view().len() == 0u64 { continue }
         let t1 = try { line.find("\t")? } catch { std.NotFound { .. } => continue }
-        let id = line[0u64..t1].trim().clone()
-        let rest = line[t1 + 1u64..line.len()]
+        let id_v: view str = line[0u64..t1]
+        let id = id_v.trim()
+        let rest: view str = line[t1 + 1u64..line.len()]
         let raw_text = config.plain_text(rest, 800u64)
         let (is_img, img_ext, img_label) = parse_clip_image_meta(raw_text)
         let preview = if is_img { img_label } else { config.plain_text(raw_text, 140u64) }
@@ -297,64 +353,55 @@ pub fn parse_clip_list(raw: str) -> Vec<ClipItem> {
     out
 }
 
-pub fn parse_emoji_json(raw: str) -> Vec<EmojiItem> {
+@derive(std.Json)
+priv struct RawEmoji {
+    c: str,
+    n: str,
+    k: Option<Vec<str>>,
+}
+
+priv fn parse_emoji_json(raw: str) -> Vec<EmojiItem> {
     let out: Vec<EmojiItem> = []
-    let trimmed = raw.trim()
+    let trimmed = raw.trim_view()
     if trimmed.len() == 0u64 { return out }
-    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
-    if !doc.is_array() { return out }
+    let parsed: Vec<RawEmoji> = try { std.json.decode<Vec<RawEmoji>>(trimmed)? } catch { std.json.Bad { .. } => return out }
+    let limit = if parsed.len() > 2500u64 { 2500u64 } else { parsed.len() }
     let i: u64 = 0u64
-    let limit = if doc.len() > 2500u64 { 2500u64 } else { doc.len() }
     while i < limit {
-        match doc.at_view(i) {
-            .Some(item) => {
-                let c = match item.get_view("c") { .Some(v) => v.as_str() ?? "", .None => "" }
-                let nm = match item.get_view("n") { .Some(v) => v.as_str() ?? "", .None => "" }
-                let kws = ""
-                match item.get_view("k") {
-                    .Some(arr) => {
-                        if arr.is_array() {
-                            let ki: u64 = 0u64
-                            while ki < arr.len() {
-                                match arr.at_view(ki) {
-                                    .Some(kv) => {
-                                        let ks = kv.as_str() ?? ""
-                                        if ks.len() > 0u64 {
-                                            if kws.len() > 0u64 { kws.push(" ") }
-                                            kws.push(ks)
-                                        }
-                                    },
-                                    .None => {},
-                                }
-                                ki += 1u64
-                            }
-                        }
-                    },
-                    .None => {},
+        let item = parsed[i]
+        if item.c.len() > 0u64 && item.n.len() > 0u64 {
+            let kws = ""
+            if item.k is .Some(arr) {
+                let ki: u64 = 0u64
+                while ki < arr.len() {
+                    let ks = arr[ki]
+                    if ks.len() > 0u64 {
+                        if kws.len() > 0u64 { kws.push(" ") }
+                        kws.push(ks)
+                    }
+                    ki += 1u64
                 }
-                if c.len() > 0u64 && nm.len() > 0u64 {
-                    out.push(EmojiItem { glyph: c.clone(), name: nm.clone(), keywords: ascii_lower(kws) })
-                }
-            },
-            .None => {},
+            }
+            out.push(EmojiItem { glyph: item.c.clone(), name: item.n.clone(), keywords: ascii_lower(kws) })
         }
         i += 1u64
     }
     out
 }
 
-pub fn parse_looks_json(raw: str) -> LooksState {
+priv fn parse_looks_json(raw: str) -> LooksState {
     let def = LooksState.default()
-    let trimmed = raw.trim()
+    let trimmed = raw.trim_view()
     if trimmed.len() == 0u64 { return def }
-    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return def }
-    if !doc.is_object() { return def }
-    let ro = match doc.get_view("roundingOn") { .Some(v) => v.as_bool() ?? def.rounding_on, .None => def.rounding_on }
-    let go = match doc.get_view("gapsOn") { .Some(v) => v.as_bool() ?? def.gaps_on, .None => def.gaps_on }
-    let ao = match doc.get_view("animationsOn") { .Some(v) => v.as_bool() ?? def.animations_on, .None => def.animations_on }
-    let wm = match doc.get_view("windowMode") { .Some(v) => v.as_bool() ?? def.window_mode, .None => def.window_mode }
-    let act_f = match doc.get_view("activeOpacity") { .Some(v) => v.as_f64() ?? 0.97, .None => 0.97 }
-    let inact_f = match doc.get_view("inactiveOpacity") { .Some(v) => v.as_f64() ?? 0.88, .None => 0.88 }
+    let doc = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return def }
+    let root = doc.root()
+    if !root.is_object() { return def }
+    let ro = match root.get("roundingOn") { .Some(v) => v.as_bool() ?? def.rounding_on, .None => def.rounding_on }
+    let go = match root.get("gapsOn") { .Some(v) => v.as_bool() ?? def.gaps_on, .None => def.gaps_on }
+    let ao = match root.get("animationsOn") { .Some(v) => v.as_bool() ?? def.animations_on, .None => def.animations_on }
+    let wm = match root.get("windowMode") { .Some(v) => v.as_bool() ?? def.window_mode, .None => def.window_mode }
+    let act_f = match root.get("activeOpacity") { .Some(v) => v.as_f64() ?? 0.97, .None => 0.97 }
+    let inact_f = match root.get("inactiveOpacity") { .Some(v) => v.as_f64() ?? 0.88, .None => 0.88 }
     let act_pct = (act_f * 100.0 + 0.5).to_i64()
     let inact_pct = (inact_f * 100.0 + 0.5).to_i64()
     LooksState {
@@ -367,22 +414,23 @@ pub fn parse_looks_json(raw: str) -> LooksState {
     }
 }
 
-pub fn parse_payload_view(payload: str) -> str {
-    let trimmed = payload.trim()
+priv fn parse_payload_view(payload: str) -> str {
+    let trimmed = payload.trim_view()
     if trimmed.len() == 0u64 { return "" }
-    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return "" }
-    if !doc.is_object() { return "" }
-    let v = match doc.get_view("view") { .Some(x) => x.as_str() ?? "", .None => "" }
+    let doc = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return "" }
+    let root = doc.root()
+    if !root.is_object() { return "" }
+    let v = match root.get("view") { .Some(x) => x.as_str() ?? "", .None => "" }
     if v.len() > 0u64 { return ascii_lower(v.trim()) }
-    let sub = match doc.get_view("submenu") { .Some(x) => x.as_str() ?? "", .None => "" }
+    let sub = match root.get("submenu") { .Some(x) => x.as_str() ?? "", .None => "" }
     if sub.len() > 0u64 { return ascii_lower(sub.trim()) }
-    let tab = match doc.get_view("tab") { .Some(x) => x.as_str() ?? "", .None => "" }
+    let tab = match root.get("tab") { .Some(x) => x.as_str() ?? "", .None => "" }
     ascii_lower(tab.trim())
 }
 
 // ---- Filtering & Scoring ----
 
-pub fn filter_clip_indices(items: Vec<ClipItem>, query: str) -> Vec<u64> {
+priv fn filter_clip_indices(items: Vec<ClipItem>, query: str) -> Vec<u64> {
     let out: Vec<u64> = []
     let q = ascii_lower(query.trim())
     let i: u64 = 0u64
@@ -395,7 +443,7 @@ pub fn filter_clip_indices(items: Vec<ClipItem>, query: str) -> Vec<u64> {
     out
 }
 
-pub fn filter_emoji_indices(items: Vec<EmojiItem>, query: str, max_items: u64) -> Vec<u64> {
+priv fn filter_emoji_indices(items: Vec<EmojiItem>, query: str, max_items: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     let q = ascii_lower(query.trim())
     let i: u64 = 0u64
@@ -408,7 +456,7 @@ pub fn filter_emoji_indices(items: Vec<EmojiItem>, query: str, max_items: u64) -
     out
 }
 
-pub fn fuzzy_match_score(haystack: str, needle: str) -> i64 {
+priv fn fuzzy_match_score(haystack: str, needle: str) -> i64 {
     if needle.len() == 0u64 { return 1 }
     let h = ascii_lower(haystack)
     if h == needle { return 1000 }
@@ -432,29 +480,28 @@ pub fn fuzzy_match_score(haystack: str, needle: str) -> i64 {
     if ni == needle.len() { 100 + best * 20 } else { 0 }
 }
 
-pub fn build_runner_results(
+priv fn build_runner_results(
     query: str,
     apps: Vec<DesktopApp>,
     themes: Vec<ThemeItem>,
-    home: str,
+    _home: str,
     runs_json: str,
     pins: Vec<str>,
 ) -> Vec<RunnerItem> {
-    let q = ascii_lower(query.trim())
+    let q_trim = query.trim()
+    let q = ascii_lower(q_trim)
     let out: Vec<RunnerItem> = []
-    let evo = "${home}/.local/bin/evo"
-    let lib = "${home}/.local/lib/evoshell/bin"
 
     // Inline math evaluation right in Runner!
     if q.len() >= 3u64 {
         match eval_math_expr(query) {
             .Some(res) => {
-                if res != query.trim() {
+                if res != q_trim {
                     out.push(RunnerItem {
                         kind: "math",
                         id: "math",
                         name: "= ${res}",
-                        subtitle: "Copy result (${query.trim()})",
+                        subtitle: "Copy result (${q_trim})",
                         icon: "󰪚",
                         icon_png_path: "",
                         exec_cmd: res,
@@ -468,38 +515,36 @@ pub fn build_runner_results(
         }
     }
 
-    // Built-in commands
+    // Precompute lowercased desktop app names once for O(1) builtin dedup
+    let app_names_lo = Set.new<str>()
+    let da: u64 = 0u64
+    while da < apps.len() {
+        let _ = app_names_lo.insert(ascii_lower(apps[da].name))
+        da += 1u64
+    }
+
+    // Built-in commands (dispatched directly by id without sh -c)
     let cmds: Vec<RunnerItem> = [
-        RunnerItem { kind: "cmd", id: "cmd_player", name: "Evoplayer", subtitle: "Music player", icon: "󰎈", icon_png_path: "", exec_cmd: "${lib}/evoplayer", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_dash", name: "Dashboard", subtitle: "Shopify, AI & Monitor", icon: "󰕮", icon_png_path: "", exec_cmd: "${lib}/evodash", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_top", name: "Evotop", subtitle: "System monitor", icon: "󰍛", icon_png_path: "", exec_cmd: "${lib}/evotop", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_themes", name: "Themes", subtitle: "Switch desktop theme", icon: "󰸌", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"themes\"}'", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_walls", name: "Wallpapers", subtitle: "Choose wallpaper", icon: "󰏘", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"wallpapers\"}'", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_looks", name: "Looks & Settings", subtitle: "Gaps, rounding, opacity", icon: "󰒠", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.menu '{\"view\":\"looks\"}'", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_clip", name: "Clipboard", subtitle: "Clipboard history", icon: "󰅍", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.clipboard '{\"view\":\"clipboard\"}'", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_emoji", name: "Emoji", subtitle: "Emoji picker", icon: "󰞅", icon_png_path: "", exec_cmd: "${evo} ipc shell toggle evo.sys.clipboard '{\"view\":\"emoji\"}'", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_snap", name: "Screenshot", subtitle: "Capture screen (omasnap)", icon: "󰆴", icon_png_path: "", exec_cmd: "omasnap", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_lock", name: "Lock", subtitle: "Lock screen", icon: "󰌾", icon_png_path: "", exec_cmd: "${evo} system lock", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_restart", name: "Restart shell", subtitle: "Restart evoshell", icon: "󰑐", icon_png_path: "", exec_cmd: "${evo} system restart", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_reboot", name: "Reboot", subtitle: "Reboot system", icon: "󰜉", icon_png_path: "", exec_cmd: "${evo} system reboot", terminal: false, pinned: false, score: 0 },
-        RunnerItem { kind: "cmd", id: "cmd_off", name: "Shutdown", subtitle: "Power off system", icon: "󰐥", icon_png_path: "", exec_cmd: "${evo} system shutdown", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_player", name: "Evoplayer", subtitle: "Music player", icon: "󰎈", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_dash", name: "Dashboard", subtitle: "Shopify, AI & Monitor", icon: "󰕮", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_top", name: "Evotop", subtitle: "System monitor", icon: "󰍛", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_themes", name: "Themes", subtitle: "Switch desktop theme", icon: "󰸌", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_walls", name: "Wallpapers", subtitle: "Choose wallpaper", icon: "󰏘", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_looks", name: "Looks & Settings", subtitle: "Gaps, rounding, opacity", icon: "󰒠", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_clip", name: "Clipboard", subtitle: "Clipboard history", icon: "󰅍", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_emoji", name: "Emoji", subtitle: "Emoji picker", icon: "󰞅", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_snap", name: "Screenshot", subtitle: "Capture screen (omasnap)", icon: "󰆴", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_lock", name: "Lock", subtitle: "Lock screen", icon: "󰌾", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_restart", name: "Restart shell", subtitle: "Restart evoshell", icon: "󰑐", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_reboot", name: "Reboot", subtitle: "Reboot system", icon: "󰜉", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
+        RunnerItem { kind: "cmd", id: "cmd_off", name: "Shutdown", subtitle: "Power off system", icon: "󰐥", icon_png_path: "", exec_cmd: "", terminal: false, pinned: false, score: 0 },
     ]
 
     let ci: u64 = 0u64
     while ci < cmds.len() {
         let c = cmds[ci]
-        // Skip built-in command if a .desktop app with the same name already exists
-        let dup_app = false
         let cname_lo = ascii_lower(c.name)
-        let da: u64 = 0u64
-        while da < apps.len() {
-            if ascii_lower(apps[da].name) == cname_lo {
-                dup_app = true
-                break
-            }
-            da += 1u64
-        }
-        if !dup_app {
+        if !app_names_lo.contains_str(cname_lo) {
             let sc = if q.len() == 0u64 {
                 150 - ci.to_i64()
             } else {
@@ -512,16 +557,17 @@ pub fn build_runner_results(
                     kind: c.kind.clone(), id: c.id.clone(), name: c.name.clone(),
                     subtitle: c.subtitle.clone(), icon: c.icon.clone(),
                     icon_png_path: "",
-                    exec_cmd: c.exec_cmd.clone(), terminal: false, pinned: false, score: sc,
+                    exec_cmd: "", terminal: false, pinned: false, score: sc,
                 })
             }
         }
         ci += 1u64
     }
 
-    // Parse run-count map once for frequency boost
-    let runs_doc_opt: Option<std.json.Value> = if runs_json.trim().len() > 0u64 {
-        try { .Some(std.json.Value.parse(runs_json.trim())?) } catch { _ => .None }
+    // Parse run-count map once for frequency boost (using flat tape Doc)
+    let runs_trim = runs_json.trim_view()
+    let runs_doc_opt: Option<std.json.Doc> = if runs_trim.len() > 0u64 {
+        try { .Some(std.json.Doc.parse(runs_trim)?) } catch { _ => .None }
     } else { .None }
 
     // Installed .desktop apps (pinned apps always stay at the top)
@@ -531,8 +577,12 @@ pub fn build_runner_results(
         let pin_idx = app_pin_index(pins, a.id, a.name)
         let is_pinned = pin_idx >= 0
         let run_boost: i64 = match runs_doc_opt {
-            .Some(d) => match d.get_view(a.id) {
-                .Some(v) => (v.as_i64() ?? 0) * 15,
+            .Some(d) => match d.root().get(a.id) {
+                .Some(v) => {
+                    let raw_c = v.as_i64() ?? 0
+                    let clamped_c = if raw_c < 0 { 0 } else if raw_c > 100 { 100 } else { raw_c }
+                    clamped_c * 15
+                },
                 .None => 0,
             },
             .None => 0,
@@ -558,7 +608,7 @@ pub fn build_runner_results(
                 id: a.id.clone(),
                 name: a.name.clone(),
                 subtitle: "Application",
-                icon: "󰀻",
+                icon: if a.icon.len() > 0u64 { a.icon.clone() } else { "󰀻" },
                 icon_png_path: a.icon_png_path.clone(),
                 exec_cmd: a.exec_cmd.clone(),
                 terminal: a.terminal,
@@ -569,7 +619,7 @@ pub fn build_runner_results(
         ai += 1u64
     }
 
-    // Themes (when searching)
+    // Themes (when searching; dispatched directly to evo-theme without sh -c)
     if q.len() >= 2u64 {
         let ti: u64 = 0u64
         while ti < themes.len() {
@@ -583,7 +633,7 @@ pub fn build_runner_results(
                     subtitle: "Theme",
                     icon: "󰸌",
                     icon_png_path: "",
-                    exec_cmd: "${lib}/evo-theme ${th.name}",
+                    exec_cmd: th.name.clone(),
                     terminal: false,
                     pinned: false,
                     score: sc - 40,
@@ -593,66 +643,37 @@ pub fn build_runner_results(
         }
     }
 
-    // Selection-sort top 24 results by descending score
-    let top: Vec<RunnerItem> = []
-    let used: Vec<bool> = []
-    let ui: u64 = 0u64
-    while ui < out.len() { used.push(false); ui += 1u64 }
-    let max_out: u64 = if out.len() < 24u64 { out.len() } else { 24u64 }
-    let picked: u64 = 0u64
-    while picked < max_out {
-        let best_i: i64 = -1
-        let best_s: i64 = -999999
-        let j: u64 = 0u64
-        while j < out.len() {
-            if !used[j] && out[j].score > best_s {
-                best_s = out[j].score
-                best_i = j.to_i64()
-            }
-            j += 1u64
-        }
-        if best_i < 0 { break }
-        let bi = best_i.to_u64()
-        used[bi] = true
-        let it = out[bi]
-        top.push(RunnerItem {
-            kind: it.kind.clone(), id: it.id.clone(), name: it.name.clone(),
-            subtitle: it.subtitle.clone(), icon: it.icon.clone(),
-            icon_png_path: it.icon_png_path.clone(),
-            exec_cmd: it.exec_cmd.clone(), terminal: it.terminal, pinned: it.pinned, score: it.score,
-        })
-        picked += 1u64
+    // Sort descending by score in place and cap to top 24
+    out.sort_by_key { it => 1000000 - it.score }
+    if out.len() > 24u64 {
+        out.truncate(24u64)
     }
-    top
+    out
 }
 
 // ---- Views: Clipboard/Emoji, Runner, System Menu ----
 
-pub fn clipboard_window_size() -> (f32, f32) { (580.0, 660.0) }
-pub fn runner_window_size() -> (f32, f32) { (580.0, 480.0) }
-pub fn menu_window_size() -> (f32, f32) { (704.0, 502.0) }
+priv fn clipboard_window_size() -> (f32, f32) { (580.0, 660.0) }
+priv fn runner_window_size() -> (f32, f32) { (580.0, 480.0) }
+priv fn menu_window_size() -> (f32, f32) { (704.0, 502.0) }
 
 priv fn menu_thumb_id(s: OverlayUiState, path: str) -> Option<ui.ImageId> {
     if path.len() == 0u64 { return .None }
-    let i: u64 = 0u64
-    let n = if s.menu_thumb_paths.len() < s.menu_thumb_imgs.len() { s.menu_thumb_paths.len() } else { s.menu_thumb_imgs.len() }
-    while i < n {
-        if s.menu_thumb_paths[i] == path {
-            return .Some(s.menu_thumb_imgs[i])
-        }
-        i += 1u64
+    match s.menu_thumb_map.get_view_str(path) {
+        .Some(e) => e.img,
+        .None => .None,
     }
-    .None
 }
 
 priv fn wrap_preview_lines(text: str, max_chars: u64, max_lines: u64) -> Vec<str> {
     let out: Vec<str> = []
+    if max_chars == 0u64 || max_lines == 0u64 { return out }
     let pos: u64 = 0u64
     let n = text.len()
     while pos < n && out.len() < max_lines {
         let line_end = pos
         while line_end < n && text.byte(line_end) != 10u8 { line_end += 1u64 }
-        let seg = text[pos..line_end]
+        let seg: view str = text[pos..line_end]
         pos = if line_end < n { line_end + 1u64 } else { n }
         if seg.len() == 0u64 {
             out.push("")
@@ -660,17 +681,15 @@ priv fn wrap_preview_lines(text: str, max_chars: u64, max_lines: u64) -> Vec<str
         }
         let s_pos: u64 = 0u64
         while s_pos < seg.len() && out.len() < max_lines {
-            let take = s_pos + max_chars
-            let chunk_end = if take >= seg.len() { seg.len() } else { take }
-            // Keep UTF-8 boundary intact
-            while chunk_end > s_pos && chunk_end < seg.len() && (seg.byte(chunk_end) & 0xC0u8) == 0x80u8 {
-                chunk_end -= 1u64
+            let chunk_end = s_pos
+            let chars: u64 = 0u64
+            while chunk_end < seg.len() && chars < max_chars {
+                let d = std.text.decode_char(seg, chunk_end)
+                chunk_end += d.len
+                chars += 1u64
             }
-            if chunk_end == s_pos {
-                chunk_end = s_pos + 1u64
-                while chunk_end < seg.len() && (seg.byte(chunk_end) & 0xC0u8) == 0x80u8 { chunk_end += 1u64 }
-            }
-            out.push(seg[s_pos..chunk_end].clone())
+            let piece: view str = seg[s_pos..chunk_end]
+            out.push(piece.to_owned())
             s_pos = chunk_end
         }
     }
@@ -678,28 +697,20 @@ priv fn wrap_preview_lines(text: str, max_chars: u64, max_lines: u64) -> Vec<str
 }
 
 priv fn clip_thumb_lookup(s: OverlayUiState, id: str) -> (Option<ui.ImageId>, f32, f32) {
-    let i: u64 = 0u64
-    while i < s.clip_thumb_ids.len() && i < s.clip_thumb_imgs.len() && i < s.clip_thumb_w.len() && i < s.clip_thumb_h.len() {
-        if s.clip_thumb_ids[i] == id {
-            return (s.clip_thumb_imgs[i], s.clip_thumb_w[i], s.clip_thumb_h[i])
-        }
-        i += 1u64
+    match s.clip_thumb_map.get_view_str(id) {
+        .Some(e) => (e.img, e.w, e.h),
+        .None => (.None, 0.0, 0.0),
     }
-    (.None, 0.0, 0.0)
 }
 
 priv fn emoji_img_lookup(s: OverlayUiState, glyph: str) -> Option<ui.ImageId> {
-    let i: u64 = 0u64
-    while i < s.emoji_img_glyphs.len() && i < s.emoji_imgs.len() {
-        if s.emoji_img_glyphs[i] == glyph {
-            return s.emoji_imgs[i]
-        }
-        i += 1u64
+    match s.emoji_img_map.get_view_str(glyph) {
+        .Some(e) => e.img,
+        .None => .None,
     }
-    .None
 }
 
-pub fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
+priv fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
     let card_st = v.style(ui.Style {
         pad: ui.Insets.all(14.0),
@@ -897,22 +908,17 @@ pub fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
 
 priv fn runner_icon_id(s: OverlayUiState, path: str) -> Option<ui.ImageId> {
     if path.len() == 0u64 { return .None }
-    let i: u64 = 0u64
-    let n = if s.runner_icon_paths.len() < s.runner_icon_imgs.len() { s.runner_icon_paths.len() } else { s.runner_icon_imgs.len() }
-    while i < n {
-        if s.runner_icon_paths[i] == path {
-            return .Some(s.runner_icon_imgs[i])
-        }
-        i += 1u64
+    match s.runner_icon_map.get_view_str(path) {
+        .Some(e) => e.img,
+        .None => .None,
     }
-    .None
 }
 
-pub fn runner_is_start_menu(window_mode: bool, query: str) -> bool {
-    window_mode && query.trim().len() == 0u64
+priv fn runner_is_start_menu(window_mode: bool, query: str) -> bool {
+    window_mode && query.trim_view().len() == 0u64
 }
 
-pub fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
+priv fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
     let card_st = v.style(ui.Style {
         pad: ui.Insets.all(14.0),
@@ -985,7 +991,7 @@ pub fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
                                                 },
                                                 .None => {
                                                     let fb_st = v.style(theme.text_style(if hot { p.accent } else { p.fg }, 20.0, true))
-                                                    let letter = if app.name.len() > 0u64 { app.name[0u64..1u64].clone() } else { "?" }
+                                                    let letter = first_utf8_char(app.name)
                                                     v.text("fb", letter, fb_st)
                                                 },
                                             }
@@ -1055,7 +1061,8 @@ pub fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
                                                     v.image("im", ui.Size { w: 22.0, h: 22.0 }, img_id)
                                                 },
                                                 .None => {
-                                                    v.text("ic", it.icon.clone(), v.style(theme.icon_style(ic_col, 17.0)))
+                                                    let fb_ic = if it.kind == "app" { "󰀻" } else { it.icon }
+                                                    v.text("ic", fb_ic, v.style(theme.icon_style(ic_col, 17.0)))
                                                 },
                                             }
                                         }
@@ -1080,7 +1087,7 @@ pub fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
+priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
     let card_st = v.style(ui.Style {
         pad: ui.Insets.all(14.0),
@@ -1312,7 +1319,7 @@ pub fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
                         let bp_id_tog = bp.id.clone()
                         v.row("bp_${bp.id}", ui.Box { style: row_st, w: .Fill, h: .Fixed(30.0), gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
                             v.row("bp_g", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                                v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                                v.on_drag({ ev: ui.DragEvent =>
                                     match ev.kind {
                                         .Start => .Some(Msg.BarPanelDragStart { id: bp_id_drag.clone() }),
                                         .Move => .Some(Msg.BarPanelDragMove { id: bp_id_drag.clone(), dy: ev.y - ev.start_y }),

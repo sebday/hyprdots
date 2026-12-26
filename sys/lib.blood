@@ -69,12 +69,7 @@ pub fn https_get(url: str, bearer: str, timeout_ms: u64, max_bytes: u64) -> Http
     if !url.starts_with("https://") {
         return HttpResponse { ok: false, status: 0, body: "" }
     }
-    let buf: Vec<u8> = Vec.with_capacity<u8>(cap)
-    let i: u64 = 0u64
-    while i < cap {
-        buf.push(0u8)
-        i += 1u64
-    }
+    let buf: Vec<u8> = std.bytes.Bytes.zeroed(cap).into_vec()
     let status_arr: Vec<i32> = [0]
     let ub: [u8] = url
     let bb: [u8] = bearer
@@ -83,16 +78,10 @@ pub fn https_get(url: str, bearer: str, timeout_ms: u64, max_bytes: u64) -> Http
     if n < 0 {
         return HttpResponse { ok: false, status, body: "" }
     }
-    let got = n.to_u64()
-    while buf.len() > got {
-        try {
-            let _ = buf.pop()?
-        } catch {
-            std.NotFound { .. } => break,
-        }
-    }
+    let got_raw = n.to_u64()
+    let got = if got_raw > buf.len() { buf.len() } else { got_raw }
     let decoded: Option<str> = try {
-        .Some(std.bytes.to_str(buf.view_of())?)
+        .Some(std.bytes.to_str(buf.view_of()[0u64..got])?)
     } catch {
         std.Malformed { .. } => .None,
     }

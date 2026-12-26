@@ -53,7 +53,10 @@ cmd_status() {
 
 # Publish current findings without a collector run, so the panel can show accepts immediately.
 cmd_publish() {
-  local def_host="${SECMON_HOST:-$(_evo_env_lookup SECMON_HOST 2>/dev/null || hostname)}"
+  local def_host="${SECMON_HOST:-}"
+  [[ -n "$def_host" ]] || def_host="$(_evo_env_lookup SECMON_HOST 2>/dev/null || true)"
+  [[ -n "$def_host" ]] || def_host="$(evo_secrets_get SECMON_HOST 2>/dev/null || true)"
+  [[ -n "$def_host" ]] || def_host="$(hostname)"
   local host=${1:-$def_host}
   [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { /usr/bin/jq -nc '{ok:false, error:"Invalid secmon host"}'; return 1; }
   if ! timeout 60 ssh -o BatchMode=yes -o ConnectTimeout=5 -- "$host" "secmon publish" >/dev/null 2>&1; then
@@ -65,7 +68,10 @@ cmd_publish() {
 
 # Accept the latest snapshot as the baseline for each named target.
 cmd_accept() {
-  local def_host="${SECMON_HOST:-$(_evo_env_lookup SECMON_HOST 2>/dev/null || hostname)}"
+  local def_host="${SECMON_HOST:-}"
+  [[ -n "$def_host" ]] || def_host="$(_evo_env_lookup SECMON_HOST 2>/dev/null || true)"
+  [[ -n "$def_host" ]] || def_host="$(evo_secrets_get SECMON_HOST 2>/dev/null || true)"
+  [[ -n "$def_host" ]] || def_host="$(hostname)"
   local host=${1:-$def_host} t failed=()
   shift || true
   [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { /usr/bin/jq -nc '{ok:false, error:"Invalid secmon host"}'; return 1; }

@@ -40,7 +40,7 @@ priv fn draw_steam_popout(mut v: ui.View<Msg>, s: BarState) {
                 let aid = g.appid.clone()
                 let cov_opt: Option<ui.ImageId> = if gi < s.steam_imgs.len() { s.steam_imgs[gi] } else { .None }
                 let when_s = format_last_played(g.last_played, s.now_sec)
-                v.row("g_${gi}", ui.Box { style: game_row_st, w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row_at("g_", gi, ui.Box { style: game_row_st, w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center, justify: .SpaceBetween }) { mut v =>
                     v.on_click(Msg.LaunchSteamGame { appid: aid })
                     v.row("gl", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center }) { mut v =>
                         v.col("cov", ui.Box { style: cover_frame, w: .Fixed(84.0), h: .Fixed(84.0), align: .Center, justify: .Center }) { mut v =>
@@ -70,7 +70,8 @@ priv fn draw_steam_popout(mut v: ui.View<Msg>, s: BarState) {
 
 priv fn draw_watch_row(
     mut v: ui.View<Msg>,
-    key: str,
+    key_prefix: str,
+    key_ix: u64,
     title: str,
     trailing: str,
     thumb_opt: Option<ui.ImageId>,
@@ -81,7 +82,7 @@ priv fn draw_watch_row(
     name_st: ui.StyleId,
     sub_st: ui.StyleId,
 ) {
-    v.row(key, ui.Box { style: row_st, w: .Fill, h: .Hug, gap: theme.SPACE_MD, justify: .SpaceBetween, align: .Center }) { mut v =>
+    v.row_at(key_prefix, key_ix, ui.Box { style: row_st, w: .Fill, h: .Hug, gap: theme.SPACE_MD, justify: .SpaceBetween, align: .Center }) { mut v =>
         v.on_click(move click_msg)
         v.col("th", ui.Box { style: thumb_st, w: .Fixed(56.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
             match thumb_opt {
@@ -166,7 +167,7 @@ priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
                     while fi < s.watch.films.len() {
                         let f = s.watch.films[fi]
                         let th: Option<ui.ImageId> = if fi < s.watch_imgs.len() { s.watch_imgs[fi] } else { .None }
-                        draw_watch_row(mut v, "fm_${fi}", theme.truncate_utf8(f.name, 22u64), "▶", th, Msg.WatchPlayFile { path: f.path.clone() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
+                        draw_watch_row(mut v, "fm_", fi, theme.truncate_utf8(f.name, 22u64), "▶", th, Msg.WatchPlayFile { path: f.path.clone() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
                         fi += 1u64
                     }
                 }
@@ -180,7 +181,7 @@ priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
                     while ei < season.episodes.len() {
                         let ep = season.episodes[ei]
                         let th: Option<ui.ImageId> = if ei < s.watch_imgs.len() { s.watch_imgs[ei] } else { .None }
-                        draw_watch_row(mut v, "ep_${ei}", theme.truncate_utf8(ep.name, 22u64), "▶", th, Msg.WatchPlayFile { path: ep.path.clone() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
+                        draw_watch_row(mut v, "ep_", ei, theme.truncate_utf8(ep.name, 22u64), "▶", th, Msg.WatchPlayFile { path: ep.path.clone() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
                         ei += 1u64
                     }
                 }
@@ -190,7 +191,7 @@ priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
                     while si < show.seasons.len() {
                         let se = show.seasons[si]
                         let th: Option<ui.ImageId> = if si < s.watch_imgs.len() { s.watch_imgs[si] } else { .None }
-                        draw_watch_row(mut v, "se_${si}", se.name.clone(), "${se.episodes.len()} eps", th, Msg.WatchSelectSeason { idx: si.to_i64() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
+                        draw_watch_row(mut v, "se_", si, se.name.clone(), "${se.episodes.len()} eps", th, Msg.WatchSelectSeason { idx: si.to_i64() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
                         si += 1u64
                     }
                 }
@@ -206,7 +207,7 @@ priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
                         let scnt = sh.seasons.len()
                         let tag = if scnt == 1u64 { "1s" } else { "${scnt}s" }
                         let th: Option<ui.ImageId> = if si < s.watch_imgs.len() { s.watch_imgs[si] } else { .None }
-                        draw_watch_row(mut v, "sh_${si}", theme.truncate_utf8(sh.name, 20u64), tag, th, Msg.WatchSelectShow { idx: si.to_i64() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
+                        draw_watch_row(mut v, "sh_", si, theme.truncate_utf8(sh.name, 20u64), tag, th, Msg.WatchSelectShow { idx: si.to_i64() }, row_st, thumb_st, ph_ico_st, name_st, sub_st)
                         si += 1u64
                     }
                 }
@@ -341,7 +342,7 @@ priv fn draw_now_playing_popout(mut v: ui.View<Msg>, s: BarState) {
                 let r_label = theme.truncate_utf8(r_label_raw, 30u64)
                 let r_album = theme.truncate_utf8(row.album, 32u64)
                 let thumb_opt: Option<ui.ImageId> = if hi < s.hist_imgs.len() { s.hist_imgs[hi] } else { .None }
-                v.row("hr_${hi}", ui.Box { style: row_hover_st, w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row_at("hr_", hi, ui.Box { style: row_hover_st, w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center, justify: .SpaceBetween }) { mut v =>
                     if r_path.len() > 0u64 {
                         v.on_click(Msg.PlayTrack { path: r_path })
                     }

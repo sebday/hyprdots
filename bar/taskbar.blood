@@ -43,23 +43,24 @@ pub fn ascii_lower_str(s: str) -> str {
         }
         i += 1u64
     }
-    try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => s.clone() }
+    try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "" }
 }
 
 pub fn normalize_window_addr(addr: str) -> str {
-    let t = addr.trim()
+    let t = addr.trim_view()
     if t.len() == 0u64 { return "" }
-    if t.starts_with("0x") || t.starts_with("0X") { return t.clone() }
+    if t.starts_with("0x") || t.starts_with("0X") { return t.to_owned() }
     "0x${t}"
 }
 
 priv fn strip_desktop_ext(s: str) -> str {
-    let t = s.trim()
+    let t = s.trim_view()
     let lo = ascii_lower_str(t)
     if lo.ends_with(".desktop") && t.len() > 8u64 {
-        return t[0u64..t.len() - 8u64].clone()
+        let stem: view str = t[0u64..t.len() - 8u64]
+        return stem.to_owned()
     }
-    t.clone()
+    t.to_owned()
 }
 
 priv fn clean_exec_field_codes(raw: str) -> str {
@@ -79,28 +80,26 @@ priv fn clean_exec_field_codes(raw: str) -> str {
         i += 1u64
     }
     let s = try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "" }
-    s.trim().clone()
+    s.trim_view().to_owned()
 }
 
 pub fn parse_pins_json(raw: str) -> Vec<str> {
     let out: Vec<str> = []
-    let trimmed = raw.trim()
+    let trimmed = raw.trim_view()
     if trimmed.len() == 0u64 { return out }
-    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    let d = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    let doc = d.root()
     if !doc.is_array() { return out }
-    let i: u64 = 0u64
-    while i < doc.len() && out.len() < 16u64 {
-        match doc.at_view(i) {
-            .Some(v) => match v.as_str() {
-                .Some(s) => {
-                    let clean = config.plain_text(s, 120u64)
-                    if clean.len() > 0u64 { out.push(clean) }
-                },
-                .None => {},
+    let it = doc.elems()
+    while it.next(doc) is .Some(v) {
+        if out.len() >= 16u64 { break }
+        match v.as_str() {
+            .Some(s) => {
+                let clean = config.plain_text(s, 120u64)
+                if clean.len() > 0u64 { out.push(clean) }
             },
             .None => {},
         }
-        i += 1u64
     }
     out
 }
@@ -121,7 +120,8 @@ pub fn parse_desktop_entry_lite(id: str, text: str) -> Option<DesktopEntryLite> 
     while pos < n {
         let end = pos
         while end < n && text.byte(end) != 10u8 { end += 1u64 }
-        let line = text[pos..end].trim()
+        let line_s: view str = text[pos..end]
+        let line = line_s.trim_view()
         pos = if end < n { end + 1u64 } else { n }
         if line.len() == 0u64 || line.byte(0u64) == 35u8 { continue }
         if line.byte(0u64) == 91u8 {
@@ -134,9 +134,11 @@ pub fn parse_desktop_entry_lite(id: str, text: str) -> Option<DesktopEntryLite> 
         }
         if !in_entry { continue }
         let eq = try { line.find("=")? } catch { std.NotFound { .. } => continue }
-        let key = line[0u64..eq].trim()
-        let val = line[eq + 1u64..line.len()].trim()
-        if key == "Type" { typ = val.clone() }
+        let key_s: view str = line[0u64..eq]
+        let key = key_s.trim_view()
+        let val_s: view str = line[eq + 1u64..line.len()]
+        let val = val_s.trim_view()
+        if key == "Type" { typ = val.to_owned() }
         else if key == "Name" && name.len() == 0u64 { name = config.plain_text(val, 96u64) }
         else if key == "StartupWMClass" && wm_class.len() == 0u64 { wm_class = config.plain_text(val, 96u64) }
         else if key == "Exec" && exec_cmd.len() == 0u64 { exec_cmd = clean_exec_field_codes(val) }
@@ -160,21 +162,111 @@ pub fn parse_desktop_entry_lite(id: str, text: str) -> Option<DesktopEntryLite> 
     })
 }
 
+/// Parses `dock/index.json` once into a `Map<str, str>` (`icon_name -> full_path`).
+pub fn parse_dock_icon_index(idx_raw: str, cache_dir: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new<str, str>()
+    if cache_dir.len() == 0u64 { return out }
+    let trimmed = idx_raw.trim_view()
+    if trimmed.len() == 0u64 { return out }
+    let d = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return out }
+    let root = d.root()
+    if !root.is_object() { return out }
+    let it = root.fields()
+    while it.next(root) is .Some(f) {
+        match f.value.as_str() {
+            .Some(v) => {
+                if v.len() > 0u64 {
+                    let k = f.key_str()
+                    if k.len() > 0u64 {
+                        out.insert(k, "${cache_dir}/${v}")
+                    }
+                }
+            },
+            .None => {},
+        }
+    }
+    out
+}
+
+pub fn lookup_dock_icon_map(dock_map: Map<str, str>, icon_name: str) -> str {
+    let nm = icon_name.trim_view()
+    if nm.len() == 0u64 { return "" }
+    match dock_map.get_view_str(nm) {
+        .Some(v) => return v.to_owned(),
+        .None => {},
+    }
+    let lo = ascii_lower_str(nm)
+    match dock_map.get_view_str(lo) {
+        .Some(v) => v.to_owned(),
+        .None => "",
+    }
+}
+
 pub fn lookup_dock_icon_index(idx_raw: str, cache_dir: str, icon_name: str) -> str {
     if icon_name.len() == 0u64 || cache_dir.len() == 0u64 { return "" }
-    let trimmed = idx_raw.trim()
+    let trimmed = idx_raw.trim_view()
     if trimmed.len() == 0u64 { return "" }
-    let doc = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return "" }
+    let d = try { std.json.Doc.parse(trimmed)? } catch { std.json.Bad { .. } => return "" }
+    let doc = d.root()
     if !doc.is_object() { return "" }
     let v = j_str(doc, icon_name)
     if v.len() > 0u64 { "${cache_dir}/${v}" } else { "" }
 }
 
-pub fn resolve_taskbar_pins(
+/// Precomputes an O(1) `lower_class -> icon_path` map from pins, `.desktop` apps, and `dock/index.json`.
+pub fn build_taskbar_icon_map(
+    apps: Vec<DesktopEntryLite>,
+    pins: Vec<TaskbarPin>,
+    dock_map: Map<str, str>,
+) -> Map<str, str> {
+    let out: Map<str, str> = Map.new<str, str>()
+    // 1. Lowest priority: direct dock icon cache entries
+    dock_map.for_each { k, v =>
+        let klo = ascii_lower_str(k)
+        if klo.len() > 0u64 && v.len() > 0u64 {
+            out.insert(klo, v.clone())
+        }
+    }
+    // 2. Scanned .desktop entries (Name / id / StartupWMClass)
+    let ai: u64 = 0u64
+    while ai < apps.len() {
+        let a = apps[ai]
+        let resolved = if a.icon_path.len() > 0u64 {
+            a.icon_path.clone()
+        } else {
+            lookup_dock_icon_map(dock_map, a.icon)
+        }
+        if resolved.len() > 0u64 {
+            let aname = ascii_lower_str(a.name)
+            let aid = ascii_lower_str(strip_desktop_ext(a.id))
+            let awm = ascii_lower_str(a.wm_class)
+            if aname.len() > 0u64 { out.insert(aname, resolved.clone()) }
+            if aid.len() > 0u64 { out.insert(aid, resolved.clone()) }
+            if awm.len() > 0u64 { out.insert(awm, resolved) }
+        }
+        ai += 1u64
+    }
+    // 3. Highest priority: pinned dock apps
+    let pi: u64 = 0u64
+    while pi < pins.len() {
+        let p = pins[pi]
+        if p.icon_path.len() > 0u64 {
+            let pname = ascii_lower_str(p.name)
+            let pid = ascii_lower_str(strip_desktop_ext(p.id))
+            let pcls = ascii_lower_str(p.app_class)
+            if pname.len() > 0u64 { out.insert(pname, p.icon_path.clone()) }
+            if pid.len() > 0u64 { out.insert(pid, p.icon_path.clone()) }
+            if pcls.len() > 0u64 { out.insert(pcls, p.icon_path.clone()) }
+        }
+        pi += 1u64
+    }
+    out
+}
+
+pub fn resolve_taskbar_pins_with_map(
     pins: Vec<str>,
     apps: Vec<DesktopEntryLite>,
-    dock_idx_raw: str,
-    dock_cache: str,
+    dock_map: Map<str, str>,
 ) -> Vec<TaskbarPin> {
     let out: Vec<TaskbarPin> = []
     let pi: u64 = 0u64
@@ -200,7 +292,7 @@ pub fn resolve_taskbar_pins(
             let ipath = if src.icon_path.len() > 0u64 {
                 src.icon_path.clone()
             } else {
-                lookup_dock_icon_index(dock_idx_raw, dock_cache, src.icon)
+                lookup_dock_icon_map(dock_map, src.icon)
             }
             let cls = if src.wm_class.len() > 0u64 { src.wm_class.clone() } else { src.id.clone() }
             out.push(TaskbarPin {
@@ -218,6 +310,42 @@ pub fn resolve_taskbar_pins(
     out
 }
 
+pub fn resolve_taskbar_pins(
+    pins: Vec<str>,
+    apps: Vec<DesktopEntryLite>,
+    dock_idx_raw: str,
+    dock_cache: str,
+) -> Vec<TaskbarPin> {
+    let dock_map = parse_dock_icon_index(dock_idx_raw, dock_cache)
+    resolve_taskbar_pins_with_map(pins, apps, dock_map)
+}
+
+pub fn find_icon_for_class_cached(
+    app_class: str,
+    icon_map: Map<str, str>,
+    apps: Vec<DesktopEntryLite>,
+) -> str {
+    let cls_lo = ascii_lower_str(app_class.trim_view())
+    if cls_lo.len() == 0u64 { return "" }
+    match icon_map.get_view_str(cls_lo) {
+        .Some(p) => return p.to_owned(),
+        .None => {},
+    }
+    // Substring fallback against pre-resolved .desktop entries (no JSON parsing)
+    let ai: u64 = 0u64
+    while ai < apps.len() {
+        let a = apps[ai]
+        if a.icon_path.len() > 0u64 {
+            let aid = ascii_lower_str(strip_desktop_ext(a.id))
+            if aid.len() > 0u64 && (aid.contains(cls_lo) || cls_lo.contains(aid)) {
+                return a.icon_path.clone()
+            }
+        }
+        ai += 1u64
+    }
+    ""
+}
+
 pub fn find_icon_for_class(
     app_class: str,
     apps: Vec<DesktopEntryLite>,
@@ -225,51 +353,83 @@ pub fn find_icon_for_class(
     dock_idx_raw: str,
     dock_cache: str,
 ) -> str {
-    let cls_lo = ascii_lower_str(app_class.trim())
-    if cls_lo.len() == 0u64 { return "" }
+    let dock_map = parse_dock_icon_index(dock_idx_raw, dock_cache)
+    let icon_map = build_taskbar_icon_map(apps, pins, dock_map)
+    find_icon_for_class_cached(app_class, icon_map, apps)
+}
 
-    // 1. Check pinned apps first (fast path)
-    let pi: u64 = 0u64
-    while pi < pins.len() {
-        let p = pins[pi]
-        let pid = ascii_lower_str(strip_desktop_ext(p.id))
-        let pcls = ascii_lower_str(p.app_class)
-        let pname = ascii_lower_str(p.name)
-        if p.icon_path.len() > 0u64 && (pcls == cls_lo || pid == cls_lo || pname == cls_lo) {
-            return p.icon_path.clone()
+/// Parses `hyprctl -j clients` + `hyprctl -j activewindow` using a precomputed O(1) `icon_map`.
+pub fn parse_hypr_taskbar_windows_cached(
+    clients_raw: str,
+    active_raw: str,
+    icon_map: Map<str, str>,
+    apps: Vec<DesktopEntryLite>,
+) -> Vec<TaskbarWindow> {
+    let out: Vec<TaskbarWindow> = []
+    let active_addr = ""
+    let at = active_raw.trim_view()
+    if at.len() > 0u64 {
+        let a_opt: Option<std.json.Doc> = try { .Some(std.json.Doc.parse(at)?) } catch { std.json.Bad { .. } => .None }
+        match a_opt {
+            .Some(ad) => {
+                let adoc = ad.root()
+                if adoc.is_object() {
+                    active_addr = normalize_window_addr(j_str(adoc, "address"))
+                }
+            },
+            .None => {},
         }
-        pi += 1u64
     }
 
-    // 2. Match scanned .desktop entries (StartupWMClass / id / Name)
-    let partial_path = ""
-    let ai: u64 = 0u64
-    while ai < apps.len() {
-        let a = apps[ai]
-        let aid = ascii_lower_str(strip_desktop_ext(a.id))
-        let awm = ascii_lower_str(a.wm_class)
-        let aname = ascii_lower_str(a.name)
-        let resolved = if a.icon_path.len() > 0u64 {
-            a.icon_path.clone()
+    let ct = clients_raw.trim_view()
+    if ct.len() == 0u64 { return out }
+    let cd = try { std.json.Doc.parse(ct)? } catch { std.json.Bad { .. } => return out }
+    let arr = cd.root()
+    if !arr.is_array() { return out }
+
+    let it = arr.elems()
+    while it.next(arr) is .Some(c) {
+        if out.len() >= 48u64 { break }
+        let mapped = match c.get("mapped") {
+            .Some(v) => v.as_bool() ?? true,
+            .None => true,
+        }
+        if !mapped { continue }
+        let addr = normalize_window_addr(j_str(c, "address"))
+        let cls_a = config.plain_text(j_str(c, "class"), 64u64)
+        let cls = if cls_a.len() > 0u64 { cls_a } else { config.plain_text(j_str(c, "initialClass"), 64u64) }
+        if addr.len() == 0u64 || cls == "org.quickshell" || cls == "evo-bar" || cls == "evo-popout" {
+            continue
+        }
+        let ws_name = match c.get("workspace") {
+            .Some(w) => j_str(w, "name"),
+            .None => "",
+        }
+        // Ignore non-minimized scratchpad special workspaces (e.g. special:qconsole)
+        if ws_name.starts_with("special:") && ws_name != "special:minimized" {
+            continue
+        }
+        let minimized = ws_name == "special:minimized"
+        let focused = !minimized && active_addr.len() > 0u64 && addr == active_addr
+        let raw_title = config.plain_text(j_str(c, "title"), 96u64)
+        let title = if raw_title.len() > 0u64 {
+            raw_title
+        } else if cls.len() > 0u64 {
+            cls.clone()
         } else {
-            lookup_dock_icon_index(dock_idx_raw, dock_cache, a.icon)
+            "Window"
         }
-        if resolved.len() > 0u64 {
-            if awm == cls_lo || aid == cls_lo || aname == cls_lo {
-                return resolved
-            }
-            if partial_path.len() == 0u64 && (aid.contains(cls_lo) || cls_lo.contains(aid)) {
-                partial_path = resolved
-            }
-        }
-        ai += 1u64
+        let icon_path = find_icon_for_class_cached(cls, icon_map, apps)
+        out.push(TaskbarWindow {
+            address: addr,
+            app_class: cls,
+            title,
+            icon_path,
+            minimized,
+            focused,
+        })
     }
-    if partial_path.len() > 0u64 { return partial_path }
-
-    // 3. Direct lookup in dock icon cache index
-    let direct = lookup_dock_icon_index(dock_idx_raw, dock_cache, app_class.trim())
-    if direct.len() > 0u64 { return direct }
-    lookup_dock_icon_index(dock_idx_raw, dock_cache, cls_lo)
+    out
 }
 
 /// Parses `hyprctl -j clients` + `hyprctl -j activewindow` into raw `TaskbarWindow` rows.
@@ -281,115 +441,45 @@ pub fn parse_hypr_taskbar_windows(
     dock_idx_raw: str,
     dock_cache: str,
 ) -> Vec<TaskbarWindow> {
-    let out: Vec<TaskbarWindow> = []
-    let active_addr = ""
-    let at = active_raw.trim()
-    if at.len() > 0u64 {
-        let a_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(at)?) } catch { std.json.Bad { .. } => .None }
-        match move a_opt {
-            .Some(adoc) => {
-                if adoc.is_object() {
-                    active_addr = normalize_window_addr(j_str(adoc, "address"))
-                }
-            },
-            .None => {},
-        }
-    }
-
-    let ct = clients_raw.trim()
-    if ct.len() == 0u64 { return out }
-    let arr = try { std.json.Value.parse(ct)? } catch { std.json.Bad { .. } => return out }
-    if !arr.is_array() { return out }
-
-    let i: u64 = 0u64
-    while i < arr.len() && out.len() < 48u64 {
-        match arr.at_view(i) {
-            .Some(c) => {
-                let mapped = match c.get_view("mapped") {
-                    .Some(v) => v.as_bool() ?? true,
-                    .None => true,
-                }
-                if !mapped {
-                    i += 1u64
-                    continue
-                }
-                let addr = normalize_window_addr(j_str(c, "address"))
-                let cls_a = config.plain_text(j_str(c, "class"), 64u64)
-                let cls = if cls_a.len() > 0u64 { cls_a } else { config.plain_text(j_str(c, "initialClass"), 64u64) }
-                if addr.len() == 0u64 || cls == "org.quickshell" || cls == "evo-bar" || cls == "evo-popout" {
-                    i += 1u64
-                    continue
-                }
-                let ws_name = match c.get_view("workspace") {
-                    .Some(w) => j_str(w, "name"),
-                    .None => "",
-                }
-                // Ignore non-minimized scratchpad special workspaces (e.g. special:qconsole)
-                if ws_name.starts_with("special:") && ws_name != "special:minimized" {
-                    i += 1u64
-                    continue
-                }
-                let minimized = ws_name == "special:minimized"
-                let focused = !minimized && active_addr.len() > 0u64 && addr == active_addr
-                let raw_title = config.plain_text(j_str(c, "title"), 96u64)
-                let title = if raw_title.len() > 0u64 {
-                    raw_title
-                } else if cls.len() > 0u64 {
-                    cls.clone()
-                } else {
-                    "Window"
-                }
-                let icon_path = find_icon_for_class(cls, apps, pins, dock_idx_raw, dock_cache)
-                out.push(TaskbarWindow {
-                    address: addr,
-                    app_class: cls,
-                    title,
-                    icon_path,
-                    minimized,
-                    focused,
-                })
-            },
-            .None => {},
-        }
-        i += 1u64
-    }
-    out
+    let dock_map = parse_dock_icon_index(dock_idx_raw, dock_cache)
+    let icon_map = build_taskbar_icon_map(apps, pins, dock_map)
+    parse_hypr_taskbar_windows_cached(clients_raw, active_raw, icon_map, apps)
 }
 
-/// Reconciles `next` windows into `prev` while preserving user/drag order.
+/// Reconciles `next` windows into `prev` while preserving user/drag order in O(N).
 /// Existing windows update in place (title, icon, minimized, focused); closed windows
 /// are removed; newly opened windows append to the end.
 pub fn reconcile_taskbar_windows(
     prev: Vec<TaskbarWindow>,
     next: Vec<TaskbarWindow>,
 ) -> Vec<TaskbarWindow> {
-    let out: Vec<TaskbarWindow> = []
+    let n = next.len()
+    let idx_by_addr: Map<str, u64> = Map.with_capacity<str, u64>(n)
+    let used: Vec<bool> = Vec.with_capacity<bool>(n)
+    let ni: u64 = 0u64
+    while ni < n {
+        idx_by_addr.insert(next[ni].address.clone(), ni)
+        used.push(false)
+        ni += 1u64
+    }
+    let out: Vec<TaskbarWindow> = Vec.with_capacity<TaskbarWindow>(n)
     let pi: u64 = 0u64
     while pi < prev.len() {
-        let paddr = prev[pi].address
-        let ni: u64 = 0u64
-        while ni < next.len() {
-            if next[ni].address == paddr {
-                out.push(next[ni].clone())
-                break
-            }
-            ni += 1u64
+        match idx_by_addr.get_view_str(prev[pi].address) {
+            .Some(idx_v) => {
+                let idx = idx_v.to_owned()
+                if idx < n && !used[idx] {
+                    used[idx] = true
+                    out.push(next[idx].clone())
+                }
+            },
+            .None => {},
         }
         pi += 1u64
     }
-    let ni: u64 = 0u64
-    while ni < next.len() {
-        let naddr = next[ni].address
-        let seen = false
-        let oi: u64 = 0u64
-        while oi < out.len() {
-            if out[oi].address == naddr {
-                seen = true
-                break
-            }
-            oi += 1u64
-        }
-        if !seen {
+    ni = 0u64
+    while ni < n {
+        if !used[ni] {
             out.push(next[ni].clone())
         }
         ni += 1u64
@@ -397,7 +487,7 @@ pub fn reconcile_taskbar_windows(
     out
 }
 
-/// Moves the window with `address` to `target_idx` in place (clamped to valid range).
+/// Moves the window with `address` to `target_idx` in place (clamped to valid range, zero clones).
 pub fn reorder_taskbar_window(
     mut wins: Vec<TaskbarWindow>,
     address: str,
@@ -417,21 +507,18 @@ pub fn reorder_taskbar_window(
     let cur = cur_i.to_u64()
     let dst = if target_idx >= wins.len() { wins.len() - 1u64 } else { target_idx }
     if cur == dst { return false }
-    let item = wins[cur].clone()
     if cur < dst {
         let k = cur
         while k < dst {
-            wins[k] = wins[k + 1u64].clone()
+            wins.swap(k, k + 1u64)
             k += 1u64
         }
-        wins[dst] = item
     } else {
         let k = cur
         while k > dst {
-            wins[k] = wins[k - 1u64].clone()
+            wins.swap(k, k - 1u64)
             k -= 1u64
         }
-        wins[dst] = item
     }
     true
 }
@@ -492,7 +579,7 @@ pub fn decode_icon_rgba(bytes: [u8], size_px: u32) -> Option<Vec<u8>> {
 
 // ---- Disk & Icon Resolution Helpers (for LiveBarFeed) ----
 
-priv fn scan_desktop_dir_lite(dir: str, mut apps: Vec<DesktopEntryLite>) needs { std.sys.Fs } {
+priv fn scan_desktop_dir_lite(dir: str, mut apps: Vec<DesktopEntryLite>, mut seen: Set<str>) needs { std.sys.Fs } {
     let entries: Vec<std.sys.DirEntry> = try {
         std.sys.Fs.list(dir)?
     } catch {
@@ -502,43 +589,40 @@ priv fn scan_desktop_dir_lite(dir: str, mut apps: Vec<DesktopEntryLite>) needs {
     while i < entries.len() {
         let name = entries[i].name.clone()
         if name.ends_with(".desktop") {
-            let full = "${dir}/${name}"
-            let txt: Option<str> = try { .Some(std.sys.Fs.read_text(full)?) } catch { _ => .None }
-            match txt {
-                .Some(content) => {
-                    let id = strip_desktop_ext(name)
-                    let exists = false
-                    let j: u64 = 0u64
-                    while j < apps.len() {
-                        if apps[j].id == id { exists = true; break }
-                        j += 1u64
-                    }
-                    if !exists {
-                        match parse_desktop_entry_lite(id, content) {
-                            .Some(app) => apps.push(app),
+            let id = strip_desktop_ext(name)
+            if !seen.contains_str(id) {
+                let full = "${dir}/${name}"
+                let txt: Option<str> = try { .Some(std.sys.Fs.read_text(full)?) } catch { _ => .None }
+                match txt {
+                    .Some(content) => {
+                        match parse_desktop_entry_lite(id.clone(), content) {
+                            .Some(app) => {
+                                let _ = seen.insert(id)
+                                apps.push(app)
+                            },
                             .None => {},
                         }
-                    }
-                },
-                .None => {},
+                    },
+                    .None => {},
+                }
             }
         }
         i += 1u64
     }
 }
 
-priv fn resolve_icon_png_disk(home: str, icon_name: str, dock_idx_raw: str, dock_cache: str, runner_cache: str) -> str needs { std.sys.Fs } {
-    let nm = icon_name.trim()
+priv fn resolve_icon_png_disk(home: str, icon_name: str, dock_map: Map<str, str>, runner_cache: str) -> str needs { std.sys.Fs } {
+    let nm = icon_name.trim_view()
     if nm.len() == 0u64 { return "" }
     if nm.starts_with("/") {
         let lo = ascii_lower_str(nm)
         if (lo.ends_with(".png") || lo.ends_with(".jpg") || lo.ends_with(".jpeg") || lo.ends_with(".webp")) && (std.sys.Fs.exists(nm) ?? false) {
-            return nm.clone()
+            return nm.to_owned()
         }
         return ""
     }
-    // 1. Dock icon cache index (fast path)
-    let from_dock = lookup_dock_icon_index(dock_idx_raw, dock_cache, nm)
+    // 1. Dock icon cache index (O(1) map lookup)
+    let from_dock = lookup_dock_icon_map(dock_map, nm)
     if from_dock.len() > 0u64 && (std.sys.Fs.exists(from_dock) ?? false) {
         return from_dock
     }
@@ -576,50 +660,48 @@ pub fn load_taskbar_assets_disk(
     home: str,
     config_dir: str,
     evoshell_root: str,
-) -> (Vec<DesktopEntryLite>, Vec<TaskbarPin>, str, str) needs { std.sys.Fs } {
+) -> (Vec<DesktopEntryLite>, Vec<TaskbarPin>, Map<str, str>) needs { std.sys.Fs } {
     let apps: Vec<DesktopEntryLite> = []
-    scan_desktop_dir_lite("${home}/.local/share/applications", mut apps)
-    scan_desktop_dir_lite("/usr/share/applications", mut apps)
-    scan_desktop_dir_lite("${home}/.local/share/flatpak/exports/share/applications", mut apps)
-    scan_desktop_dir_lite("/var/lib/flatpak/exports/share/applications", mut apps)
+    let seen: Set<str> = Set.new<str>()
+    scan_desktop_dir_lite("${home}/.local/share/applications", mut apps, mut seen)
+    scan_desktop_dir_lite("/usr/share/applications", mut apps, mut seen)
+    scan_desktop_dir_lite("${home}/.local/share/flatpak/exports/share/applications", mut apps, mut seen)
+    scan_desktop_dir_lite("/var/lib/flatpak/exports/share/applications", mut apps, mut seen)
 
     let dock_cache = "${home}/.cache/evo-icons/dock"
     let runner_cache = "${home}/.cache/evo-icons/runner"
     let dock_idx_raw = try { std.sys.Fs.read_text("${dock_cache}/index.json")? } catch { _ => "" }
+    let dock_map = parse_dock_icon_index(dock_idx_raw, dock_cache)
 
     let i: u64 = 0u64
     while i < apps.len() {
         if apps[i].icon.len() > 0u64 {
-            apps[i].icon_path = resolve_icon_png_disk(home, apps[i].icon, dock_idx_raw, dock_cache, runner_cache)
+            apps[i].icon_path = resolve_icon_png_disk(home, apps[i].icon, dock_map, runner_cache)
         }
         i += 1u64
     }
 
     // Prefer user override `${config_dir}/pins.json`, falling back to `${evoshell_root}/modules/dock/pins.json`
     let user_pins = try { std.sys.Fs.read_text("${config_dir}/pins.json")? } catch { _ => "" }
-    let pins_raw = if user_pins.trim().len() > 0u64 {
+    let pins_raw = if user_pins.trim_view().len() > 0u64 {
         user_pins
     } else {
         try { std.sys.Fs.read_text("${evoshell_root}/modules/dock/pins.json")? } catch { _ => "" }
     }
     let pin_ids = parse_pins_json(pins_raw)
-    let pins = resolve_taskbar_pins(pin_ids, apps, dock_idx_raw, dock_cache)
-    (apps, pins, dock_idx_raw, dock_cache)
+    let pins = resolve_taskbar_pins_with_map(pin_ids, apps, dock_map)
+    let icon_map = build_taskbar_icon_map(apps, pins, dock_map)
+    (apps, pins, icon_map)
 }
 
 // ---- Taskbar View Renderer ----
 
 priv fn lookup_taskbar_tex(s: BarState, path: str) -> Option<ui.ImageId> {
     if path.len() == 0u64 { return .None }
-    let i: u64 = 0u64
-    let n = if s.taskbar_tex_paths.len() < s.taskbar_tex_ids.len() { s.taskbar_tex_paths.len() } else { s.taskbar_tex_ids.len() }
-    while i < n {
-        if s.taskbar_tex_paths[i] == path {
-            return .Some(s.taskbar_tex_ids[i])
-        }
-        i += 1u64
+    match s.taskbar_tex_map.get_view_str(path) {
+        .Some(id_v) => .Some(id_v.to_owned()),
+        .None => .None,
     }
-    .None
 }
 
 pub fn draw_taskbar_left(mut v: ui.View<Msg>, s: BarState, tray_count: u64) {
@@ -671,7 +753,7 @@ pub fn draw_taskbar_left(mut v: ui.View<Msg>, s: BarState, tray_count: u64) {
                     let pin = s.taskbar_pins[pi]
                     let img_opt = lookup_taskbar_tex(s, pin.icon_path)
                     let pidx = pi
-                    v.row("tbp_${pi}", ui.Box { style: pin_st, w: .Fixed(ctrl_h), h: .Fixed(ctrl_h), align: .Center, justify: .Center }) { mut v =>
+                    v.row_at("tbp_", pi, ui.Box { style: pin_st, w: .Fixed(ctrl_h), h: .Fixed(ctrl_h), align: .Center, justify: .Center }) { mut v =>
                         v.on_click(Msg.TaskbarClickPin { idx: pidx })
                         match img_opt {
                             .Some(tid) => {
@@ -728,15 +810,15 @@ pub fn draw_taskbar_left(mut v: ui.View<Msg>, s: BarState, tray_count: u64) {
                     let img_opt = lookup_taskbar_tex(s, w.icon_path)
                     let addr_drag = w.address.clone()
 
-                    v.stack("wt_${wi}", ui.Box { style: tab_st, w: .Fixed(tab_w), h: .Fixed(ctrl_h) }) { mut v =>
-                        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                    v.stack_at("wt_", wi, ui.Box { style: tab_st, w: .Fixed(tab_w), h: .Fixed(ctrl_h) }) { mut v =>
+                        v.on_drag { ev: ui.DragEvent =>
                             match ev.kind {
                                 .Start => .Some(Msg.TaskbarDragStart { address: addr_drag.clone() }),
                                 .Move => .Some(Msg.TaskbarDragMove { address: addr_drag.clone(), dx: ev.x - ev.start_x }),
                                 .End => .Some(Msg.TaskbarDragEnd { address: addr_drag.clone(), dx: ev.x - ev.start_x }),
                                 .Cancel => .Some(Msg.TaskbarDragCancel),
                             }
-                        })
+                        }
                         v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(7.0, 0.0), gap: 6.0, align: .Center }) { mut v =>
                             match img_opt {
                                 .Some(tid) => {

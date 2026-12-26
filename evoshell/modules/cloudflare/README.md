@@ -22,7 +22,7 @@ The bearer token is passed to curl on stdin with `--config -`.
 
 ## Glance
 
-The Dashboard Cloudflare heading opens `https://monitor.day.technology/cloudflare`. Neurons and period spend open the Cloudflare dashboard when `account.id` is cached. Other tiles open the matching monitor Cloudflare sections.
+The Dashboard Cloudflare heading opens `$MONITOR_URL/cloudflare` (when `MONITOR_URL` is configured). Neurons and period spend open the Cloudflare dashboard when `account.id` is cached. Other tiles open the matching monitor Cloudflare sections.
 
 ## IPC
 
@@ -35,4 +35,4 @@ Removing the module does not delete:
 - `pass` entry `apps/cloudflare/read-all`
 - `pass` entry `apps/cloudflare/account-id`
 
-Network: https://monitor.day.technology and https://api.cloudflare.com.
+Network: configured `MONITOR_URL` and https://api.cloudflare.com.

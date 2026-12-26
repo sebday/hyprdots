@@ -1,8 +1,11 @@
 .config/hypr/bin/
+.config/bash/local
 .config/evoshell/environment
 .config/evoshell/modules/commons
+hosts/
 
-evoshell/themes/current/
+evoshell/themes/current
+evoshell/themes/.live/
 evoshell/themes/next/
 evoshell/themes/.build-cache/
 vendor/

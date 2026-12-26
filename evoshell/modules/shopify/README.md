@@ -21,7 +21,7 @@ The window title is Dashboard.
 
 ```json
 "shopify": {
-  "apiUrl": "https://data.day.marketing",
+  "apiUrl": "https://data.example.com",
   "pollIntervalMinutes": 5,
   "timezone": "Europe/London",
   "stores": [
@@ -37,7 +37,7 @@ On each refresh `shopify-status` posts `/v1/sync/today` (1-day Shopify/Ads/GA4, 
 
 Each store shows Revenue, Cost of sales, Sessions, and Ad spend. The chart under those boxes is daily revenue for the last 7 days. DIY is cyan, TGS is blue, and IN is bright green.
 
-Apps, Scraping, AI, and Cloudflare are labelled last 7 days. Apps and Scraping boxes open the matching monitor.day.technology section. The Cloudflare glance reads `~/.cache/evoshell/cloudflare/status.json`.
+Apps, Scraping, AI, and Cloudflare are labelled last 7 days. Apps and Scraping boxes open the matching `MONITOR_URL` section when configured. The Cloudflare glance reads `~/.cache/evoshell/cloudflare/status.json`.
 
 ## Panel
 

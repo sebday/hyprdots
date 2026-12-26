@@ -268,8 +268,8 @@ test "all 9 tray parsers decode realistic payloads and never panic on fuzz input
     assert format_market_date("2026-11-29") == "Nov 29" && format_market_date("2026-12-04") == "Dec 4"
     assert format_signed_pct2(12.9204) == "+12.92%" && format_signed_pct2(-35.0217) == "-35.02%"
     assert format_qty_fixed(9.0422, 2) == "9.04" && format_qty_fixed(0.00737, 3) == "0.007"
-    assert ellipsize_ascii("Command & Conquer™ Remastered Collection", 20u64).ends_with("…")
-    assert ellipsize_ascii("Rufige Kru — Dark Metal (Goldie Mix)", 20u64).ends_with("…")
+    assert theme.truncate_utf8("Command & Conquer™ Remastered Collection", 20u64).ends_with("…")
+    assert theme.truncate_utf8("Rufige Kru — Dark Metal (Goldie Mix)", 20u64).ends_with("…")
 
     // Calendar date/ISO-week/month-step verification
     assert is_leap_year(2024) && !is_leap_year(2026) && days_in_month(2024, 2) == 29 && days_in_month(2026, 2) == 28
@@ -303,6 +303,11 @@ test "all 9 tray parsers decode realistic payloads and never panic on fuzz input
 
     verify.property(.{ name: "tray_parsers_fuzz_safe", seed: 702u64, trials: 180u64 }) { mut t =>
         let raw = t.ascii(140u64)
+        let utf8_raw = "Café日本語\u{1b}[31m${raw}\u{1b}[0m"
+        let _ = strip_ansi(utf8_raw)
+        let _ = format_market_date(utf8_raw)
+        let _ = shorten_home_path("/home/seb/${utf8_raw}", "/home/seb")
+        let _ = is_bt_addr_like(utf8_raw)
         let _ = parse_github_snapshot(raw, raw)
         let _ = parse_steam_snapshot(raw)
         let _ = parse_evosync_snapshot(raw)
@@ -312,9 +317,100 @@ test "all 9 tray parsers decode realistic payloads and never panic on fuzz input
         let _ = parse_bluetooth_devices(raw, raw, raw, raw)
         let _ = parse_open_meteo_weather(raw, wloc)
         let _ = parse_radar_snapshot(raw)
+        let _ = parse_wifi_iwd(raw, utf8_raw, utf8_raw, utf8_raw, "wlan0")
         let v = parse_wpctl_volume(raw)
         v.percent >= 0 && v.percent <= 150
     }
+}
+
+test "regression tests: UTF-8 safety, budget-0 BT check, overflow guards, untruncated paths, and JSON helpers" {
+    // Non-ASCII UTF-8 in strip_ansi, format_market_date, shorten_home_path
+    assert strip_ansi("\u{1b}[1;90mCafé 日本語 ñoño\u{1b}[0m") == "Café 日本語 ñoño"
+    assert format_market_date("2026-éé-éé") == "2026-éé-éé"
+    assert format_market_date("2026-12-04") == "Dec 4"
+    assert shorten_home_path("/home/seb/Projects/café-日本語", "/home/seb") == "~/Projects/café-日本語"
+
+    // @budget(max_heap_allocs: 0) is_bt_addr_like on >23B names (previously trapped heap_budget_exceeded)
+    assert !is_bt_addr_like("Very Long Bluetooth Headphones Model Name 2026")
+    assert is_bt_addr_like("  AA:BB:CC:DD:EE:FF  ")
+    let bt_long = parse_bluetooth_devices(
+        "Device AA:BB:CC:DD:EE:FF Very Long Bluetooth Headphones Model 26\n",
+        "",
+        "Powered: yes\n",
+        "",
+    )
+    assert bt_long.devices.len() == 1u64 && bt_long.devices[0].name == "Very Long Bluetooth Headphones Model 26"
+
+    // Untruncated GitHub repo paths >64 chars
+    let long_path = "/home/seb/Projects/deeply/nested/workspace/directory/structure/my-super-long-repository-name-v2"
+    let gh_long = parse_github_snapshot(
+        "{\"username\":\"sebday\",\"today\":1,\"streak\":1,\"best\":1,\"cells\":[]}",
+        "{\"ok\":true,\"repos\":[{\"name\":\"longrepo\",\"path\":\"${long_path}\",\"branch\":\"main\",\"dirtyCount\":2,\"unpushed\":1}]}",
+    )
+    assert gh_long.dirty_repos.len() == 1u64 && gh_long.dirty_repos[0].path == long_path
+
+    // Checked integer overflow guards
+    assert format_rate_bps(std.u64.MAX).ends_with("M")
+    assert format_compact_i64(std.i64.MIN).len() > 0u64
+    assert format_commas_i64(std.i64.MIN) == "-9,223,372,036,854,775,808"
+    let v_huge = parse_wpctl_volume("Volume: 999999999999999999999999999999.99")
+    assert v_huge.percent == 150
+    let bat_huge = parse_battery_sysfs(BatterySysfsRaw {
+        device_name: "BAT0",
+        present: "1",
+        capacity: "",
+        status: "Discharging",
+        power_now: "9223372036854775807",
+        energy_now: "9223372036854775807",
+        energy_full: "9223372036854775807",
+        energy_full_design: "9223372036854775807",
+        charge_now: "-9223372036854775808",
+        charge_full: "9223372036854775807",
+        charge_full_design: "9223372036854775807",
+        current_now: "9223372036854775807",
+        voltage_now: "9223372036854775807",
+        cycle_count: "9223372036854775807",
+        ac_online: false,
+        power_profile: "balanced",
+    })
+    assert bat_huge.present && bat_huge.capacity >= 0 && bat_huge.capacity <= 100
+
+    // parse_monitor_rects skips disabled outputs
+    let mrects = parse_monitor_rects("[{\"name\":\"DP-OFF\",\"disabled\":true,\"x\":0,\"y\":0,\"width\":1920,\"height\":1080,\"scale\":1.0,\"activeWorkspace\":{\"id\":1}},{\"name\":\"DP-ON\",\"disabled\":false,\"x\":1920,\"y\":0,\"width\":2560,\"height\":1440,\"scale\":1.0,\"activeWorkspace\":{\"id\":2}}]")
+    assert mrects.len() == 1u64 && mrects[0].name == "DP-ON"
+
+    // parse_wifi_iwd deduplicates multi-band SSIDs and avoids labeling unseen active network "Open"
+    let iwd_dup = parse_wifi_iwd(
+        "  wlan0                 a8:41:f4:bc:b3:81     on          phy0        station\n",
+        "            State                 connected\n            Connected network     HiddenCorp\n            RSSI                  -45 dBm\n",
+        "      DualBand                          psk                 -7200\n      DualBand                          psk                 -4800\n",
+        "  HiddenCorp                        psk                     Dec 25,  3:37 AM\n",
+        "wlan0",
+    )
+    assert iwd_dup.networks.len() == 2u64
+    assert iwd_dup.networks[0].ssid == "HiddenCorp" && iwd_dup.networks[0].active && iwd_dup.networks[0].security == "psk"
+    assert iwd_dup.networks[1].ssid == "DualBand" && iwd_dup.networks[1].signal == 100
+
+    // Flat / single bar market_y_bounds stays centered around price instead of (30000, 70000)
+    let flat_bars: Vec<OhlcBar> = [OhlcBar { date: "2026-12-26", open: 85000.0, high: 85000.0, low: 85000.0, close: 85000.0 }]
+    let (flo, fhi, _) = market_y_bounds(flat_bars, true)
+    assert flo < 85000.0 && fhi > 85000.0
+
+    // O(1) dock icon map + update_shell_json preservation
+    let dmap = parse_dock_icon_index("{\"brave-browser\":\"brave.png\"}", "/tmp/dock")
+    let imap = build_taskbar_icon_map([], [], dmap)
+    assert find_icon_for_class_cached("Brave-Browser", imap, []) == "/tmp/dock/brave.png"
+
+    let updated = update_shell_json(
+        "{\"launcher\":{\"width\":600},\"bar\":{\"output\":\"OLD\",\"position\":\"top\",\"order\":[\"github\"],\"hidden\":[\"steam\"]},\"notifications\":{\"output\":\"OLD\",\"position\":\"top\",\"align\":\"left\"}}",
+        "DP-1",
+        "bottom",
+        "DP-2",
+        "bottom",
+        "right",
+    )
+    assert updated.contains("\"launcher\"") && updated.contains("\"order\"") && updated.contains("\"hidden\"")
+    assert updated.contains("\"DP-1\"") && updated.contains("\"DP-2\"") && updated.contains("\"right\"")
 }
 
 // ---- 3. Property-Based Layout Audit: Bar + All 9 Popout Panels ----
@@ -338,18 +434,15 @@ priv layer FakeBarFeed: BarFeed {
     fn taskbar_focus_window(_address: str, _active_ws: u8) {}
     fn taskbar_toggle_start(_home: str) {}
     fn taskbar_launch_pin(_id: str, _exec_cmd: str, _terminal: bool) {}
-    fn load_taskbar_assets(_home: str, _config_dir: str, _evoshell_root: str) -> (Vec<DesktopEntryLite>, Vec<TaskbarPin>, str, str) {
+    fn load_taskbar_assets(_home: str, _config_dir: str, _evoshell_root: str) -> (Vec<DesktopEntryLite>, Vec<TaskbarPin>, Map<str, str>) {
         let pins: Vec<TaskbarPin> = [
             TaskbarPin { id: "brave-browser", name: "Brave", app_class: "brave-browser", exec_cmd: "brave", icon_name: "brave-desktop", icon_path: "", terminal: false },
             TaskbarPin { id: "com.mitchellh.ghostty", name: "Ghostty", app_class: "com.mitchellh.ghostty", exec_cmd: "ghostty", icon_name: "com.mitchellh.ghostty", icon_path: "", terminal: false },
         ]
-        ([], pins, "", "")
+        ([], pins, Map.new<str, str>())
     }
-    fn switch_workspace(_ws: u8) {}
-    fn focus_monitor(_name: str) {}
     fn query_wpctl_volume() -> str { "Volume: 0.40" }
     fn wpctl_set_volume(_percent: i64, _unmute: bool) {}
-    fn wpctl_volume_delta(_delta: i64) {}
     fn wpctl_toggle_mute() {}
     fn query_steam(_evoshell_root: str) -> str { "{\"ok\":true,\"running\":true,\"installed_count\":3,\"owned_count\":79,\"download_bps\":0,\"played_games\":[{\"appid\":\"1213210\",\"name\":\"C&C\",\"playtime_min\":600}]}" }
     fn open_steam(_evoshell_root: str) {}
@@ -368,7 +461,7 @@ priv layer FakeBarFeed: BarFeed {
     fn query_bluetooth(_evoshell_root: str) -> (str, str, str, str) { ("Device AA:BB:CC:DD:EE:FF Sony\n", "", "Powered: yes\n", "") }
     fn set_bluetooth_power(_on: bool) {}
     fn toggle_bt_device(_mac: str, _connect: bool) {}
-    fn query_battery() -> BatterySnapshot {
+    fn query_battery(_with_profile: bool) -> BatterySnapshot {
         parse_battery_sysfs(BatterySysfsRaw {
             device_name: "BAT0",
             present: "1",
@@ -389,7 +482,7 @@ priv layer FakeBarFeed: BarFeed {
         })
     }
     fn set_power_profile(_profile: str) {}
-    fn query_wifi() -> WifiSnapshot {
+    fn query_wifi(_full_scan: bool) -> WifiSnapshot {
         parse_wifi_nmcli(
             "enabled\n",
             "wlan0:wifi:connected:Studio5G\n",
@@ -414,8 +507,8 @@ priv layer FakeBarFeed: BarFeed {
     fn close_detached_panel(_slug: str) {}
     fn open_url(_url: str) {}
     fn open_secmon_agent(_evoshell_root: str) {}
-    fn toggle_dashboard() {}
     fn toggle_player() {}
+    fn toggle_github_tui() {}
 }
 
 test "TaskbarWindow parsing, stable reconciliation, and drag reorder" {
@@ -608,7 +701,7 @@ test "property-based layout audit: bar + all 16 popout panels pass lint_layout_f
         assert bt0_h > 90.0 && bt0_h < 130.0
         let _ = s.ctrl.dismiss_popout()
 
-        // Audit all 14 popouts in FakeShell + lint_layout_frame + popout_size_for(@budget(0)) + exact layout measurement
+        // Audit all 16 popouts in FakeShell + lint_layout_frame + popout_size_for(@budget(0)) + exact layout measurement
         let pid: u8 = 1u8
         while pid <= POPOUT_MAX {
             let _ = s.ctrl.toggle_popout(pid)
@@ -718,5 +811,33 @@ test "property-based layout audit: bar + all 16 popout panels pass lint_layout_f
         let gsh = ui.FakeShell {}
         let _ = gsc.step_with(s, mut gsh, ui.OutlineText {}, draw_popout)
         assert gsh.quads > 0u64
+
+        // refresh_bar dismisses popout on workspace change and preserves popout when only occupied_mask changes
+        s.ctrl.active_ws = 1u8
+        s.ctrl.active_popout = POPOUT_GITHUB
+        refresh_bar(mut s)
+        assert s.ctrl.active_ws == 10u8 && s.ctrl.active_popout == POPOUT_NONE
+
+        s.ctrl.active_popout = POPOUT_GITHUB
+        s.ctrl.occupied_mask = 1u16 << 9u16
+        refresh_bar(mut s)
+        assert s.ctrl.active_ws == 10u8 && s.ctrl.active_popout == POPOUT_GITHUB
+
+        // Idle refresh_bar with unchanged bar-visible state does not bump bar_rev
+        let _ = s.ctrl.dismiss_popout()
+        refresh_bar(mut s)
+        let stable_rev = s.bar_rev
+        refresh_bar(mut s)
+        assert s.bar_rev == stable_rev
+
+        // Detached Wi-Fi panel with password prompt renders cleanly
+        s.wifi_prompt_ssid = "GuestNet"
+        s.wifi_prompt_pass = "pass"
+        let dsc = ui.Scene.open<Msg>(2048u64, theme.POPOUT_W_MD, 340.0)
+        let dsh = ui.FakeShell {}
+        let _ = dsc.step_with(s, mut dsh, ui.OutlineText {}, { st, mut v => draw_detached_panel(st, mut v, POPOUT_WIFI) })
+        assert dsh.quads > 0u64 && dsh.runs > 0u64
+        s.wifi_prompt_ssid = ""
+        s.wifi_prompt_pass = ""
     }
 }

@@ -12,6 +12,7 @@ pub struct NotifToast {
     pub glyph: str,
     pub urgency: i64, // 0=low, 1=normal, 2=critical
     pub deadline_ns: u64,
+    pub exec_argv: Vec<str> = [],
 }
 
 pub struct NotifQueue {
@@ -28,105 +29,72 @@ pub fn NotifQueue.new() -> NotifQueue {
     }
 }
 
-pub fn NotifQueue.push(mut q: NotifQueue, toast: NotifToast) -> bool {
+pub fn NotifQueue.push(mut q: NotifQueue, move toast: NotifToast) -> bool {
     if q.dnd && toast.urgency < 2 {
         return false
     }
     // Replace existing notification with same non-zero id
-    let next: Vec<NotifToast> = []
-    let i: u64 = 0u64
-    while i < q.items.len() {
-        let cur = q.items[i]
-        if toast.id <= 0 || cur.id != toast.id {
-            next.push(NotifToast {
-                id: cur.id, app: cur.app.clone(), summary: cur.summary.clone(),
-                body: cur.body.clone(), glyph: cur.glyph.clone(), urgency: cur.urgency,
-                deadline_ns: cur.deadline_ns,
-            })
-        }
-        i += 1u64
+    if toast.id > 0 {
+        let tid = toast.id
+        q.items.retain { cur => cur.id != tid }
     }
-    next.push(NotifToast {
-        id: toast.id, app: toast.app.clone(), summary: toast.summary.clone(),
-        body: toast.body.clone(), glyph: toast.glyph.clone(), urgency: toast.urgency,
-        deadline_ns: toast.deadline_ns,
-    })
+    q.items.push(move toast)
     // Keep strictly bounded to NOTIF_MAX_VISIBLE newest toasts
-    let start = if next.len() > NOTIF_MAX_VISIBLE { next.len() - NOTIF_MAX_VISIBLE } else { 0u64 }
-    let bounded: Vec<NotifToast> = []
-    let k = start
-    while k < next.len() {
-        let it = next[k]
-        bounded.push(NotifToast {
-            id: it.id, app: it.app.clone(), summary: it.summary.clone(),
-            body: it.body.clone(), glyph: it.glyph.clone(), urgency: it.urgency,
-            deadline_ns: it.deadline_ns,
-        })
-        k += 1u64
+    while q.items.len() > NOTIF_MAX_VISIBLE {
+        let _ = try {
+            let _ = q.items.remove(0u64)?
+            true
+        } catch {
+            std.NotFound { .. } => false,
+        }
     }
-    q.items = bounded
     q.rev = q.rev.wrapping_add(1u64)
     true
 }
 
 pub fn NotifQueue.dismiss(mut q: NotifQueue, id: i64) -> bool {
-    let next: Vec<NotifToast> = []
-    let removed = false
-    let i: u64 = 0u64
-    while i < q.items.len() {
-        let cur = q.items[i]
-        if cur.id == id {
-            removed = true
-        } else {
-            next.push(NotifToast {
-                id: cur.id, app: cur.app.clone(), summary: cur.summary.clone(),
-                body: cur.body.clone(), glyph: cur.glyph.clone(), urgency: cur.urgency,
-                deadline_ns: cur.deadline_ns,
-            })
-        }
-        i += 1u64
-    }
-    if removed {
-        q.items = next
+    let before = q.items.len()
+    q.items.retain { cur => cur.id != id }
+    if q.items.len() != before {
         q.rev = q.rev.wrapping_add(1u64)
+        return true
     }
-    removed
+    false
 }
 
 pub fn NotifQueue.expire(mut q: NotifQueue, now_ns: u64) -> bool {
-    let next: Vec<NotifToast> = []
-    let removed = false
-    let i: u64 = 0u64
-    while i < q.items.len() {
-        let cur = q.items[i]
-        if cur.deadline_ns > 0u64 && now_ns >= cur.deadline_ns {
-            removed = true
-        } else {
-            next.push(NotifToast {
-                id: cur.id, app: cur.app.clone(), summary: cur.summary.clone(),
-                body: cur.body.clone(), glyph: cur.glyph.clone(), urgency: cur.urgency,
-                deadline_ns: cur.deadline_ns,
-            })
-        }
-        i += 1u64
-    }
-    if removed {
-        q.items = next
+    let before = q.items.len()
+    q.items.retain { cur => !(cur.deadline_ns > 0u64 && now_ns >= cur.deadline_ns) }
+    if q.items.len() != before {
         q.rev = q.rev.wrapping_add(1u64)
+        return true
     }
-    removed
+    false
 }
 
-pub fn parse_notify_toast(line: str, now_ns: u64, default_ms: u64) -> Option<NotifToast> {
-    let doc = try { std.json.Value.parse(line.trim())? } catch { std.json.Bad { .. } => return .None }
-    if !doc.is_object() { return .None }
-    let id = match doc.get_view("id") { .Some(v) => v.as_i64() ?? 1, .None => 1 }
-    let app = match doc.get_view("app") { .Some(v) => config.plain_text(v.as_str() ?? "evoshell", 48u64), .None => "evoshell" }
-    let summary = match doc.get_view("summary") { .Some(v) => config.plain_text(v.as_str() ?? "", 140u64), .None => "" }
-    let body = match doc.get_view("body") { .Some(v) => config.plain_text(v.as_str() ?? "", 260u64), .None => "" }
-    let glyph = match doc.get_view("glyph") { .Some(v) => config.plain_text(v.as_str() ?? "", 16u64), .None => "" }
-    let urgency = match doc.get_view("urgency") { .Some(v) => v.as_i64() ?? 1, .None => 1 }
-    let t_raw = match doc.get_view("timeout") { .Some(v) => v.as_i64() ?? -1, .None => -1 }
+priv fn parse_notify_toast(line: str, now_ns: u64, default_ms: u64) -> Option<NotifToast> {
+    let doc = try { std.json.Doc.parse(line.trim_view())? } catch { std.json.Bad { .. } => return .None }
+    let root = doc.root()
+    if !root.is_object() { return .None }
+    let id = match root.get("id") { .Some(v) => v.as_i64() ?? 1, .None => 1 }
+    let app = match root.get("app") { .Some(v) => config.plain_text(v.as_str() ?? "evoshell", 48u64), .None => "evoshell" }
+    let summary = match root.get("summary") { .Some(v) => config.plain_text(v.as_str() ?? "", 140u64), .None => "" }
+    let body = match root.get("body") { .Some(v) => config.plain_text(v.as_str() ?? "", 260u64), .None => "" }
+    let glyph = match root.get("glyph") { .Some(v) => config.plain_text(v.as_str() ?? "", 16u64), .None => "" }
+    let urgency = match root.get("urgency") { .Some(v) => v.as_i64() ?? 1, .None => 1 }
+    let t_raw = match root.get("timeout") { .Some(v) => v.as_i64() ?? -1, .None => -1 }
+    let exec_argv: Vec<str> = match root.get("exec_argv") {
+        .Some(v) => match v.as_str() {
+            .Some(raw_argv) => {
+                let t = raw_argv.trim_view()
+                if t.len() > 0u64 {
+                    try { std.json.decode<Vec<str>>(t)? } catch { std.json.Bad { .. } => [] }
+                } else { [] }
+            },
+            .None => [],
+        },
+        .None => [],
+    }
     let dur_ms: u64 = if t_raw > 0 {
         let clamped = if t_raw > 30000 { 30000 } else { t_raw }
         clamped.to_u64()
@@ -146,12 +114,13 @@ pub fn parse_notify_toast(line: str, now_ns: u64, default_ms: u64) -> Option<Not
         glyph: if glyph.len() > 0u64 { glyph } else if urgency >= 2 { "" } else { "󰂚" },
         urgency,
         deadline_ns: now_ns + dur_ms * 1000000u64,
+        exec_argv,
     })
 }
 
 // ---- Notification Stack View ----
 
-pub fn notif_window_size(q: NotifQueue) -> (f32, f32) {
+priv fn notif_window_size(q: NotifQueue) -> (f32, f32) {
     let n = q.items.len()
     if n == 0u64 { return (400.0, 68.0) }
     let h: f32 = 0.0
@@ -164,7 +133,7 @@ pub fn notif_window_size(q: NotifQueue) -> (f32, f32) {
     (400.0, h + 4.0)
 }
 
-pub fn draw_notifications(s: OverlayUiState, mut v: ui.View<Msg>) {
+priv fn draw_notifications(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
     v.col("ntf_stack", ui.Box { w: .Fill, h: .Fill, gap: 8.0, justify: .End }) { mut v =>
         let i: u64 = 0u64
@@ -181,11 +150,11 @@ pub fn draw_notifications(s: OverlayUiState, mut v: ui.View<Msg>) {
                 clip_children: true,
             })
             let nid = it.id
-            v.row("ntf_${nid}", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.row("ntf_${i}_${nid}", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
                 v.on_click(Msg.NotifClick { id: nid })
                 let ic_col = if it.urgency >= 2 { p.urgent } else { p.accent }
                 v.row("nic", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
-                    v.text("g", it.glyph.clone(), v.style(theme.icon_style(ic_col, 24.0)))
+                    v.text("g", it.glyph, v.style(theme.icon_style(ic_col, 24.0)))
                 }
                 v.col("ntxt", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                     v.row("nhd", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
@@ -220,7 +189,7 @@ pub struct WallpaperDrawCtx {
     pub img: Option<ui.ImageId>,
 }
 
-pub fn draw_wallpaper(ctx: WallpaperDrawCtx, mut v: ui.View<Msg>) {
+priv fn draw_wallpaper(ctx: WallpaperDrawCtx, mut v: ui.View<Msg>) {
     let bg_st = v.style(ui.Style { bg: .Some(ctx.bg) })
     v.stack("wp_root", ui.Box { style: bg_st, w: .Fill, h: .Fill }) { mut v =>
         match ctx.img {

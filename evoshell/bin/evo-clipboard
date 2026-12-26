@@ -80,7 +80,8 @@ write_preview() {
         printf '%s\n' "$out"
         return 0
     fi
-    local tmp="${out}.tmp"
+    local tmp
+    tmp=$(mktemp "${out}.XXXXXX") || return 1
     if ! cliphist decode "$id" >"$tmp" 2>/dev/null; then
         rm -f "$tmp"
         return 1
@@ -89,7 +90,7 @@ write_preview() {
         rm -f "$tmp"
         return 1
     fi
-    mv "$tmp" "$out"
+    mv -f "$tmp" "$out"
     printf '%s\n' "$out"
 }
 

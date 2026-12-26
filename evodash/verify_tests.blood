@@ -6,21 +6,21 @@ priv fn test_caps() -> terminal.Caps {
 
 priv fn sample_populated_state() -> DashTuiState {
     let s = empty_state(default_dash_palette())
-    s.monitor_url = "https://monitor.day.technology"
+    s.monitor_url = "https://monitor.example.test"
     s.status_text = "live"
     s.now_ns = 1798160400000000000
 
     let tgs_cards: Vec<KpiCard> = [
-        KpiCard { id: "revenue", label: "Revenue", value: "£4,820", delta: "+14%", compare: "vs £4,228", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
-        KpiCard { id: "cos", label: "Cost of sales", value: "18.4%", delta: "-2%", compare: "vs 18.8%", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
-        KpiCard { id: "sessions", label: "Sessions", value: "3,412", delta: "+9%", compare: "vs 3,130", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
-        KpiCard { id: "spend", label: "Ad spend", value: "£886", delta: "+5%", compare: "vs £844", tone: -1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
+        KpiCard { id: "revenue", label: "Revenue", value: "£4,820", delta: "+14%", compare: "vs £4,228", tone: 1i8, url: "https://monitor.example.test/tgs/dashboard/" },
+        KpiCard { id: "cos", label: "Cost of sales", value: "18.4%", delta: "-2%", compare: "vs 18.8%", tone: 1i8, url: "https://monitor.example.test/tgs/dashboard/" },
+        KpiCard { id: "sessions", label: "Sessions", value: "3,412", delta: "+9%", compare: "vs 3,130", tone: 1i8, url: "https://monitor.example.test/tgs/dashboard/" },
+        KpiCard { id: "spend", label: "Ad spend", value: "£886", delta: "+5%", compare: "vs £844", tone: -1i8, url: "https://monitor.example.test/tgs/dashboard/" },
     ]
     let tgs_extra: Vec<KpiCard> = [
-        KpiCard { id: "cvr", label: "CvR", value: "3.3%", delta: "0%", compare: "vs 3.3%", tone: 0i8, url: "https://monitor.day.technology/tgs/dashboard/" },
-        KpiCard { id: "aov", label: "AoV", value: "£218", delta: "+1%", compare: "vs £215", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
-        KpiCard { id: "orders", label: "Orders", value: "78", delta: "+10%", compare: "vs 71", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
-        KpiCard { id: "refunds", label: "Refunds", value: "£0", delta: "-100%", compare: "vs £249", tone: 1i8, url: "https://monitor.day.technology/tgs/dashboard/" },
+        KpiCard { id: "cvr", label: "CvR", value: "3.3%", delta: "0%", compare: "vs 3.3%", tone: 0i8, url: "https://monitor.example.test/tgs/dashboard/" },
+        KpiCard { id: "aov", label: "AoV", value: "£218", delta: "+1%", compare: "vs £215", tone: 1i8, url: "https://monitor.example.test/tgs/dashboard/" },
+        KpiCard { id: "orders", label: "Orders", value: "78", delta: "+10%", compare: "vs 71", tone: 1i8, url: "https://monitor.example.test/tgs/dashboard/" },
+        KpiCard { id: "refunds", label: "Refunds", value: "£0", delta: "-100%", compare: "vs £249", tone: 1i8, url: "https://monitor.example.test/tgs/dashboard/" },
     ]
     let tgs_bars: Vec<ChartPoint> = [
         ChartPoint { date: "2026-12-19", value: 3800.0 },
@@ -31,9 +31,6 @@ priv fn sample_populated_state() -> DashTuiState {
         ChartPoint { date: "2026-12-24", value: 4950.0 },
         ChartPoint { date: "2026-12-25", value: 4820.0 },
     ]
-    let tgs_prev: Vec<Option<f64>> = [
-        .Some(3400.0), .Some(3900.0), .Some(4500.0), .Some(4300.0), .Some(4800.0), .Some(4400.0), .Some(4228.0),
-    ]
     let tgs = StoreData {
         key: "TGS",
         title: "TGS",
@@ -41,36 +38,23 @@ priv fn sample_populated_state() -> DashTuiState {
         error: "",
         symbol: "£",
         orders_today: 78,
-        revenue_today: 4820.0,
-        sessions_today: 3412,
-        cos_today: "18.4%",
-        spend_today: .Some(886.0),
-        url: "https://monitor.day.technology/tgs/dashboard/",
+        url: "https://monitor.example.test/tgs/dashboard/",
         cards: tgs_cards,
         extra_cards: tgs_extra,
         bars: tgs_bars,
-        prev_bars: [],
-        aligned_prev: tgs_prev,
-        chart_top: 6000.0,
-        chart_hero: "£32,870",
-        chart_compare: "vs £29,528",
-        chart_delta: "+11%",
-        chart_tone: 1i8,
-        range_cur: "Dec 19–25",
-        range_prev: "Dec 12–18",
     }
 
     let in_cards: Vec<KpiCard> = [
-        KpiCard { id: "revenue", label: "Revenue", value: "£2,190", delta: "-4%", compare: "vs £2,281", tone: -1i8, url: "https://monitor.day.technology/in/dashboard/" },
-        KpiCard { id: "cos", label: "Cost of sales", value: "21.0%", delta: "+1%", compare: "vs 20.8%", tone: -1i8, url: "https://monitor.day.technology/in/dashboard/" },
-        KpiCard { id: "sessions", label: "Sessions", value: "1,850", delta: "+3%", compare: "vs 1,796", tone: 1i8, url: "https://monitor.day.technology/in/dashboard/" },
-        KpiCard { id: "spend", label: "Ad spend", value: "£460", delta: "0%", compare: "vs £460", tone: 0i8, url: "https://monitor.day.technology/in/dashboard/" },
+        KpiCard { id: "revenue", label: "Revenue", value: "£2,190", delta: "-4%", compare: "vs £2,281", tone: -1i8, url: "https://monitor.example.test/in/dashboard/" },
+        KpiCard { id: "cos", label: "Cost of sales", value: "21.0%", delta: "+1%", compare: "vs 20.8%", tone: -1i8, url: "https://monitor.example.test/in/dashboard/" },
+        KpiCard { id: "sessions", label: "Sessions", value: "1,850", delta: "+3%", compare: "vs 1,796", tone: 1i8, url: "https://monitor.example.test/in/dashboard/" },
+        KpiCard { id: "spend", label: "Ad spend", value: "£460", delta: "0%", compare: "vs £460", tone: 0i8, url: "https://monitor.example.test/in/dashboard/" },
     ]
     let in_extra: Vec<KpiCard> = [
-        KpiCard { id: "cvr", label: "CvR", value: "1.8%", delta: "-5%", compare: "vs 1.9%", tone: -1i8, url: "https://monitor.day.technology/in/dashboard/" },
-        KpiCard { id: "aov", label: "AoV", value: "£64", delta: "+2%", compare: "vs £63", tone: 1i8, url: "https://monitor.day.technology/in/dashboard/" },
-        KpiCard { id: "orders", label: "Orders", value: "34", delta: "-3%", compare: "vs 35", tone: -1i8, url: "https://monitor.day.technology/in/dashboard/" },
-        KpiCard { id: "refunds", label: "Refunds", value: "£0", delta: "", compare: "", tone: 0i8, url: "https://monitor.day.technology/in/dashboard/" },
+        KpiCard { id: "cvr", label: "CvR", value: "1.8%", delta: "-5%", compare: "vs 1.9%", tone: -1i8, url: "https://monitor.example.test/in/dashboard/" },
+        KpiCard { id: "aov", label: "AoV", value: "£64", delta: "+2%", compare: "vs £63", tone: 1i8, url: "https://monitor.example.test/in/dashboard/" },
+        KpiCard { id: "orders", label: "Orders", value: "34", delta: "-3%", compare: "vs 35", tone: -1i8, url: "https://monitor.example.test/in/dashboard/" },
+        KpiCard { id: "refunds", label: "Refunds", value: "£0", delta: "", compare: "", tone: 0i8, url: "https://monitor.example.test/in/dashboard/" },
     ]
     let in_bars: Vec<ChartPoint> = [
         ChartPoint { date: "2026-12-19", value: 1950.0 },
@@ -81,9 +65,6 @@ priv fn sample_populated_state() -> DashTuiState {
         ChartPoint { date: "2026-12-24", value: 2260.0 },
         ChartPoint { date: "2026-12-25", value: 2190.0 },
     ]
-    let in_prev: Vec<Option<f64>> = [
-        .Some(2000.0), .Some(2050.0), .Some(2200.0), .Some(2100.0), .Some(2350.0), .Some(2300.0), .Some(2281.0),
-    ]
     let store_in = StoreData {
         key: "IN",
         title: "IN",
@@ -91,23 +72,10 @@ priv fn sample_populated_state() -> DashTuiState {
         error: "",
         symbol: "£",
         orders_today: 34,
-        revenue_today: 2190.0,
-        sessions_today: 1850,
-        cos_today: "21.0%",
-        spend_today: .Some(460.0),
-        url: "https://monitor.day.technology/in/dashboard/",
+        url: "https://monitor.example.test/in/dashboard/",
         cards: in_cards,
         extra_cards: in_extra,
         bars: in_bars,
-        prev_bars: [],
-        aligned_prev: in_prev,
-        chart_top: 3000.0,
-        chart_hero: "£15,250",
-        chart_compare: "vs £15,281",
-        chart_delta: "0%",
-        chart_tone: 0i8,
-        range_cur: "Dec 19–25",
-        range_prev: "Dec 12–18",
     }
 
     s.shopify = ShopifySnapshot { stores: [tgs, store_in], error: "" }
@@ -118,15 +86,15 @@ priv fn sample_populated_state() -> DashTuiState {
         apps_pill: "42 installs",
         scraping_pill: "18,400 scraped",
         apps: [
-            KpiCard { id: "shops", label: "Active shops", value: "312", delta: "+4%", compare: "vs 300", tone: 1i8, url: "https://monitor.day.marketing/apps" },
-            KpiCard { id: "apps", label: "Apps", value: "6", delta: "", compare: "monitored", tone: 0i8, url: "https://monitor.day.marketing/apps" },
-            KpiCard { id: "uninst", label: "Uninstalls", value: "5", delta: "-17%", compare: "vs 6", tone: 1i8, url: "https://monitor.day.marketing/apps" },
-            KpiCard { id: "errs", label: "Errors", value: "1", delta: "-50%", compare: "vs 2", tone: 1i8, url: "https://monitor.day.marketing/apps" },
+            KpiCard { id: "shops", label: "Active shops", value: "312", delta: "+4%", compare: "vs 300", tone: 1i8, url: "https://monitor.example.test/apps" },
+            KpiCard { id: "apps", label: "Apps", value: "6", delta: "", compare: "monitored", tone: 0i8, url: "https://monitor.example.test/apps" },
+            KpiCard { id: "uninst", label: "Uninstalls", value: "5", delta: "-17%", compare: "vs 6", tone: 1i8, url: "https://monitor.example.test/apps" },
+            KpiCard { id: "errs", label: "Errors", value: "1", delta: "-50%", compare: "vs 2", tone: 1i8, url: "https://monitor.example.test/apps" },
         ],
         scraping: [
-            KpiCard { id: "fail", label: "Failures", value: "12", delta: "+20%", compare: "vs 10", tone: -1i8, url: "https://monitor.day.marketing/scraping" },
-            KpiCard { id: "ebay", label: "eBay API", value: "1,420", delta: "", compare: "of 5,000", tone: 0i8, url: "https://monitor.day.marketing/scraping" },
-            KpiCard { id: "bee", label: "ScrapingBee", value: "640", delta: "", compare: "of 10k", tone: 0i8, url: "https://monitor.day.marketing/scraping" },
+            KpiCard { id: "fail", label: "Failures", value: "12", delta: "+20%", compare: "vs 10", tone: -1i8, url: "https://monitor.example.test/scraping" },
+            KpiCard { id: "ebay", label: "eBay API", value: "1,420", delta: "", compare: "of 5,000", tone: 0i8, url: "https://monitor.example.test/scraping" },
+            KpiCard { id: "bee", label: "ScrapingBee", value: "640", delta: "", compare: "of 10k", tone: 0i8, url: "https://monitor.example.test/scraping" },
         ],
     }
 
@@ -148,11 +116,11 @@ priv fn sample_populated_state() -> DashTuiState {
         daily_dates: ["2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"],
     }
 
+    let sample_acct = "0123456789abcdef0123456789abcdef"
     s.cloudflare = CloudflareSnapshot {
         ok: true,
-        account_id: "acct123",
+        account_id: sample_acct,
         zone_requests: 942180,
-        worker_requests: 412000,
         r2_bytes: 5368709120,
         r2_objects: 24810,
         d1_reads: 88200,
@@ -167,6 +135,7 @@ priv fn sample_populated_state() -> DashTuiState {
         queues: 2,
         daily_bars: [31398.0, 32483.0, 44988.0, 31317.0, 31102.0, 30373.0, 24758.0],
         daily_dates: ["2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"],
+        neurons_card: make_neurons_card(true, sample_acct, 3200, 10000),
     }
     s
 }
@@ -180,6 +149,9 @@ priv fn render_snapshot(s: DashTuiState, cols: u16, rows: u16) -> str {
     }, { d, l, mut g =>
         paint_dash_canvases(d, l, mut g, s)
     })
+    assert(tui.lint_layout(rt.view.decl, rt.laid).len() == 0u64)
+    assert(tui.audit_frame(rt.view.decl, rt.laid, rt.grid).len() == 0u64)
+    assert(tui.audit_focus(rt).len() == 0u64)
     rt.capture_text()
 }
 
@@ -214,12 +186,17 @@ test "braille dot bit mapping matches Unicode Braille standard" {
     assert(terminal.braille_char(0xffu8) == 0x28ffu32)
 }
 
-test "quota_bar_str renders exact block counts across 0..100%" {
-    assert(quota_bar_str(0, 10u64) == "░░░░░░░░░░")
-    assert(quota_bar_str(50, 10u64) == "█████░░░░░")
-    assert(quota_bar_str(100, 10u64) == "██████████")
-    assert(quota_bar_str(-5, 8u64) == "░░░░░░░░")
-    assert(quota_bar_str(150, 4u64) == "████")
+test "quota_bar_seg_parts renders exact segment counts across 0..100%" {
+    let (f0, e0) = quota_bar_seg_parts(0, 10u64)
+    assert("${f0}${e0}" == "▫▫▫▫▫▫▫▫▫▫")
+    let (f50, e50) = quota_bar_seg_parts(50, 10u64)
+    assert("${f50}${e50}" == "▪▪▪▪▪▫▫▫▫▫")
+    let (f100, e100) = quota_bar_seg_parts(100, 10u64)
+    assert("${f100}${e100}" == "▪▪▪▪▪▪▪▪▪▪")
+    let (f_neg, e_neg) = quota_bar_seg_parts(-5, 8u64)
+    assert("${f_neg}${e_neg}" == "▫▫▫▫▫▫▫▫")
+    let (f_over, e_over) = quota_bar_seg_parts(150, 4u64)
+    assert("${f_over}${e_over}" == "▪▪▪▪")
 }
 
 test "wide 180x50 layout renders all dashboard sections and Braille charts" {
@@ -240,6 +217,7 @@ test "wide 180x50 layout renders all dashboard sections and Braille charts" {
     assert(txt.contains("AI"))
     assert(txt.contains("Grok"))
     assert(txt.contains("Gemini"))
+    assert(!txt.contains("Gem 5h"))
     assert(txt.contains("Claude"))
     assert(txt.contains("Cloudflare"))
     assert(txt.contains("Spend"))
@@ -354,6 +332,7 @@ test "solo store mode shows minus notch, hides other store, and renders second r
     s.solo_store = 0u8
     s.focused_section = SECTION_AI
     let txt = render_snapshot(s, 122u16, 36u16)
+    assert(txt.contains("¹"))
     assert(txt.contains("TGS 78 orders"))
     assert(txt.contains("−"))
     assert(txt.contains("CvR 3.3%"))
@@ -361,8 +340,56 @@ test "solo store mode shows minus notch, hides other store, and renders second r
     assert(txt.contains("Orders 78"))
     assert(txt.contains("Refunds £0"))
     assert(!txt.contains("IN 34 orders"))
+    assert(txt.contains("³"))
+    assert(txt.contains("Apps"))
+    assert(txt.contains("Scraping"))
     assert(txt.contains("⁴"))
+    assert(txt.contains("AI"))
+    assert(txt.contains("14.8M tokens"))
+    assert(txt.contains("⁵"))
+    assert(txt.contains("Cloudflare"))
+    assert(txt.contains("942,180 reqs"))
     assert(has_braille(txt))
+
+    // Wide non-scrolled solo mode preserves all fieldsets + Cloudflare chart.
+    let wide_txt = render_snapshot(s, 180u16, 50u16)
+    assert(wide_txt.contains("TGS 78 orders") && wide_txt.contains("−"))
+    assert(wide_txt.contains("Apps") && wide_txt.contains("Scraping"))
+    assert(wide_txt.contains("AI") && wide_txt.contains("Cloudflare"))
+    assert(wide_txt.contains("942,180 reqs"))
+
+    // Scrolled Medium & Wide solo modes (shorter viewport forces scroll) preserve top-row fieldsets and chart on scroll.
+    let med_scr_top = render_snapshot(s, 122u16, 26u16)
+    assert(med_scr_top.contains("TGS 78 orders") && med_scr_top.contains("−"))
+    assert(med_scr_top.contains("Apps") && med_scr_top.contains("Scraping") && med_scr_top.contains("AI"))
+    s.scroll_y = 8u32
+    let med_scr_bot = render_snapshot(s, 122u16, 26u16)
+    assert(med_scr_bot.contains("Cloudflare") && med_scr_bot.contains("942,180 reqs"))
+    s.scroll_y = 0u32
+
+    let wide_scr_top = render_snapshot(s, 180u16, 30u16)
+    assert(wide_scr_top.contains("TGS 78 orders") && wide_scr_top.contains("−"))
+    assert(wide_scr_top.contains("Apps") && wide_scr_top.contains("Scraping") && wide_scr_top.contains("AI"))
+    s.scroll_y = 10u32
+    let wide_scr_bot = render_snapshot(s, 180u16, 30u16)
+    assert(wide_scr_bot.contains("Cloudflare") && wide_scr_bot.contains("942,180 reqs"))
+    s.scroll_y = 0u32
+
+    // Regression: single-canvas solo mode (Cloudflare has no 7d daily_bars) must NOT clip top-border fieldsets.
+    s.cloudflare.daily_bars = []
+    s.cloudflare.daily_dates = []
+    let solo_1c_med = render_snapshot(s, 122u16, 36u16)
+    assert(solo_1c_med.contains("¹") && solo_1c_med.contains("TGS 78 orders") && solo_1c_med.contains("−"))
+    assert(solo_1c_med.contains("³") && solo_1c_med.contains("Apps"))
+    assert(solo_1c_med.contains("Scraping"))
+    assert(solo_1c_med.contains("⁴") && solo_1c_med.contains("AI"))
+    assert(solo_1c_med.contains("⁵") && solo_1c_med.contains("Cloudflare"))
+    assert(has_braille(solo_1c_med))
+
+    let solo_1c_wide = render_snapshot(s, 180u16, 50u16)
+    assert(solo_1c_wide.contains("¹") && solo_1c_wide.contains("TGS 78 orders") && solo_1c_wide.contains("−"))
+    assert(solo_1c_wide.contains("Apps") && solo_1c_wide.contains("Scraping"))
+    assert(solo_1c_wide.contains("AI") && solo_1c_wide.contains("Cloudflare"))
 }
 
 test "apply_ui_msg and key_to_msg drive focus, solo store, scroll, and quit" {
@@ -372,17 +399,34 @@ test "apply_ui_msg and key_to_msg drive focus, solo store, scroll, and quit" {
     assert(s.focused_section == SECTION_STORE_1)
     assert(apply_ui_msg(mut s, Msg.FocusSection { idx: SECTION_CLOUDFLARE }) is tui.Action.Redraw)
     assert(s.focused_section == SECTION_CLOUDFLARE)
-    assert(focused_section_url(s) == "https://dash.cloudflare.com/acct123/home")
+    assert(focused_section_url(s) == "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/home")
 
     assert(apply_ui_msg(mut s, Msg.ToggleStoreSolo { idx: 0u8 }) is tui.Action.Redraw)
     assert(s.solo_store == 0u8)
     assert(apply_ui_msg(mut s, Msg.ToggleStoreSolo { idx: 0u8 }) is tui.Action.Redraw)
     assert(s.solo_store == UNFOCUSED_STORE)
 
+    // Solo clamps SECTION_STORE_1 to SECTION_STORE_0 and FocusNext/FocusPrev skip hidden slot 1.
+    s.focused_section = SECTION_STORE_1
+    assert(apply_ui_msg(mut s, Msg.ToggleStoreSolo { idx: 0u8 }) is tui.Action.Redraw)
+    assert(s.focused_section == SECTION_STORE_0)
+    assert(apply_ui_msg(mut s, Msg.FocusNext) is tui.Action.Redraw)
+    assert(s.focused_section == SECTION_MONITOR)
+    assert(apply_ui_msg(mut s, Msg.FocusPrev) is tui.Action.Redraw)
+    assert(s.focused_section == SECTION_STORE_0)
+    assert(apply_ui_msg(mut s, Msg.ToggleStoreSolo { idx: 0u8 }) is tui.Action.Redraw)
+
     assert(apply_ui_msg(mut s, Msg.ScrollBy { delta: 12i32 }) is tui.Action.Redraw)
     assert(s.scroll_y == 12u32)
     assert(apply_ui_msg(mut s, Msg.ScrollBy { delta: -50i32 }) is tui.Action.Redraw)
     assert(s.scroll_y == 0u32)
+
+    assert(key_to_msg(63u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.ToggleHelp))
+    assert(apply_ui_msg(mut s, Msg.ToggleHelp) is tui.Action.Redraw)
+    assert(s.help_open)
+    assert(key_to_msg(terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.CloseHelp))
+    assert(apply_ui_msg(mut s, Msg.CloseHelp) is tui.Action.Redraw)
+    assert(!s.help_open)
 
     assert(key_to_msg(114u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.ManualRefresh))
     assert(key_to_msg(113u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.Quit))
@@ -420,16 +464,16 @@ test "clickable KPI cards register OpenUrl and store headers do not toggle solo"
                         if url.starts_with("https://") {
                             found_open_url = true
                         }
-                        if url == "https://monitor.day.technology/tgs/dashboard/" { found_tgs_dash = true }
-                        if url == "https://monitor.day.technology/apps" { found_apps = true }
-                        if url == "https://monitor.day.technology/scraping" { found_scraping = true }
+                        if url == "https://monitor.example.test/tgs/dashboard/" { found_tgs_dash = true }
+                        if url == "https://monitor.example.test/apps" { found_apps = true }
+                        if url == "https://monitor.example.test/scraping" { found_scraping = true }
                         if url == "https://gemini.google.com/u/1/usage" { found_ai_gemini = true }
-                        if url == "https://dash.cloudflare.com/acct123/home" { found_cf_home = true }
-                        if url == "https://dash.cloudflare.com/acct123/workers/services" { found_cf_workers = true }
-                        if url == "https://dash.cloudflare.com/acct123/workers/pages" { found_cf_pages = true }
-                        if url == "https://dash.cloudflare.com/acct123/r2" { found_cf_r2 = true }
-                        if url == "https://dash.cloudflare.com/acct123/workers/d1" { found_cf_d1 = true }
-                        if url == "https://dash.cloudflare.com/acct123/workers/kv/namespaces" { found_cf_kv = true }
+                        if url == "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/home" { found_cf_home = true }
+                        if url == "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/workers/services" { found_cf_workers = true }
+                        if url == "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/workers/pages" { found_cf_pages = true }
+                        if url == "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/r2" { found_cf_r2 = true }
+                        if url == "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/workers/d1" { found_cf_d1 = true }
+                        if url == "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/workers/kv/namespaces" { found_cf_kv = true }
                     },
                     Msg.ToggleStoreSolo { .. } => {
                         found_solo = true
@@ -454,7 +498,7 @@ test "clickable KPI cards register OpenUrl and store headers do not toggle solo"
 
     // Verify clicking directly on top-border fieldset labels resolves each section's exact action.
     let hit_tgs = hit_fieldset_msg(rt.view.decl, rt.laid, s, 4i16, 0i16)
-    assert(hit_tgs is .Some(Msg.OpenUrl { url: u }) && u == "https://monitor.day.technology/tgs/dashboard/")
+    assert(hit_tgs is .Some(Msg.OpenUrl { url: u }) && u == "https://monitor.example.test/tgs/dashboard/")
     let found_fs_apps = false
     let found_fs_scraping = false
     let found_fs_ai = false
@@ -466,10 +510,10 @@ test "clickable KPI cards register OpenUrl and store headers do not toggle solo"
             if hit_fieldset_msg(rt.view.decl, rt.laid, s, c, r) is .Some(m) {
                 match m {
                     Msg.OpenUrl { url: u } => {
-                        if u == "https://monitor.day.technology/apps" { found_fs_apps = true }
-                        if u == "https://monitor.day.technology/scraping" { found_fs_scraping = true }
+                        if u == "https://monitor.example.test/apps" { found_fs_apps = true }
+                        if u == "https://monitor.example.test/scraping" { found_fs_scraping = true }
                         if u == "https://gemini.google.com/u/1/usage" { found_fs_ai = true }
-                        if u == "https://dash.cloudflare.com/acct123/home" { found_fs_cf = true }
+                        if u == "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/home" { found_fs_cf = true }
                     },
                     Msg.ToggleStoreSolo { idx } => {
                         if idx == 0u8 { found_expand_tgs = true }
@@ -506,17 +550,86 @@ test "btop-style section border colors are distinct per section and brighten on 
     assert(ai != ai_focus)
 }
 
-test "store revenue chart scales to current 7d bars without previous-period comparison" {
+test "store revenue chart scales to current 7d bars cleanly" {
     let s = sample_populated_state()
-    // Simulate a huge previous-period spike that previously squashed current bars to £12k
-    s.shopify.stores[0].chart_top = 12000.0
-    s.shopify.stores[0].aligned_prev = [
-        .Some(12000.0), .Some(11500.0), .Some(10000.0), .Some(9500.0), .Some(11000.0), .Some(9000.0), .Some(8500.0),
-    ]
     let txt = render_snapshot(s, 122u16, 32u16)
-    assert(!txt.contains("£12k"))
     assert(txt.contains("£6k"))
     assert(has_braille(txt))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_hot_leaves_check(pal: DashPalette) -> bool {
+    let b = braille_dot_bit(1u64, 3u64)
+    let c1 = store_accent(pal, 2u64)
+    let c2 = quota_bar_color(10, pal.green, pal)
+    let c3 = tone_color(1i8, pal)
+    b == 0x80u8 && c1 == pal.cyan && c2 == pal.urgent && c3 == pal.green
+}
+
+test "zero-alloc pure leaves, typed JSON decoding, hex account_id, scroll clamp, and scrolled fieldset hitboxes" {
+    let pal = default_dash_palette()
+    assert(zero_alloc_hot_leaves_check(pal))
+
+    // Hex-validated account_id rejects invalid strings and falls back safely.
+    assert(is_valid_cf_account_id("0123456789abcdef0123456789abcdef"))
+    assert(!is_valid_cf_account_id("acct123"))
+    assert(!is_valid_cf_account_id("../evil/path"))
+    assert(cf_dash_url("acct123", "home") == "https://dash.cloudflare.com/")
+    assert(cf_dash_url("0123456789abcdef0123456789abcdef", "home") == "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/home")
+
+    // Typed Shopify decode ignores unused bar arrays and handles corrupt JSON.
+    let shop_json = "{\"stores\":[{\"key\":\"TGS\",\"title\":\"TGS\"}],\"payloads\":{\"TGS\":{\"symbol\":\"£\",\"todayDetail\":{\"date\":\"2026-12-25\",\"revenue\":4820,\"orders\":78,\"sessions\":3412,\"cos\":\"18.4%\",\"spend\":886,\"prev\":{\"revenue\":4228}},\"bars\":[{\"date\":\"2026-12-25\",\"value\":4820}],\"orderBars\":[{\"date\":\"2026-12-25\",\"value\":78}]}}}"
+    let parsed_shop = parse_shopify_snapshot_with_url(shop_json, "https://monitor.example.test")
+    assert(parsed_shop.stores.len() == 1u64)
+    assert(parsed_shop.stores[0].ok)
+    assert(parsed_shop.stores[0].orders_today == 78)
+    assert(parsed_shop.stores[0].bars.len() == 1u64)
+    assert(parsed_shop.stores[0].url == "https://monitor.example.test/tgs/dashboard/")
+    let no_url_shop = parse_shopify_snapshot_with_url(shop_json, "")
+    assert(no_url_shop.stores.len() == 1u64 && no_url_shop.stores[0].url == "")
+    let bad_shop = parse_shopify_snapshot_with_url("{not json", "https://monitor.example.test")
+    assert(bad_shop.stores.len() == 0u64 && bad_shop.error == "Invalid Shopify JSON")
+
+    // Cloudflare EmptyRow decoding + neurons_card cache.
+    let cf_json = "{\"ok\":true,\"zones\":[{\"requests\":1000}],\"account\":{\"loaded\":true,\"id\":\"0123456789abcdef0123456789abcdef\",\"aiNeurons\":2500,\"aiFreeNeurons\":10000,\"spendUsd\":1.5,\"workerRows\":[{\"name\":\"a\"},{\"name\":\"b\"}],\"queueRows\":[{\"name\":\"q1\"}]}}"
+    let parsed_cf = parse_cloudflare_snapshot(cf_json)
+    assert(parsed_cf.ok)
+    assert(parsed_cf.workers == 2 && parsed_cf.queues == 1)
+    assert(parsed_cf.neurons_card.value == "2.5k")
+    assert(parsed_cf.neurons_card.url == "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/ai/workers-ai")
+
+    // Help modal renders cleanly and passes all tui layout/frame/focus audits.
+    let s = sample_populated_state()
+    s.help_open = true
+    let help_txt = render_snapshot(s, 122u16, 36u16)
+    assert(help_txt.contains("Keyboard & Mouse Shortcuts"))
+    s.help_open = false
+
+    // Real ScrollBy clamping against active Scroll slots (0 on 180x50, bounded on 90x35).
+    let cfg = tui.RunConfig { title: "evodash" }
+    let rt_wide = tui.Runtime.new<Msg>(180u16, 50u16, ui.tokens.Theme.Dark, test_caps(), cfg)
+    let _ = rt_wide.render_with_canvas(1000u64, { mut v => draw_dash(s, mut v) }, { d, l, mut g => paint_dash_canvases(d, l, mut g, s) })
+    assert(max_scroll_y(rt_wide.view.decl, rt_wide.laid) == 0u32)
+
+    let rt_cmp = tui.Runtime.new<Msg>(90u16, 35u16, ui.tokens.Theme.Dark, test_caps(), cfg)
+    let _ = rt_cmp.render_with_canvas(1000u64, { mut v => draw_dash(s, mut v) }, { d, l, mut g => paint_dash_canvases(d, l, mut g, s) })
+    let lim = max_scroll_y(rt_cmp.view.decl, rt_cmp.laid)
+    assert(lim > 0u32)
+    assert(apply_scroll_by(mut s, 9999i32, lim) is tui.Action.Redraw)
+    assert(s.scroll_y == lim)
+    assert(apply_scroll_by(mut s, 10i32, lim) is tui.Action.None)
+
+    // Scrolled panel whose top border is above row 0 must not register phantom row-0 fieldset clicks.
+    s.scroll_y = 3u32
+    let _ = rt_cmp.render_with_canvas(1001u64, { mut v => draw_dash(s, mut v) }, { d, l, mut g => paint_dash_canvases(d, l, mut g, s) })
+    assert(hit_fieldset_msg(rt_cmp.view.decl, rt_cmp.laid, s, 4i16, 0i16) is .None)
+
+    // Countdown step cadence: 1s when < 3600s, minute boundary (1..=60s) when >= 3600s.
+    assert(countdown_step_ns(45) == 1_000_000_000u64)
+    assert(countdown_step_ns(3599) == 1_000_000_000u64)
+    assert(countdown_step_ns(3600) == 1_000_000_000u64)
+    assert(countdown_step_ns(3659) == 60_000_000_000u64)
+    assert(countdown_step_ns(3725) == 6_000_000_000u64)
 }
 
 test "format_ordinal_day handles English ordinal suffixes and Braille flat bar emits solid bottom dots" {

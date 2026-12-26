@@ -1,0 +1,100 @@
+# Base ######################
+greetd
+mkinitcpio
+
+# Firmware ##################
+linux-firmware-amdgpu
+linux-firmware-intel
+linux-firmware-mediatek
+linux-firmware-other
+linux-firmware-whence
+
+# Hyprland ##################
+hyprland
+xorg-xwayland
+xorg-xrandr
+xdg-desktop-portal-hyprland
+xdg-desktop-portal-gtk
+
+# Desktop ###################
+librsvg
+brightnessctl
+iwd
+bluez
+bluez-utils
+gnome-keyring
+hyprpicker
+wl-clipboard
+cliphist
+darkhttpd
+
+# Fonts #####################
+noto-fonts
+noto-fonts-emoji
+ttf-cascadia-mono-nerd
+inter-font
+vimix-cursors
+adwaita-icon-theme
+
+# Tools ######################
+ghostty
+git
+pass
+libnotify
+eza
+fzf
+bat
+ripgrep
+fd
+bc
+jq
+ufw
+rsync
+rclone
+fuse3
+fastfetch
+
+# File Management ###########
+thunar
+thunar-archive-plugin
+thunar-media-tags-plugin
+tumbler
+ffmpegthumbnailer
+webp-pixbuf-loader
+xarchiver
+7zip
+gvfs
+gocryptfs
+usbutils
+
+# Wine ######################
+wine
+winetricks
+wine-mono
+
+# Media #####################
+pipewire
+pipewire-alsa
+pipewire-pulse
+wireplumber
+rtkit
+realtime-privileges
+alsa-utils
+playerctl
+imv
+mpv
+gpu-screen-recorder
+transmission-cli
+
+# Games ######################
+steam
+vulkan-radeon
+lib32-vulkan-radeon
+
+# Dev #######################
+mise
+python
+lazygit
+nano
+obsidian
+google-cloud-cli

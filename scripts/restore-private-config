@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Seed missing private machine configs from pass (non-interactive; never prints values).
+# Existing files and symlinks (e.g. from apply-host) are left untouched.
+set -euo pipefail
+
+command -v pass >/dev/null 2>&1 || exit 0
+
+home_config="${XDG_CONFIG_HOME:-${HOME}/.config}"
+
+pass_read_noninteractive() {
+  local entry="$1"
+  PASSWORD_STORE_GPG_OPTS="--batch --no-tty" pass show "$entry" 2>/dev/null
+}
+
+write_private_atomic() {
+  local dst="$1"
+  local dir tmp
+  dir="$(dirname "$dst")"
+  mkdir -p "$dir"
+  (
+    umask 077
+    tmp="$(mktemp -p "$dir" .restore.XXXXXXXXXX)"
+    if ! cat >"$tmp"; then
+      rm -f -- "$tmp"
+      exit 1
+    fi
+    chmod 0600 "$tmp"
+    mv -Tf -- "$tmp" "$dst"
+  )
+}
+
+# 1. ~/.config/environment.d/evoshell.conf (MONITOR_URL + SECMON_HOST)
+env_conf="${home_config}/environment.d/evoshell.conf"
+if [[ ! -e "$env_conf" && ! -L "$env_conf" ]]; then
+  mon_url="$(pass_read_noninteractive evoshell/config/monitor-url | head -n1 | tr -d '\r' || true)"
+  sec_host="$(pass_read_noninteractive evoshell/config/secmon-host | head -n1 | tr -d '\r' || true)"
+  if [[ -n "$mon_url" || -n "$sec_host" ]]; then
+    {
+      [[ -n "$mon_url" ]] && printf 'MONITOR_URL=%s\n' "$mon_url"
+      [[ -n "$sec_host" ]] && printf 'SECMON_HOST=%s\n' "$sec_host"
+    } | write_private_atomic "$env_conf"
+  fi
+fi
+
+# 2. ~/.config/evotop/hosts.toml (and config.toml -> hosts.toml if missing)
+evotop_hosts="${home_config}/evotop/hosts.toml"
+if [[ ! -e "$evotop_hosts" && ! -L "$evotop_hosts" ]]; then
+  if hosts_content="$(pass_read_noninteractive evoshell/config/evotop-hosts)" && [[ -n "$hosts_content" ]]; then
+    printf '%s\n' "$hosts_content" | write_private_atomic "$evotop_hosts"
+    evotop_cfg="${home_config}/evotop/config.toml"
+    if [[ ! -e "$evotop_cfg" && ! -L "$evotop_cfg" ]]; then
+      ln -s -- "hosts.toml" "${evotop_cfg}.new.$$" && mv -Tf -- "${evotop_cfg}.new.$$" "$evotop_cfg"
+    fi
+  fi
+fi
+
+# 3. ~/.config/bash/local
+bash_local="${home_config}/bash/local"
+if [[ ! -e "$bash_local" && ! -L "$bash_local" ]]; then
+  if bash_content="$(pass_read_noninteractive evoshell/config/bash-local)" && [[ -n "$bash_content" ]]; then
+    printf '%s\n' "$bash_content" | write_private_atomic "$bash_local"
+  fi
+fi

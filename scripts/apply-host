@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# Idempotently install/symlink per-host (and optional per-user) configs from
+# evoshell/hosts/<host>[/<user>]/ into ${XDG_CONFIG_HOME:-$HOME/.config}/.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+home_config="${XDG_CONFIG_HOME:-${HOME}/.config}"
+
+mode="auto"   # auto | copy | symlink
+force=0
+
+usage() {
+  cat <<'EOF'
+usage: apply-host [--copy|--symlink] [--force] <host> [user]
+
+Applies configs from evoshell/hosts/<host>/ (or evoshell/hosts/<host>/<user>/)
+into ${XDG_CONFIG_HOME:-$HOME/.config}/.
+
+Default ("auto") behavior:
+  - Runtime-writable JSON configs (evoshell/*.json) are copied as real files
+    so UI edits do not mutate the evoshell hosts/ directory (pass --force to
+    update existing files from the checkout).
+  - Static configs (hypr-local/*.lua, evotop/*.toml, evoshell/*.conf, etc.)
+    are atomically symlinked into evoshell/hosts/.
+
+Options:
+  --copy     Copy all files as real files (updates when --force or missing)
+  --symlink  Symlink all files into evoshell/hosts/
+  --force    Overwrite existing real files when content differs
+EOF
+}
+
+while (($# > 0)); do
+  case "$1" in
+    --copy) mode="copy" ;;
+    --symlink) mode="symlink" ;;
+    --force) force=1 ;;
+    -h|--help|help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "apply-host: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+  shift
+done
+
+host="${1:-}"
+user="${2:-}"
+
+if [[ -z "$host" ]] || (($# > 2)); then
+  usage >&2
+  exit 2
+fi
+
+valid_segment() {
+  local seg="$1"
+  [[ "$seg" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$seg" != *".."* ]]
+}
+
+if ! valid_segment "$host"; then
+  echo "apply-host: invalid host name: ${host}" >&2
+  exit 2
+fi
+
+profile_dir="${root}/hosts/${host}"
+if [[ -n "$user" ]]; then
+  if ! valid_segment "$user"; then
+    echo "apply-host: invalid user name: ${user}" >&2
+    exit 2
+  fi
+  profile_dir="${profile_dir}/${user}"
+fi
+
+if [[ ! -d "$profile_dir" ]]; then
+  echo "apply-host: profile directory not found: ${profile_dir}" >&2
+  exit 1
+fi
+
+install_copy() {
+  local src="$1" dst="$2" dir tmp
+  dir="$(dirname "$dst")"
+  mkdir -p "$dir"
+  if [[ -L "$dst" ]]; then
+    rm -f -- "$dst"
+  elif [[ -f "$dst" ]]; then
+    if cmp -s "$src" "$dst"; then
+      return 0
+    fi
+    if (( force == 0 )); then
+      echo "apply-host: keeping existing ${dst} (use --force to overwrite)"
+      return 0
+    fi
+  fi
+  tmp="$(mktemp -p "$dir" .apply-host.XXXXXXXXXX)"
+  cp -- "$src" "$tmp"
+  chmod 0644 "$tmp"
+  mv -f -T -- "$tmp" "$dst"
+}
+
+atomic_symlink() {
+  local src="$1" dst="$2" tmp="${dst}.new.$$"
+  rm -f -- "$tmp"
+  ln -s -- "$src" "$tmp"
+  mv -Tf -- "$tmp" "$dst"
+}
+
+install_symlink() {
+  local src="$1" dst="$2" dir current backup
+  dir="$(dirname "$dst")"
+  mkdir -p "$dir"
+  if [[ -L "$dst" ]]; then
+    current="$(readlink "$dst" || true)"
+    if [[ "$current" == "$src" ]]; then
+      return 0
+    fi
+    atomic_symlink "$src" "$dst"
+    return 0
+  fi
+  if [[ -e "$dst" ]]; then
+    if (( force == 1 )); then
+      rm -rf -- "$dst"
+    else
+      backup="${dst}.pre-host"
+      if [[ ! -e "$backup" ]]; then
+        mv -- "$dst" "$backup"
+      else
+        rm -rf -- "$dst"
+      fi
+    fi
+  fi
+  atomic_symlink "$src" "$dst"
+}
+
+is_mutable_json() {
+  local rel="$1"
+  case "$rel" in
+    evoshell/*.json) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+applied=0
+while IFS= read -r -d '' src; do
+  rel="${src#"${profile_dir}/"}"
+  dst="${home_config}/${rel}"
+  case "$mode" in
+    copy)
+      install_copy "$src" "$dst"
+      ;;
+    symlink)
+      install_symlink "$src" "$dst"
+      ;;
+    auto)
+      if is_mutable_json "$rel"; then
+        install_copy "$src" "$dst"
+      else
+        install_symlink "$src" "$dst"
+      fi
+      ;;
+  esac
+  applied=$((applied + 1))
+done < <(find "$profile_dir" -type f -print0 | sort -z)
+
+# Ensure evotop reads hosts.toml when config.toml is not separately provided.
+if [[ -f "${profile_dir}/evotop/hosts.toml" && ! -f "${profile_dir}/evotop/config.toml" ]]; then
+  evotop_cfg="${home_config}/evotop/config.toml"
+  if [[ ! -e "$evotop_cfg" || ( -L "$evotop_cfg" && "$(readlink "$evotop_cfg" || true)" == "hosts.toml" ) ]]; then
+    if [[ "$mode" == "copy" ]]; then
+      install_copy "${profile_dir}/evotop/hosts.toml" "$evotop_cfg"
+    else
+      atomic_symlink "hosts.toml" "$evotop_cfg"
+    fi
+  fi
+fi
+
+if [[ -n "$user" ]]; then
+  echo "apply-host: applied ${applied} file(s) from hosts/${host}/${user} into ${home_config}"
+else
+  echo "apply-host: applied ${applied} file(s) from hosts/${host} into ${home_config}"
+fi

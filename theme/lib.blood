@@ -67,7 +67,7 @@ priv fn hex_digit(b: u8) -> i32 {
 
 @budget(max_heap_allocs: 0)
 pub fn parse_hex_rgb(raw: str) -> Option<u32> {
-    let s = raw.trim()
+    let s = raw.trim_view()
     if s.len() != 7u64 {
         return .None
     }
@@ -96,13 +96,13 @@ pub fn pick_color(raw: str, fallback: ui.Color) -> ui.Color {
 }
 
 priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
-    let out = ""
-    let i = lo
-    while i < hi && i < s.len() {
-        out.push_byte(s.byte(i))
-        i += 1u64
-    }
-    out
+    let end = if hi < s.len() { hi } else { s.len() }
+    if lo >= end { return "" }
+    let a = std.text.floor_char_boundary(s, lo)
+    let b = std.text.floor_char_boundary(s, end)
+    if a >= b { return "" }
+    let v: view str = s[a..b]
+    v.to_owned()
 }
 
 priv fn unquote_toml_val(raw: str) -> str {
@@ -120,6 +120,11 @@ priv fn unquote_toml_val(raw: str) -> str {
 pub fn parse_colors_toml(text: str, move base: Palette) -> Palette {
     let p = move base
     let has_surface = false
+    let has_green = false
+    let has_yellow = false
+    let has_blue = false
+    let has_magenta = false
+    let has_cyan = false
     for line_v in text.lines() {
         let line = line_v.trim()
         if line.len() == 0u64 || line.starts_with("#") {
@@ -141,11 +146,41 @@ pub fn parse_colors_toml(text: str, move base: Palette) -> Palette {
         else if key == "foreground" { p.fg = pick_color(val, p.fg) }
         else if key == "accent" { p.accent = pick_color(val, p.accent) }
         else if key == "color1" { p.urgent = pick_color(val, p.urgent) }
-        else if key == "color2" || key == "color10" { p.green = pick_color(val, p.green) }
-        else if key == "color3" || key == "color11" { p.yellow = pick_color(val, p.yellow) }
-        else if key == "color4" || key == "color12" { p.blue = pick_color(val, p.blue) }
-        else if key == "color5" || key == "color13" { p.magenta = pick_color(val, p.magenta) }
-        else if key == "color6" || key == "color14" { p.cyan = pick_color(val, p.cyan) }
+        else if key == "color2" {
+            p.green = pick_color(val, p.green)
+            has_green = true
+        }
+        else if key == "color10" {
+            if !has_green { p.green = pick_color(val, p.green) }
+        }
+        else if key == "color3" {
+            p.yellow = pick_color(val, p.yellow)
+            has_yellow = true
+        }
+        else if key == "color11" {
+            if !has_yellow { p.yellow = pick_color(val, p.yellow) }
+        }
+        else if key == "color4" {
+            p.blue = pick_color(val, p.blue)
+            has_blue = true
+        }
+        else if key == "color12" {
+            if !has_blue { p.blue = pick_color(val, p.blue) }
+        }
+        else if key == "color5" {
+            p.magenta = pick_color(val, p.magenta)
+            has_magenta = true
+        }
+        else if key == "color13" {
+            if !has_magenta { p.magenta = pick_color(val, p.magenta) }
+        }
+        else if key == "color6" {
+            p.cyan = pick_color(val, p.cyan)
+            has_cyan = true
+        }
+        else if key == "color14" {
+            if !has_cyan { p.cyan = pick_color(val, p.cyan) }
+        }
         else if key == "color8" { p.muted = pick_color(val, p.muted) }
     }
     let dl = color_luma(p.surface) - color_luma(p.bg)

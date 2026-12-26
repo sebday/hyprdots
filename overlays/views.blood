@@ -37,7 +37,19 @@ pub struct PowerAction {
     pub icon: str,
 }
 
-pub fn power_actions() -> Vec<PowerAction> {
+@derive(Copy)
+pub struct CachedImg {
+    pub img: Option<ui.ImageId>,
+}
+
+@derive(Copy)
+pub struct ClipThumbEntry {
+    pub img: Option<ui.ImageId>,
+    pub w: f32,
+    pub h: f32,
+}
+
+priv fn power_actions() -> Vec<PowerAction> {
     [
         PowerAction { name: "Lock", icon: "󰌾" },
         PowerAction { name: "Sleep", icon: "󰤄" },
@@ -73,31 +85,33 @@ pub struct OverlayUiState {
     pub clip_query: str,
     pub clip_sel: u64,
     pub clip_items: Vec<ClipItem>,
-    pub clip_thumb_ids: Vec<str>,
-    pub clip_thumb_imgs: Vec<Option<ui.ImageId>>,
-    pub clip_thumb_w: Vec<f32>,
-    pub clip_thumb_h: Vec<f32>,
+    pub clip_thumb_map: Map<str, ClipThumbEntry>,
     pub emoji_items: Vec<EmojiItem>,
     pub emoji_loaded: bool,
-    pub emoji_img_glyphs: Vec<str>,
-    pub emoji_imgs: Vec<Option<ui.ImageId>>,
+    pub emoji_img_map: Map<str, CachedImg>,
+    pub emoji_sync_query: str,
+    pub emoji_sync_sel: u64,
+    pub emoji_sync_pending: bool,
 
     // Runner overlay
     pub all_apps: Vec<DesktopApp>,
+    pub apps_loaded: bool,
+    pub apps_dirty: bool,
+    pub dock_icon_index: Map<str, str>,
+    pub icon_path_cache: Map<str, str>,
     pub runner_query: str,
     pub runner_sel: u64,
     pub runner_results: Vec<RunnerItem>,
     pub runner_runs_json: str,
-    pub runner_icon_paths: Vec<str>,
-    pub runner_icon_imgs: Vec<ui.ImageId>,
+    pub runner_icon_map: Map<str, CachedImg>,
 
     // System Menu overlay (Themes / Wallpapers / Looks)
     pub menu_tab: u8,
     pub menu_sel: u64,
     pub menu_themes: Vec<ThemeItem>,
     pub menu_wallpapers: Vec<WallpaperItem>,
-    pub menu_thumb_paths: Vec<str>,
-    pub menu_thumb_imgs: Vec<ui.ImageId>,
+    pub menu_thumb_map: Map<str, CachedImg>,
+    pub menu_sync_pending: bool,
     pub looks: LooksState,
     pub bar_panels: Vec<BarPanelEntry>,
     pub bar_widgets: Vec<BarPanelEntry>,
@@ -123,7 +137,14 @@ pub struct OverlayUiState {
     pub pending_msgs: Vec<Msg>,
 }
 
-pub fn filtered_dock_indices(s: OverlayUiState) -> Vec<u64> {
+priv fn first_utf8_char(s: str) -> str {
+    if s.len() == 0u64 { return "?" }
+    let d = std.text.decode_char(s, 0u64)
+    let p: view str = s[0u64..d.len]
+    p.to_owned()
+}
+
+priv fn filtered_dock_indices(s: OverlayUiState) -> Vec<u64> {
     let out: Vec<u64> = []
     let q = ascii_lower(s.dock_filter.trim())
     let i: u64 = 0u64
@@ -136,12 +157,12 @@ pub fn filtered_dock_indices(s: OverlayUiState) -> Vec<u64> {
     out
 }
 
-pub fn draw_anchor(s: OverlayUiState, mut v: ui.View<Msg>) {
+priv fn draw_anchor(s: OverlayUiState, mut v: ui.View<Msg>) {
     let clear_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     v.rect("anchor", ui.Box { style: clear_st, w: .Fill, h: .Fill })
 }
 
-pub fn draw_dismiss_scrim(s: OverlayUiState, mut v: ui.View<Msg>) {
+priv fn draw_dismiss_scrim(s: OverlayUiState, mut v: ui.View<Msg>) {
     let scrim_st = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(s.pal.bg, 0.01)) })
     v.row("scrim", ui.Box { style: scrim_st, w: .Fill, h: .Fill }) { mut v =>
         v.on_click(Msg.Dismiss)
@@ -150,12 +171,12 @@ pub fn draw_dismiss_scrim(s: OverlayUiState, mut v: ui.View<Msg>) {
 
 // ---- 1. Power Overlay (matches Power.qml) ----
 
-pub fn power_window_size() -> (f32, f32) {
+priv fn power_window_size() -> (f32, f32) {
     // 5 cells * 88 + 4 gaps * 8 + 2 * 14 pad + 4 border = 504 x 116
     (504.0, 118.0)
 }
 
-pub fn draw_power(s: OverlayUiState, mut v: ui.View<Msg>) {
+priv fn draw_power(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
     let card_st = v.style(ui.Style {
         pad: ui.Insets.all(12.0),
@@ -182,8 +203,8 @@ pub fn draw_power(s: OverlayUiState, mut v: ui.View<Msg>) {
             let idx = i
             v.col("p_${i}", ui.Box { style: cell_st, w: .Fixed(88.0), h: .Fixed(88.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
                 v.on_click(Msg.PowerRun { idx })
-                v.text("ic", act.icon.clone(), ico_st)
-                v.text("nm", act.name.clone(), lbl_st)
+                v.text("ic", act.icon, ico_st)
+                v.text("nm", act.name, lbl_st)
             }
             i += 1u64
         }
@@ -192,7 +213,7 @@ pub fn draw_power(s: OverlayUiState, mut v: ui.View<Msg>) {
 
 // ---- 2. Dock Overlay (centered, icon + 11pt text underneath) ----
 
-pub fn dock_window_size(s: OverlayUiState) -> (f32, f32) {
+priv fn dock_window_size(s: OverlayUiState) -> (f32, f32) {
     let shown = filtered_dock_indices(s)
     let count = if shown.len() == 0u64 { 1u64 } else { shown.len() }
     let w = (count.to_f32() * 98.0) + ((count - 1u64).to_f32() * 8.0) + 36.0
@@ -201,7 +222,7 @@ pub fn dock_window_size(s: OverlayUiState) -> (f32, f32) {
     (clamped_w, h)
 }
 
-pub fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
+priv fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
     let shown = filtered_dock_indices(s)
     let card_st = v.style(ui.Style {
@@ -251,7 +272,7 @@ pub fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
                     let can_drag = s.dock_filter.len() == 0u64
                     v.col("dk_${app.id}", ui.Box { style: cell_st, w: .Fixed(98.0), h: .Fixed(94.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
                         if can_drag {
-                            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                            v.on_drag({ ev: ui.DragEvent =>
                                 match ev.kind {
                                     .Start => .Some(Msg.DockDragStart { id: drag_id.clone() }),
                                     .Move => .Some(Msg.DockDragMove { id: drag_id.clone(), dx: ev.x - ev.start_x }),
@@ -269,7 +290,7 @@ pub fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
                             },
                             .None => {
                                 let fb_st = v.style(theme.text_style(if hot || dragging { p.accent } else { p.fg }, 20.0, true))
-                                let letter = if app.name.len() > 0u64 { app.name[0u64..1u64].clone() } else { "?" }
+                                let letter = first_utf8_char(app.name)
                                 v.text("fb", letter, fb_st)
                             },
                         }
@@ -284,18 +305,18 @@ pub fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
 
 // ---- 4. OSD Overlay (matches Osd.qml) ----
 
-pub fn osd_window_size(s: OverlayUiState) -> (f32, f32) {
+priv fn osd_window_size(s: OverlayUiState) -> (f32, f32) {
     if s.osd.has_progress {
         (308.0, 68.0)
     } else {
-        let chars = s.osd.message.len().to_f32()
+        let chars = std.text.char_count(s.osd.message).to_f32()
         let est = 82.0 + chars * 8.5
         let clamped = if est < 160.0 { 160.0 } else if est > 400.0 { 400.0 } else { est }
         (clamped, 64.0)
     }
 }
 
-pub fn draw_osd(s: OverlayUiState, mut v: ui.View<Msg>) {
+priv fn draw_osd(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
     let card_st = v.style(ui.Style {
         pad: ui.Insets.xy(16.0, 12.0),
@@ -309,7 +330,7 @@ pub fn draw_osd(s: OverlayUiState, mut v: ui.View<Msg>) {
     let msg_st = v.style(theme.text_style(p.fg, 13.0, true))
     v.row("osd_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
         v.row("osd_icw", ui.Box { w: .Fixed(30.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.text("ic", s.osd.icon.clone(), ico_st)
+            v.text("ic", s.osd.icon, ico_st)
         }
         if s.osd.has_progress {
             let track_w: f32 = 142.0
@@ -323,7 +344,7 @@ pub fn draw_osd(s: OverlayUiState, mut v: ui.View<Msg>) {
                 }
             }
             v.row("osd_vw", ui.Box { w: .Fixed(56.0), h: .Fill, align: .Center, justify: .End }) { mut v =>
-                v.text("val", s.osd.message.clone(), msg_st)
+                v.text("val", s.osd.message, msg_st)
             }
         } else if s.osd.message.len() > 0u64 {
             v.text("msg", theme.truncate_utf8(s.osd.message, 38u64), msg_st)

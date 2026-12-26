@@ -183,39 +183,36 @@ pub fn plain_text(raw: str, max_len: u64) -> str {
 }
 
 pub fn parse_shopify_overlay(move base: ShopifyConfig, json_text: str) -> ShopifyConfig {
+    let cfg = move base
     let parsed = try {
         std.json.Value.parse(json_text)?
     } catch {
-        std.json.Bad { .. } => return move base,
+        std.json.Bad { .. } => return cfg,
     }
     let .Some(shop) = parsed.get_view("shopify") else {
-        return move base
+        return cfg
     }
-    let api_url = base.api_url.clone()
     if shop.get_view("apiUrl") is .Some(v) {
         if v.as_str() is .Some(s) {
             let clean = sanitize_https_url(s)
             if clean.len() > 0u64 {
-                api_url = clean
+                cfg.api_url = clean
             }
         }
     }
-    let timezone = base.timezone.clone()
     if shop.get_view("timezone") is .Some(v) {
         if v.as_str() is .Some(s) {
             let clean = strip_spaces(s)
             if clean.len() > 0u64 && clean.len() <= 64u64 {
-                timezone = clean
+                cfg.timezone = clean
             }
         }
     }
-    let poll_min = base.poll_interval_min
     if shop.get_view("pollIntervalMinutes") is .Some(v) {
         if v.as_i64() is .Some(n) {
-            poll_min = clamp_poll_minutes(n)
+            cfg.poll_interval_min = clamp_poll_minutes(n)
         }
     }
-    let stores = base.stores.clone()
     if shop.get_view("stores") is .Some(arr) && arr.is_array() {
         let next: Vec<StoreConfig> = []
         let n = arr.len()
@@ -238,14 +235,9 @@ pub fn parse_shopify_overlay(move base: ShopifyConfig, json_text: str) -> Shopif
                 }
             }
         }
-        stores = next
+        cfg.stores = next
     }
-    ShopifyConfig {
-        api_url,
-        timezone,
-        poll_interval_min: poll_min,
-        stores,
-    }
+    cfg
 }
 
 priv fn env_nonempty(name: str) -> Option<str> needs { std.sys.Env } {
@@ -295,9 +287,22 @@ pub fn load_paths() -> Paths needs { std.sys.Env } {
     }
 }
 
+priv fn unquote_env_val(raw: str) -> str {
+    let s = raw.trim()
+    if s.len() >= 2u64 {
+        let first = s.byte(0u64)
+        let last = s.byte(s.len() - 1u64)
+        if (first == 34u8 && last == 34u8) || (first == 39u8 && last == 39u8) {
+            let inner: view str = s[1u64..s.len() - 1u64]
+            return inner.to_owned()
+        }
+    }
+    s
+}
+
 pub fn load_monitor_url() -> str needs { std.sys.Env, std.sys.Fs } {
     if env_nonempty("MONITOR_URL") is .Some(raw) {
-        let clean = sanitize_https_url(raw)
+        let clean = sanitize_https_url(unquote_env_val(raw))
         if clean.len() > 0u64 {
             return clean
         }
@@ -311,7 +316,8 @@ pub fn load_monitor_url() -> str needs { std.sys.Env, std.sys.Fs } {
             for line in txt.lines() {
                 let t = line.trim()
                 if t.starts_with("MONITOR_URL=") {
-                    let clean = sanitize_https_url(t[12u64..t.len()])
+                    let raw_val: view str = t[12u64..t.len()]
+                    let clean = sanitize_https_url(unquote_env_val(raw_val))
                     if clean.len() > 0u64 {
                         return clean
                     }

@@ -7,4 +7,5 @@ bash "${repo}/scripts/link-evoplayer"
 bash "${repo}/scripts/link-evosync"
 bash "${repo}/scripts/link-evotop"
 bash "${repo}/scripts/link-trading"
+bash "${repo}/scripts/restore-private-config" || true
 "${EVOSHELL_ROOT}/bin/evo-font" apply

@@ -49,6 +49,7 @@ typedef struct {
     uint32_t width;
     uint32_t height;
     int32_t scale;
+    bool in_use;
     bool configured;
     bool dirty;
 } LockOutput;
@@ -68,10 +69,10 @@ struct LockApp {
     struct xkb_state *xkb_state;
 
     LockOutput outputs[MAX_OUTPUTS];
-    int output_count;
 
     LockPalette pal;
-    const uint8_t *bg_rgba;
+    uint8_t *bg_bgra;
+    cairo_surface_t *bg_surf;
     uint32_t bg_w;
     uint32_t bg_h;
 
@@ -254,21 +255,38 @@ static void start_auth(LockApp *app) {
 
 /* ---- Rendering ---- */
 
+static size_t count_utf8_codepoints(const char *s, size_t len) {
+    size_t n = 0;
+    for (size_t i = 0; i < len; i++) {
+        if ((((unsigned char)s[i]) & 0xC0) != 0x80) n++;
+    }
+    return n;
+}
+
 static void mark_all_dirty(LockApp *app) {
-    for (int i = 0; i < app->output_count; i++) {
-        app->outputs[i].dirty = true;
+    for (int i = 0; i < MAX_OUTPUTS; i++) {
+        if (app->outputs[i].in_use) {
+            app->outputs[i].dirty = true;
+        }
     }
 }
 
 static void render_output(LockOutput *out) {
     LockApp *app = out->app;
-    if (!out->configured || out->width == 0 || out->height == 0 || !app->shm) return;
+    if (!out->in_use || !out->configured || out->width == 0 || out->height == 0 || !app->shm) return;
     out->dirty = false;
+
+    int32_t scale = out->scale > 0 ? out->scale : 1;
+    if (scale > 8) scale = 8;
+    bool can_scale = wl_proxy_get_version((struct wl_proxy *)out->surface) >= WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION;
+    if (!can_scale) scale = 1;
 
     uint32_t w = out->width;
     uint32_t h = out->height;
-    uint32_t stride = w * 4;
-    size_t size = (size_t)stride * (size_t)h;
+    uint32_t buf_w = w * (uint32_t)scale;
+    uint32_t buf_h = h * (uint32_t)scale;
+    uint32_t stride = buf_w * 4;
+    size_t size = (size_t)stride * (size_t)buf_h;
 
     int fd = create_shm_file(size);
     if (fd < 0) return;
@@ -278,51 +296,35 @@ static void render_output(LockOutput *out) {
         return;
     }
 
-    cairo_surface_t *surf = cairo_image_surface_create_for_data(data, CAIRO_FORMAT_ARGB32, (int)w, (int)h, (int)stride);
+    cairo_surface_t *surf = cairo_image_surface_create_for_data(data, CAIRO_FORMAT_ARGB32, (int)buf_w, (int)buf_h, (int)stride);
     cairo_t *cr = cairo_create(surf);
+    if (scale > 1) {
+        cairo_scale(cr, (double)scale, (double)scale);
+    }
 
     /* 1. Solid theme backdrop */
     cairo_set_source_rgb(cr, ch_r(app->pal.bg), ch_g(app->pal.bg), ch_b(app->pal.bg));
     cairo_paint(cr);
 
-    /* 2. Pre-decoded & blurred wallpaper (cover-fit) */
-    if (app->bg_rgba && app->bg_w > 0 && app->bg_h > 0) {
-        /* Convert RGBA -> Cairo premultiplied ARGB32 (BGRA on little-endian) */
-        size_t bg_stride = (size_t)app->bg_w * 4;
-        uint8_t *bg_buf = malloc(bg_stride * (size_t)app->bg_h);
-        if (bg_buf) {
-            size_t npx = (size_t)app->bg_w * (size_t)app->bg_h;
-            for (size_t p = 0; p < npx; p++) {
-                uint8_t r = app->bg_rgba[p * 4 + 0];
-                uint8_t g = app->bg_rgba[p * 4 + 1];
-                uint8_t b = app->bg_rgba[p * 4 + 2];
-                bg_buf[p * 4 + 0] = b;
-                bg_buf[p * 4 + 1] = g;
-                bg_buf[p * 4 + 2] = r;
-                bg_buf[p * 4 + 3] = 255;
-            }
-            cairo_surface_t *wp = cairo_image_surface_create_for_data(
-                bg_buf, CAIRO_FORMAT_RGB24, (int)app->bg_w, (int)app->bg_h, (int)bg_stride);
-            double sx = (double)w / (double)app->bg_w;
-            double sy = (double)h / (double)app->bg_h;
-            double sc = sx > sy ? sx : sy;
-            double dw = (double)app->bg_w * sc;
-            double dh = (double)app->bg_h * sc;
-            double ox = ((double)w - dw) * 0.5;
-            double oy = ((double)h - dh) * 0.5;
-            cairo_save(cr);
-            cairo_translate(cr, ox, oy);
-            cairo_scale(cr, sc, sc);
-            cairo_set_source_surface(cr, wp, 0, 0);
-            cairo_paint(cr);
-            cairo_restore(cr);
-            cairo_surface_destroy(wp);
-            free(bg_buf);
+    /* 2. Pre-decoded, blurred, and pre-converted BGRA wallpaper (cover-fit) */
+    if (app->bg_surf && app->bg_w > 0 && app->bg_h > 0) {
+        double sx = (double)w / (double)app->bg_w;
+        double sy = (double)h / (double)app->bg_h;
+        double sc = sx > sy ? sx : sy;
+        double dw = (double)app->bg_w * sc;
+        double dh = (double)app->bg_h * sc;
+        double ox = ((double)w - dw) * 0.5;
+        double oy = ((double)h - dh) * 0.5;
+        cairo_save(cr);
+        cairo_translate(cr, ox, oy);
+        cairo_scale(cr, sc, sc);
+        cairo_set_source_surface(cr, app->bg_surf, 0, 0);
+        cairo_paint(cr);
+        cairo_restore(cr);
 
-            /* Subtle dark tint for crisp input legibility */
-            cairo_set_source_rgba(cr, ch_r(app->pal.bg), ch_g(app->pal.bg), ch_b(app->pal.bg), 0.24);
-            cairo_paint(cr);
-        }
+        /* Subtle dark tint for crisp input legibility */
+        cairo_set_source_rgba(cr, ch_r(app->pal.bg), ch_g(app->pal.bg), ch_b(app->pal.bg), 0.24);
+        cairo_paint(cr);
     }
 
     /* 3. Centered LockView input field (381x67, 3px border) */
@@ -334,7 +336,7 @@ static void render_output(LockOutput *out) {
 
     pthread_mutex_lock(&app->mu);
     bool checking = app->auth_running;
-    size_t dots = app->pw_len;
+    size_t dots = count_utf8_codepoints(app->password, app->pw_len);
     char err_copy[128];
     snprintf(err_copy, sizeof(err_copy), "%s", app->error_msg);
     pthread_mutex_unlock(&app->mu);
@@ -391,18 +393,52 @@ static void render_output(LockOutput *out) {
     cairo_surface_destroy(surf);
 
     struct wl_shm_pool *pool = wl_shm_create_pool(app->shm, fd, (int32_t)size);
-    struct wl_buffer *buf = wl_shm_pool_create_buffer(pool, 0, (int32_t)w, (int32_t)h, (int32_t)stride, WL_SHM_FORMAT_ARGB8888);
+    struct wl_buffer *buf = wl_shm_pool_create_buffer(pool, 0, (int32_t)buf_w, (int32_t)buf_h, (int32_t)stride, WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool);
     munmap(data, size);
     close(fd);
 
+    if (can_scale) {
+        wl_surface_set_buffer_scale(out->surface, scale);
+    }
     wl_surface_attach(out->surface, buf, 0, 0);
-    wl_surface_damage_buffer(out->surface, 0, 0, (int32_t)w, (int32_t)h);
+    wl_surface_damage_buffer(out->surface, 0, 0, (int32_t)buf_w, (int32_t)buf_h);
     wl_surface_commit(out->surface);
     wl_buffer_destroy(buf);
 }
 
 /* ---- Wayland Listeners ---- */
+
+static void on_out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y,
+    int32_t pw, int32_t ph, int32_t sub, const char *make, const char *model, int32_t tr) {
+    (void)d; (void)o; (void)x; (void)y; (void)pw; (void)ph; (void)sub; (void)make; (void)model; (void)tr;
+}
+static void on_out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t r) {
+    (void)d; (void)o; (void)flags; (void)w; (void)h; (void)r;
+}
+static void on_out_done(void *d, struct wl_output *o) { (void)d; (void)o; }
+static void on_out_scale(void *d, struct wl_output *o, int32_t factor) {
+    (void)o;
+    LockOutput *out = (LockOutput *)d;
+    if (!out || !out->in_use) return;
+    int32_t s = factor > 0 ? factor : 1;
+    if (s > 8) s = 8;
+    if (out->scale != s) {
+        out->scale = s;
+        out->dirty = true;
+    }
+}
+static void on_out_name(void *d, struct wl_output *o, const char *name) { (void)d; (void)o; (void)name; }
+static void on_out_description(void *d, struct wl_output *o, const char *desc) { (void)d; (void)o; (void)desc; }
+
+static const struct wl_output_listener g_out_listener = {
+    .geometry = on_out_geometry,
+    .mode = on_out_mode,
+    .done = on_out_done,
+    .scale = on_out_scale,
+    .name = on_out_name,
+    .description = on_out_description,
+};
 
 static void on_lock_surface_configure(void *data, struct ext_session_lock_surface_v1 *ls,
                                       uint32_t serial, uint32_t width, uint32_t height) {
@@ -558,6 +594,9 @@ static void on_seat_caps(void *data, struct wl_seat *seat, uint32_t caps) {
     if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !app->keyboard) {
         app->keyboard = wl_seat_get_keyboard(seat);
         wl_keyboard_add_listener(app->keyboard, &g_kbd_listener, app);
+    } else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && app->keyboard) {
+        wl_keyboard_destroy(app->keyboard);
+        app->keyboard = NULL;
     }
 }
 static void on_seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (void)s; (void)n; }
@@ -578,13 +617,24 @@ static void on_reg_global(void *data, struct wl_registry *reg, uint32_t name, co
         wl_seat_add_listener(app->seat, &g_seat_listener, app);
     } else if (strcmp(iface, ext_session_lock_manager_v1_interface.name) == 0) {
         app->lock_mgr = wl_registry_bind(reg, name, &ext_session_lock_manager_v1_interface, 1);
-    } else if (strcmp(iface, wl_output_interface.name) == 0 && app->output_count < MAX_OUTPUTS) {
-        LockOutput *o = &app->outputs[app->output_count++];
+    } else if (strcmp(iface, wl_output_interface.name) == 0) {
+        LockOutput *o = NULL;
+        for (int i = 0; i < MAX_OUTPUTS; i++) {
+            if (!app->outputs[i].in_use) {
+                o = &app->outputs[i];
+                break;
+            }
+        }
+        if (!o) return;
         memset(o, 0, sizeof(*o));
         o->app = app;
         o->reg_name = name;
         o->scale = 1;
+        o->in_use = true;
         o->wl_out = wl_registry_bind(reg, name, &wl_output_interface, ver >= 4 ? 4 : ver);
+        if (o->wl_out) {
+            wl_output_add_listener(o->wl_out, &g_out_listener, o);
+        }
         if (app->lock) {
             create_lock_surface_for(app, o);
         }
@@ -594,13 +644,12 @@ static void on_reg_global(void *data, struct wl_registry *reg, uint32_t name, co
 static void on_reg_remove(void *data, struct wl_registry *reg, uint32_t name) {
     (void)reg;
     LockApp *app = (LockApp *)data;
-    for (int i = 0; i < app->output_count; i++) {
-        if (app->outputs[i].reg_name == name) {
+    for (int i = 0; i < MAX_OUTPUTS; i++) {
+        if (app->outputs[i].in_use && app->outputs[i].reg_name == name) {
             if (app->outputs[i].lock_surface) ext_session_lock_surface_v1_destroy(app->outputs[i].lock_surface);
             if (app->outputs[i].surface) wl_surface_destroy(app->outputs[i].surface);
             if (app->outputs[i].wl_out) wl_output_destroy(app->outputs[i].wl_out);
-            memmove(&app->outputs[i], &app->outputs[i + 1], (size_t)(app->output_count - i - 1) * sizeof(LockOutput));
-            app->output_count--;
+            memset(&app->outputs[i], 0, sizeof(LockOutput));
             break;
         }
     }
@@ -654,45 +703,65 @@ int32_t evo_lock_run(
     app.pal.error = err_rgb;
     app.pal.muted = muted_rgb;
     app.pal.radius = corner_radius;
-    if (bg_rgba && bg_w > 0 && bg_h > 0 && bg_rgba_len >= (uint64_t)bg_w * (uint64_t)bg_h * 4u) {
-        app.bg_rgba = bg_rgba;
-        app.bg_w = bg_w;
-        app.bg_h = bg_h;
-    }
 
     if (pipe2(app.wake_pipe, O_NONBLOCK | O_CLOEXEC) < 0) return -3;
     pthread_mutex_init(&app.mu, NULL);
+    int32_t ret = 1;
+
+    /* Pre-convert RGBA wallpaper to Cairo BGRA surface once */
+    if (bg_rgba && bg_w > 0 && bg_h > 0 && bg_rgba_len >= (uint64_t)bg_w * (uint64_t)bg_h * 4u) {
+        size_t npx = (size_t)bg_w * (size_t)bg_h;
+        size_t bg_stride = (size_t)bg_w * 4;
+        app.bg_bgra = malloc(bg_stride * (size_t)bg_h);
+        if (app.bg_bgra) {
+            for (size_t p = 0; p < npx; p++) {
+                uint8_t r = bg_rgba[p * 4 + 0];
+                uint8_t g = bg_rgba[p * 4 + 1];
+                uint8_t b = bg_rgba[p * 4 + 2];
+                app.bg_bgra[p * 4 + 0] = b;
+                app.bg_bgra[p * 4 + 1] = g;
+                app.bg_bgra[p * 4 + 2] = r;
+                app.bg_bgra[p * 4 + 3] = 255;
+            }
+            app.bg_surf = cairo_image_surface_create_for_data(
+                app.bg_bgra, CAIRO_FORMAT_RGB24, (int)bg_w, (int)bg_h, (int)bg_stride);
+            app.bg_w = bg_w;
+            app.bg_h = bg_h;
+        }
+    }
+
     app.xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     app.dpy = wl_display_connect(NULL);
     if (!app.dpy || !app.xkb_ctx) {
-        if (app.dpy) wl_display_disconnect(app.dpy);
-        if (app.xkb_ctx) xkb_context_unref(app.xkb_ctx);
-        close(app.wake_pipe[0]);
-        close(app.wake_pipe[1]);
-        pthread_mutex_destroy(&app.mu);
-        return -4;
+        ret = -4;
+        goto cleanup;
     }
 
     app.reg = wl_display_get_registry(app.dpy);
+    if (!app.reg) {
+        ret = -4;
+        goto cleanup;
+    }
     wl_registry_add_listener(app.reg, &g_reg_listener, &app);
     wl_display_roundtrip(app.dpy);
     wl_display_roundtrip(app.dpy);
 
-    if (!app.lock_mgr || !app.compositor || !app.shm || app.output_count == 0) {
+    int active_outputs = 0;
+    for (int i = 0; i < MAX_OUTPUTS; i++) {
+        if (app.outputs[i].in_use) active_outputs++;
+    }
+    if (!app.lock_mgr || !app.compositor || !app.shm || active_outputs == 0) {
         fprintf(stderr, "evo-lock: missing Wayland lock manager or outputs\n");
-        wl_registry_destroy(app.reg);
-        wl_display_disconnect(app.dpy);
-        xkb_context_unref(app.xkb_ctx);
-        close(app.wake_pipe[0]);
-        close(app.wake_pipe[1]);
-        pthread_mutex_destroy(&app.mu);
-        return -5;
+        ret = -5;
+        goto cleanup;
     }
 
     app.lock = ext_session_lock_manager_v1_lock(app.lock_mgr);
     ext_session_lock_v1_add_listener(app.lock, &g_lock_listener, &app);
-    for (int i = 0; i < app.output_count; i++) {
-        create_lock_surface_for(&app, &app.outputs[i]);
+    for (int i = 0; i < MAX_OUTPUTS; i++) {
+        if (app.outputs[i].in_use) {
+            create_lock_surface_for(&app, &app.outputs[i]);
+        }
     }
     wl_display_roundtrip(app.dpy);
 
@@ -714,14 +783,15 @@ int32_t evo_lock_run(
 
         if (res == 1) {
             app.unlocked = true;
+            ret = 0;
             break;
         } else if (res == -1) {
             snprintf(app.error_msg, sizeof(app.error_msg), "Authentication failed");
             mark_all_dirty(&app);
         }
 
-        for (int i = 0; i < app.output_count; i++) {
-            if (app.outputs[i].dirty && app.outputs[i].configured) {
+        for (int i = 0; i < MAX_OUTPUTS; i++) {
+            if (app.outputs[i].in_use && app.outputs[i].dirty && app.outputs[i].configured) {
                 render_output(&app.outputs[i]);
             }
         }
@@ -753,12 +823,13 @@ cleanup:
     if (app.unlocked && app.lock) {
         ext_session_lock_v1_unlock_and_destroy(app.lock);
         app.lock = NULL;
-        wl_display_roundtrip(app.dpy);
+        if (app.dpy) wl_display_roundtrip(app.dpy);
     } else if (app.lock) {
         ext_session_lock_v1_destroy(app.lock);
         app.lock = NULL;
     }
-    for (int i = 0; i < app.output_count; i++) {
+    for (int i = 0; i < MAX_OUTPUTS; i++) {
+        if (!app.outputs[i].in_use) continue;
         if (app.outputs[i].lock_surface) ext_session_lock_surface_v1_destroy(app.outputs[i].lock_surface);
         if (app.outputs[i].surface) wl_surface_destroy(app.outputs[i].surface);
         if (app.outputs[i].wl_out) wl_output_destroy(app.outputs[i].wl_out);
@@ -769,7 +840,9 @@ cleanup:
     if (app.shm) wl_shm_destroy(app.shm);
     if (app.compositor) wl_compositor_destroy(app.compositor);
     if (app.reg) wl_registry_destroy(app.reg);
-    wl_display_disconnect(app.dpy);
+    if (app.dpy) wl_display_disconnect(app.dpy);
+    if (app.bg_surf) cairo_surface_destroy(app.bg_surf);
+    free(app.bg_bgra);
     if (app.xkb_state) xkb_state_unref(app.xkb_state);
     if (app.xkb_keymap) xkb_keymap_unref(app.xkb_keymap);
     if (app.xkb_ctx) xkb_context_unref(app.xkb_ctx);
@@ -780,5 +853,5 @@ cleanup:
     close(app.wake_pipe[0]);
     close(app.wake_pipe[1]);
     pthread_mutex_destroy(&app.mu);
-    return app.unlocked ? 0 : 1;
+    return ret;
 }

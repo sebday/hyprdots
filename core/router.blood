@@ -160,17 +160,14 @@ pub fn HyprState.new() -> HyprState {
     }
 }
 
-priv fn ascii_slice(s: str, lo: u64, hi: u64) -> str {
-    let out = ""
-    let i = lo
-    while i < hi && i < s.len() {
-        let b = s.byte(i)
-        if b < 128u8 {
-            out.push_byte(b)
-        }
-        i += 1u64
-    }
-    out
+priv fn utf8_slice(s: str, lo: u64, hi: u64) -> str {
+    let end = if hi < s.len() { hi } else { s.len() }
+    if lo >= end { return "" }
+    let a = std.text.floor_char_boundary(s, lo)
+    let b = std.text.floor_char_boundary(s, end)
+    if a >= b { return "" }
+    let v: view str = s[a..b]
+    v.to_owned()
 }
 
 priv fn parse_ws_id(raw: str) -> Option<i64> {
@@ -207,21 +204,17 @@ pub fn HyprState.apply_event(mut h: HyprState, line: str) -> bool {
     } catch {
         std.NotFound { .. } => return false,
     }
-    let ev = ascii_slice(trimmed, 0u64, sep)
+    let ev = utf8_slice(trimmed, 0u64, sep)
     let payload_start = sep + 2u64
-    let payload_len = if trimmed.len() > payload_start { trimmed.len() - payload_start } else { 0u64 }
-    let payload = config.plain_text(trimmed, trimmed.len())
-    let data = if payload_start < payload.len() {
-        ascii_slice(payload, payload_start, payload.len())
-    } else if payload_len > 0u64 {
-        ascii_slice(trimmed, payload_start, trimmed.len())
+    let data = if payload_start < trimmed.len() {
+        utf8_slice(trimmed, payload_start, trimmed.len())
     } else {
         ""
     }
 
     if ev == "workspace" || ev == "workspacev2" {
         let first_comma = try { data.find(",")? } catch { std.NotFound { .. } => data.len() }
-        let ws_tok = ascii_slice(data, 0u64, first_comma)
+        let ws_tok = utf8_slice(data, 0u64, first_comma)
         match parse_ws_id(ws_tok) {
             .Some(id) => {
                 h.active_workspace = id
@@ -232,12 +225,12 @@ pub fn HyprState.apply_event(mut h: HyprState, line: str) -> bool {
     }
     if ev == "focusedmon" {
         let comma = try { data.find(",")? } catch { std.NotFound { .. } => data.len() }
-        let mon = ascii_slice(data, 0u64, comma).trim()
+        let mon = config.plain_text(utf8_slice(data, 0u64, comma), 64u64)
         if mon.len() > 0u64 {
             h.focused_monitor = mon
         }
         if comma + 1u64 < data.len() {
-            match parse_ws_id(ascii_slice(data, comma + 1u64, data.len())) {
+            match parse_ws_id(utf8_slice(data, comma + 1u64, data.len())) {
                 .Some(id) => { h.active_workspace = id },
                 .None => {},
             }
@@ -246,9 +239,9 @@ pub fn HyprState.apply_event(mut h: HyprState, line: str) -> bool {
     }
     if ev == "activewindow" {
         let comma = try { data.find(",")? } catch { std.NotFound { .. } => data.len() }
-        h.active_class = config.plain_text(ascii_slice(data, 0u64, comma), 96u64)
+        h.active_class = config.plain_text(utf8_slice(data, 0u64, comma), 96u64)
         h.active_title = if comma + 1u64 < data.len() {
-            config.plain_text(ascii_slice(data, comma + 1u64, data.len()), 160u64)
+            config.plain_text(utf8_slice(data, comma + 1u64, data.len()), 160u64)
         } else {
             ""
         }
@@ -328,7 +321,7 @@ pub fn parse_ipc_request(line: str) -> IpcCmd {
     if cmd == "status" { return IpcCmd.Status }
     if cmd == "list" { return IpcCmd.List }
     if cmd == "summon" { return IpcCmd.Summon { panel } }
-    if cmd == "dismiss" { return IpcCmd.Dismiss { panel } }
+    if cmd == "dismiss" || cmd == "hide" { return IpcCmd.Dismiss { panel } }
     if cmd == "toggle" { return IpcCmd.Toggle { panel } }
     if cmd == "lock" { return IpcCmd.Lock }
     if cmd == "unlock" { return IpcCmd.Unlock }
@@ -479,22 +472,72 @@ pub fn dispatch_ipc(mut st: DaemonState, move cmd: IpcCmd) -> str needs { Daemon
     }
 }
 
-/// Reads a single newline-delimited request (capped at 16 KiB) from a connected socket,
+/// Reads a single newline-delimited request (capped at 16 KiB, 2s timeout) from a connected socket,
 /// dispatches it, and writes back the JSON response.
-pub fn handle_connection(mut st: DaemonState, move conn: std.os.Fd) needs { std.sys.Net, DaemonHost } {
+pub fn handle_connection(mut st: DaemonState, move conn: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, DaemonHost } {
     defer std.sys.Net.close_quiet(move conn)
+    let nb_ok = try {
+        std.sys.Net.set_nonblocking(conn, true)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !nb_ok {
+        return
+    }
+    let poller = try {
+        std.sys.Poll.open()?
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    defer {
+        let _ = try { std.sys.Poll.close(mut poller)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    let reg_ok = try {
+        std.sys.Poll.register_fd(mut poller, conn.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !reg_ok {
+        return
+    }
+
     let req_buf: Vec<u8> = Vec.with_capacity<u8>(512u64)
+    let chunk = std.bytes.Bytes.with_capacity(512u64)
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity<std.sys.PollEvent>(4u64)
     let limit: u64 = 16384u64
+    let read_deadline = std.sys.Clock.now() + 2_000_000_000u64
     let done = false
     while !done && req_buf.len() < limit {
-        let chunk = std.bytes.Bytes.with_capacity(512u64)
-        let n = try {
-            std.sys.Net.recv(conn, mut chunk)?
+        chunk.clear()
+        let step: i32 = try {
+            let n = std.sys.Net.recv(conn, mut chunk)?
+            if n == 0u64 { 0i32 } else { 1i32 }
         } catch {
-            std.sys.IoError { .. } => 0u64,
+            std.sys.IoError { kind, .. } => match kind {
+                .WouldBlock => 2i32,
+                _ => 0i32,
+            },
         }
-        if n == 0u64 {
+        if step == 0i32 {
             break
+        }
+        if step == 2i32 {
+            let now = std.sys.Clock.now()
+            if now >= read_deadline {
+                break
+            }
+            events.clear()
+            let waited = try {
+                std.sys.Poll.wait(mut poller, mut events, .Some(read_deadline - now))?
+            } catch {
+                std.sys.IoError { .. } => 0u64,
+            }
+            if waited == 0u64 {
+                break
+            }
+            continue
         }
         let i: u64 = 0u64
         while i < chunk.len() && req_buf.len() < limit {
@@ -516,11 +559,48 @@ pub fn handle_connection(mut st: DaemonState, move conn: std.os.Fd) needs { std.
         .Some(line) => dispatch_ipc(mut st, parse_ipc_request(line)),
         .None => "{\"ok\":false,\"error\":\"invalid_utf8\"}\n",
     }
-    let rb: [u8] = reply
+    let tx = std.bytes.Bytes.with_capacity(reply.len())
+    tx.push_str(reply)
     let _ = try {
-        std.sys.Net.send(conn, rb)?
+        std.sys.Poll.modify_fd(mut poller, conn.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Writable))?
         true
     } catch {
         std.sys.IoError { .. } => false,
+    }
+    let sent: u64 = 0u64
+    let write_deadline = std.sys.Clock.now() + 2_000_000_000u64
+    while sent < tx.len() {
+        let step: i32 = try {
+            let n = std.sys.Net.send_from(conn, tx, sent)?
+            if n == 0u64 {
+                0i32
+            } else {
+                sent += n
+                1i32
+            }
+        } catch {
+            std.sys.IoError { kind, .. } => match kind {
+                .WouldBlock => 2i32,
+                _ => 0i32,
+            },
+        }
+        if step == 0i32 {
+            break
+        }
+        if step == 2i32 {
+            let now = std.sys.Clock.now()
+            if now >= write_deadline {
+                break
+            }
+            events.clear()
+            let waited = try {
+                std.sys.Poll.wait(mut poller, mut events, .Some(write_deadline - now))?
+            } catch {
+                std.sys.IoError { .. } => 0u64,
+            }
+            if waited == 0u64 {
+                break
+            }
+        }
     }
 }

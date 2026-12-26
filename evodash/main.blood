@@ -1,55 +1,129 @@
 namespace evodash
 
-priv const THEME_POLL_NS: u64 = 2_000_000_000u64
-priv const CACHE_POLL_NS: u64 = 5_000_000_000u64
+priv const THEME_POLL_FALLBACK_NS: u64 = 2_000_000_000u64
+priv const CACHE_POLL_FALLBACK_NS: u64 = 5_000_000_000u64
+priv const THEME_POLL_WATCH_NS: u64 = 45_000_000_000u64
+priv const CACHE_POLL_WATCH_NS: u64 = 45_000_000_000u64
 priv const COUNTDOWN_TICK_NS: u64 = 1_000_000_000u64
 priv const REFRESH_COOLDOWN_NS: i64 = 15_000_000_000
 
-pub const HELP_STATUS_MARKER: str = "__help__"
-pub const URL_TOGGLE_HELP: str = "evodash://toggle-help"
-pub const URL_CLOSE_HELP: str = "evodash://close-help"
-
 pub fn is_help_open(s: DashTuiState) -> bool {
-    s.status_text == HELP_STATUS_MARKER
+    s.help_open
 }
 
-@budget(max_heap_allocs: 0)
-priv fn has_active_countdown(s: DashTuiState) -> bool {
+/// Shortest remaining active 5h quota countdown in seconds (`0` when no countdown is active).
+pub fn min_active_countdown_secs(s: DashTuiState) -> i64 {
     if !s.usage.ok {
-        return false
+        return 0
     }
-    let gem_s = if s.usage.gemini_5h_pct == 0 { reset_remain_secs(s.usage.gemini_5h_reset, s.now_ns) } else { 0 }
-    let cla_s = if s.usage.claude_5h_pct == 0 { reset_remain_secs(s.usage.claude_5h_reset, s.now_ns) } else { 0 }
-    gem_s > 0 || cla_s > 0
+    let gem_s = reset_remain_secs(s.usage.gemini_5h_reset, s.now_ns)
+    let cla_s = if s.usage.claude_5h_pct == 0 {
+        reset_remain_secs(s.usage.claude_5h_reset, s.now_ns)
+    } else {
+        0
+    }
+    if gem_s > 0 && cla_s > 0 {
+        if gem_s < cla_s { gem_s } else { cla_s }
+    } else if gem_s > 0 {
+        gem_s
+    } else if cla_s > 0 {
+        cla_s
+    } else {
+        0
+    }
 }
 
-priv fn reload_caches_preserving_help(mut s: DashTuiState) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    let was_help = is_help_open(s)
-    let changed = reload_caches(mut s)
-    if was_help {
-        s.status_text = HELP_STATUS_MARKER
+/// Next tick cadence for an active countdown: 1s while `< 3600s` (`Xm Ys` / `Ys`),
+/// or until the next minute boundary (1..=60s) when `>= 3600s` (`Xh Ym`).
+pub fn countdown_step_ns(rem_secs: i64) -> u64 {
+    if rem_secs <= 0 {
+        return 0u64
     }
-    changed
+    if rem_secs < 3600 {
+        return COUNTDOWN_TICK_NS
+    }
+    let wait_sec = (rem_secs % 60) + 1
+    (wait_sec * 1_000_000_000).to_u64()
+}
+
+priv fn has_second_store(s: DashTuiState) -> bool {
+    visible_store_indices(s).1.is_some()
+}
+
+priv fn clamp_focused_section(mut s: DashTuiState) {
+    if s.focused_section == SECTION_STORE_1 && !has_second_store(s) {
+        s.focused_section = SECTION_STORE_0
+    }
+}
+
+/// Real vertical scroll ceiling from active `tui.Scroll` slots (`0` when no scroll container is mounted).
+pub fn max_scroll_y(decl: tui.engine.Decl, laid: tui.engine.Laid) -> u32 {
+    if decl.scrolls.len() == 0u64 {
+        return 0u32
+    }
+    let best: u64 = 0u64
+    for si in 0u64..decl.scrolls.len() {
+        let node = decl.scrolls[si].node.to_u64()
+        if node < laid.content_h.len() && node < laid.inner.len() {
+            let ch = laid.content_h[node]
+            let ih = laid.inner[node].h.to_u64()
+            if ch > ih {
+                let lim = ch - ih
+                if lim > best {
+                    best = lim
+                }
+            }
+        }
+    }
+    if best > 100000u64 { 100000u32 } else { best.to_u32() }
+}
+
+/// Applies a vertical scroll delta clamped to `0..=max_y`.
+pub fn apply_scroll_by(mut s: DashTuiState, delta: i32, max_y: u32) -> tui.Action {
+    let cur = s.scroll_y.to_i64()
+    let next_i = cur + delta.to_i64()
+    let limit = max_y.to_i64()
+    let clamped: u32 = if next_i <= 0 || limit <= 0 {
+        0u32
+    } else if next_i > limit {
+        max_y
+    } else {
+        next_i.to_u32()
+    }
+    if clamped != s.scroll_y {
+        s.scroll_y = clamped
+        tui.Action.Redraw
+    } else {
+        tui.Action.None
+    }
 }
 
 /// Pure UI state transitions (usable from both live runtime and headless tests).
 pub fn apply_ui_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action {
     match msg {
         Msg.FocusNext => {
-            s.focused_section = (s.focused_section + 1u8) % SECTION_COUNT
-            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            let next = (s.focused_section + 1u8) % SECTION_COUNT
+            if next == SECTION_STORE_1 && !has_second_store(s) {
+                next = SECTION_MONITOR
+            }
+            s.focused_section = next
             tui.Action.Redraw
         },
         Msg.FocusPrev => {
-            s.focused_section = if s.focused_section == 0u8 { SECTION_COUNT - 1u8 } else { s.focused_section - 1u8 }
-            s.ui_rev = s.ui_rev.wrapping_add(1u64)
+            let prev = if s.focused_section == 0u8 { SECTION_COUNT - 1u8 } else { s.focused_section - 1u8 }
+            if prev == SECTION_STORE_1 && !has_second_store(s) {
+                prev = SECTION_STORE_0
+            }
+            s.focused_section = prev
             tui.Action.Redraw
         },
         Msg.FocusSection { idx } => {
             let clamped = if idx >= SECTION_COUNT { SECTION_COUNT - 1u8 } else { idx }
+            if clamped == SECTION_STORE_1 && !has_second_store(s) {
+                clamped = SECTION_STORE_0
+            }
             if s.focused_section != clamped {
                 s.focused_section = clamped
-                s.ui_rev = s.ui_rev.wrapping_add(1u64)
                 tui.Action.Redraw
             } else {
                 tui.Action.None
@@ -64,7 +138,6 @@ pub fn apply_ui_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action {
                 } else {
                     s.store_offset = ((s.store_offset.to_u64() + 1u64) % n).to_u8()
                 }
-                s.ui_rev = s.ui_rev.wrapping_add(1u64)
                 tui.Action.Redraw
             } else {
                 tui.Action.None
@@ -81,7 +154,6 @@ pub fn apply_ui_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action {
                     let cur = s.store_offset.to_u64()
                     s.store_offset = (if cur == 0u64 { n - 1u64 } else { cur - 1u64 }).to_u8()
                 }
-                s.ui_rev = s.ui_rev.wrapping_add(1u64)
                 tui.Action.Redraw
             } else {
                 tui.Action.None
@@ -92,52 +164,29 @@ pub fn apply_ui_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action {
             if idx.to_u64() < n {
                 if s.solo_store == idx {
                     s.solo_store = UNFOCUSED_STORE
-                    s.store_offset = 0u8
+                    s.store_offset = if s.prev_store_offset.to_u64() < n { s.prev_store_offset } else { 0u8 }
                 } else {
+                    if s.solo_store == UNFOCUSED_STORE {
+                        s.prev_store_offset = s.store_offset
+                    }
                     s.solo_store = idx
                     s.store_offset = idx
                 }
-                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+                clamp_focused_section(mut s)
                 tui.Action.Redraw
             } else {
                 tui.Action.None
             }
         },
-        Msg.ScrollBy { delta } => {
-            let cur = s.scroll_y.to_i64()
-            let next_i = cur + delta.to_i64()
-            let clamped: u32 = if next_i <= 0 {
-                0u32
-            } else if next_i > 2000 {
-                2000u32
-            } else {
-                next_i.to_u32()
-            }
-            if clamped != s.scroll_y {
-                s.scroll_y = clamped
-                s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                tui.Action.Redraw
-            } else {
-                tui.Action.None
-            }
+        Msg.ScrollBy { delta } => apply_scroll_by(mut s, delta, 2000u32),
+        Msg.ToggleHelp => {
+            s.help_open = !s.help_open
+            tui.Action.Redraw
         },
-        Msg.OpenUrl { url } => {
-            if url == URL_TOGGLE_HELP {
-                if is_help_open(s) {
-                    s.status_text = "live"
-                } else {
-                    s.status_text = HELP_STATUS_MARKER
-                }
-                s.ui_rev = s.ui_rev.wrapping_add(1u64)
+        Msg.CloseHelp => {
+            if s.help_open {
+                s.help_open = false
                 tui.Action.Redraw
-            } else if url == URL_CLOSE_HELP {
-                if is_help_open(s) {
-                    s.status_text = "live"
-                    s.ui_rev = s.ui_rev.wrapping_add(1u64)
-                    tui.Action.Redraw
-                } else {
-                    tui.Action.None
-                }
             } else {
                 tui.Action.None
             }
@@ -147,7 +196,7 @@ pub fn apply_ui_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action {
     }
 }
 
-/// Live message dispatcher including cache/theme reload, refresh scripts, help modal, and Brave link opening.
+/// Live message dispatcher including refresh scripts, help modal, and Brave link opening.
 pub fn apply_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     match msg {
         Msg.Refresh => {
@@ -168,20 +217,6 @@ pub fn apply_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action needs { std.s
             }
             tui.Action.None
         },
-        Msg.PollCaches => {
-            if reload_caches_preserving_help(mut s) {
-                tui.Action.Redraw
-            } else {
-                tui.Action.None
-            }
-        },
-        Msg.PollTheme => {
-            if reload_theme(mut s) {
-                tui.Action.Redraw
-            } else {
-                tui.Action.None
-            }
-        },
         Msg.OpenFocused => {
             let url = focused_section_url(s)
             if url.len() > 0u64 {
@@ -190,16 +225,23 @@ pub fn apply_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action needs { std.s
             tui.Action.None
         },
         Msg.OpenUrl { url } => {
-            if url == URL_TOGGLE_HELP || url == URL_CLOSE_HELP {
-                apply_ui_msg(mut s, Msg.OpenUrl { url })
-            } else {
-                if url.len() > 0u64 {
-                    open_url_brave(url)
-                }
-                tui.Action.None
+            if url.len() > 0u64 {
+                open_url_brave(url)
             }
+            tui.Action.None
         },
         other => apply_ui_msg(mut s, move other),
+    }
+}
+
+priv fn dispatch_live_msg(
+    mut state: DashTuiState,
+    rt: tui.Runtime<Msg>,
+    move msg: Msg,
+) -> tui.Action needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match msg {
+        Msg.ScrollBy { delta } => apply_scroll_by(mut state, delta, max_scroll_y(rt.view.decl, rt.laid)),
+        other => apply_msg(mut state, move other),
     }
 }
 
@@ -219,12 +261,12 @@ pub fn key_to_msg(code: u32, mods: u8, kind: u8, s: DashTuiState) -> Option<Msg>
     }
 
     // When the ? help overlay is open, trap keys so Esc / ? closes it and q quits.
-    if is_help_open(s) {
+    if s.help_open {
         if !is_press || has_ctrl || has_alt {
             return .None
         }
         if code == 63u32 || code == terminal.KEY_ESCAPE {
-            return .Some(Msg.OpenUrl { url: URL_CLOSE_HELP })
+            return .Some(Msg.CloseHelp)
         }
         if code == 113u32 || code == 81u32 {
             return .Some(Msg.Quit)
@@ -267,7 +309,7 @@ pub fn key_to_msg(code: u32, mods: u8, kind: u8, s: DashTuiState) -> Option<Msg>
         return .None
     }
     if code == 63u32 {
-        return .Some(Msg.OpenUrl { url: URL_TOGGLE_HELP })
+        return .Some(Msg.ToggleHelp)
     }
     if code == 113u32 || code == 81u32 {
         return .Some(Msg.Quit)
@@ -314,6 +356,8 @@ priv fn setup_inotify(p: config.Paths) -> sys.DirWatcher needs { sys.SysHost, st
         ensure_dir("${p.cache_dir}/cloudflare")
         ensure_dir("${p.cache_dir}/cursor")
     }
+    ensure_dir(p.state_dir)
+    ensure_dir(p.config_dir)
     let w = sys.DirWatcher.open()
     if w.is_open() {
         if p.cache_dir.len() > 0u64 {
@@ -355,9 +399,6 @@ priv fn run_tui() -> u8 needs {
     sys.SysHost,
 } {
     std.sys.Process.ignore_sigpipe()
-    let p = config.load_paths()
-    let cfg = config.load_shopify(p)
-    let state = load_cached_state(p, cfg)
 
     let run_cfg = tui.RunConfig {
         alt_screen: true,
@@ -369,243 +410,294 @@ priv fn run_tui() -> u8 needs {
     }
 
     let host = tui.open_host(run_cfg)
-    let wch = terminal.WakeChannel.open()
-    let watcher = setup_inotify(p)
-
-    let exit_code: u8 = 0u8
     if !host.is_tty() {
         std.sys.Stdio.eprintln("evodash: stdout/stdin must be an interactive TTY")
-        exit_code = 1u8
+        let _ = host.close()
+        return 1u8
+    }
+
+    let p = config.load_paths()
+    let cfg = config.load_shopify(p)
+    let state = load_cached_state(move p, move cfg)
+    let wch = terminal.WakeChannel.open()
+    let watcher = setup_inotify(state.paths)
+
+    let ws = host.size()
+    let cols = if ws.ws_col > 0u16 { ws.ws_col } else { 120u16 }
+    let rows = if ws.ws_row > 0u16 { ws.ws_row } else { 40u16 }
+    let caps = terminal.caps_from_env()
+    let mode = if state.pal.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+
+    let rt = tui.Runtime.new<Msg>(cols, rows, mode, caps, run_cfg)
+    rt.set_theme(palette_to_tui_theme(state.pal))
+    rt.set_title("Dashboard")
+
+    let now_start = host.now()
+    let theme_poll_ns = if watcher.is_open() { THEME_POLL_WATCH_NS } else { THEME_POLL_FALLBACK_NS }
+    let cache_poll_ns = if watcher.is_open() { CACHE_POLL_WATCH_NS } else { CACHE_POLL_FALLBACK_NS }
+    let auto_poll_ns: u64 = (state.cfg.poll_interval_min * 60 * 1_000_000_000).to_u64()
+    let next_theme_ns = now_start + theme_poll_ns
+    let next_cache_ns = now_start + cache_poll_ns
+    let next_auto_refresh_ns = now_start + auto_poll_ns
+    let init_cd_secs = min_active_countdown_secs(state)
+    let next_countdown_ns = if init_cd_secs > 0 {
+        now_start + countdown_step_ns(init_cd_secs)
     } else {
-        let ws = host.size()
-        let cols = if ws.ws_col > 0u16 { ws.ws_col } else { 120u16 }
-        let rows = if ws.ws_row > 0u16 { ws.ws_row } else { 40u16 }
-        let caps = terminal.caps_from_env()
-        let mode = if state.pal.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+        now_start + COUNTDOWN_TICK_NS
+    }
 
-        let rt = tui.Runtime.new<Msg>(cols, rows, mode, caps, run_cfg)
-        rt.set_theme(palette_to_tui_theme(state.pal))
-        rt.set_title("Dashboard")
+    let scratch: Vec<u8> = Vec.with_capacity<u8>(4096u64)
+    for _ in 0u64..4096u64 {
+        scratch.push(0u8)
+    }
+    let events: Vec<terminal.Event> = []
+    let painted_once = false
+    let initial_refresh_done = false
+    let running = true
 
-        let now_start = host.now()
-        let auto_poll_ns: u64 = (cfg.poll_interval_min * 60 * 1_000_000_000).to_u64()
-        let next_theme_ns = now_start + THEME_POLL_NS
-        let next_cache_ns = now_start + CACHE_POLL_NS
-        let next_auto_refresh_ns = now_start + auto_poll_ns
-        let next_countdown_ns = now_start + COUNTDOWN_TICK_NS
-
-        let scratch: Vec<u8> = Vec.with_capacity<u8>(4096u64)
-        for _ in 0u64..4096u64 {
-            scratch.push(0u8)
-        }
-        let events: Vec<terminal.Event> = []
-        let painted_once = false
-        let initial_refresh_done = false
-        let running = true
-
-        while running {
-            let frame_now = host.now()
-            if rt.is_dirty() || !painted_once {
-                let _ = rt.render_with_canvas(frame_now, { mut v =>
-                    draw_dash(state, mut v)
-                }, { decl, laid, mut grid =>
-                    paint_dash_canvases(decl, laid, mut grid, state)
-                })
-                let _ = host.apply(mut rt.modes)
-                if !rt.flush(mut host) {
-                    break
-                }
-                painted_once = true
-            }
-
-            if painted_once && !initial_refresh_done {
-                initial_refresh_done = true
-                let act = apply_msg(mut state, Msg.Refresh)
-                if act is tui.Action.Redraw {
-                    rt.mark_dirty()
-                }
+    while running {
+        let frame_now = host.now()
+        if rt.is_dirty() || !painted_once {
+            let _ = rt.render_with_canvas(frame_now, { mut v =>
+                draw_dash(state, mut v)
+            }, { decl, laid, mut grid =>
+                paint_dash_canvases(decl, laid, mut grid, state)
+            })
+            let lim = max_scroll_y(rt.view.decl, rt.laid)
+            if state.scroll_y > lim {
+                state.scroll_y = lim
+                rt.mark_dirty()
                 continue
             }
-
-            // Compute next wake deadline across theme poll (2s), cache poll (5s),
-            // auto-refresh, 1s quota countdown, and terminal ESC disambiguation.
-            let poll_now = host.now()
-            let next_due = min_u64(next_theme_ns, next_cache_ns)
-            next_due = min_u64(next_due, next_auto_refresh_ns)
-            if has_active_countdown(state) {
-                next_due = min_u64(next_due, next_countdown_ns)
+            let _ = host.apply(mut rt.modes)
+            if !rt.flush(mut host) {
+                break
             }
-            next_due = rt.keys.wait_deadline(next_due)
-            let wait_ns: i64 = if next_due > poll_now {
-                let diff = next_due - poll_now
-                if diff > THEME_POLL_NS { THEME_POLL_NS.to_i64() } else { diff.to_i64() }
-            } else {
-                0
-            }
+            painted_once = true
+        }
 
-            let watch_fd = watcher.raw_fd()
-            let ready = wch.wait_host(mut host, watch_fd, wait_ns)
-            let wake_now = host.now()
-
-            if (ready & terminal.WAIT_RESIZE) != 0 {
-                let next_ws = host.size()
-                rt.note_host_size(next_ws)
+        if painted_once && !initial_refresh_done {
+            initial_refresh_done = true
+            let act = apply_msg(mut state, Msg.Refresh)
+            if act is tui.Action.Redraw {
                 rt.mark_dirty()
             }
+            continue
+        }
 
-            if (ready & terminal.WAIT_RESUMED) != 0 {
-                let next_ws = host.size()
-                rt.note_host_size(next_ws)
-                terminal.redraw(mut rt.grid, mut rt.enc)
+        // Compute next wake deadline across theme/cache fallback polls, auto-refresh,
+        // adaptive 5h quota countdown (1s < 1h, <=60s >= 1h), and ESC disambiguation.
+        let poll_now = host.now()
+        let next_due = min_u64(next_theme_ns, next_cache_ns)
+        next_due = min_u64(next_due, next_auto_refresh_ns)
+        if min_active_countdown_secs(state) > 0 {
+            next_due = min_u64(next_due, next_countdown_ns)
+        }
+        next_due = rt.keys.wait_deadline(next_due)
+        let wait_ns: i64 = if next_due > poll_now {
+            let diff = next_due - poll_now
+            if diff > theme_poll_ns { theme_poll_ns.to_i64() } else { diff.to_i64() }
+        } else {
+            0
+        }
+
+        host.sync_input_deadline(rt.keys.deadline)
+        let watch_fd = watcher.raw_fd()
+        let ready = wch.wait_host(mut host, watch_fd, wait_ns)
+        if ready == -std.os.EINTR {
+            continue
+        }
+        if ready < 0 {
+            break
+        }
+        let wake_now = host.now()
+
+        if (ready & terminal.WAIT_RESIZE) != 0 {
+            let next_ws = host.size()
+            rt.note_host_size(next_ws)
+            rt.mark_dirty()
+        }
+
+        if (ready & terminal.WAIT_RESUMED) != 0 {
+            let next_ws = host.size()
+            rt.note_host_size(next_ws)
+            rt.enc.note_resume()
+            terminal.redraw(mut rt.grid, mut rt.enc)
+            rt.mark_dirty()
+        }
+
+        if (ready & terminal.WAIT_EXTRA) != 0 {
+            let _ = watcher.drain()
+            // Re-attach symlink target watch so `~/.themes/current` swaps keep watching `colors.toml`.
+            let _ = watcher.watch_dir(state.paths.theme_dir)
+            if reload_theme(mut state) {
+                sync_runtime_theme(mut rt, state.pal)
+            }
+            let was_cd = min_active_countdown_secs(state) > 0
+            let changed = reload_caches(mut state)
+            let now_cd = min_active_countdown_secs(state)
+            if changed || (was_cd && now_cd == 0) {
                 rt.mark_dirty()
             }
-
-            if (ready & terminal.WAIT_EXTRA) != 0 {
-                let _ = watcher.drain()
-                if reload_theme(mut state) {
-                    sync_runtime_theme(mut rt, state.pal)
-                }
-                if reload_caches_preserving_help(mut state) {
-                    rt.mark_dirty()
+            if now_cd > 0 {
+                let step = countdown_step_ns(now_cd)
+                if !was_cd || next_countdown_ns > wake_now + step {
+                    next_countdown_ns = wake_now + step
                 }
             }
+        }
 
-            if (ready & terminal.WAIT_INPUT) != 0 || (rt.keys.deadline != 0u64 && wake_now >= rt.keys.deadline) {
-                let read_n = host.read(wake_now, mut scratch)
-                events.clear()
-                if read_n > 0 {
-                    let is_rep = host.last_read_was_report()
-                    let full_slice = scratch.view_of()
-                    rt.step_host_bytes(full_slice[0u64..read_n.to_u64()], is_rep, host.now(), mut events)
-                } else if rt.keys.deadline != 0u64 && wake_now >= rt.keys.deadline {
-                    let full_slice = scratch.view_of()
-                    rt.step_host_bytes(full_slice[0u64..0u64], false, wake_now, mut events)
-                }
-                rt.compact_rx()
+        if (ready & terminal.WAIT_INPUT) != 0 || (rt.keys.deadline != 0u64 && wake_now >= rt.keys.deadline) {
+            let read_n = host.read(wake_now, mut scratch)
+            if read_n < 0 {
+                break
+            }
+            events.clear()
+            if read_n > 0 {
+                let is_rep = host.last_read_was_report()
+                let full_slice = scratch.view_of()
+                rt.step_host_bytes(full_slice[0u64..read_n.to_u64()], is_rep, host.now(), mut events)
+            } else if rt.keys.deadline != 0u64 && wake_now >= rt.keys.deadline {
+                let full_slice = scratch.view_of()
+                rt.step_host_bytes(full_slice[0u64..0u64], false, wake_now, mut events)
+            }
+            rt.compact_rx()
 
-                for ei in 0u64..events.len() {
-                    let ev = events[ei]
-                    match ev {
-                        .Resize { cols: rc, rows: rr, .. } => {
-                            if rc > 0u32 && rr > 0u32 {
-                                rt.resize(rc.to_u16(), rr.to_u16())
-                                rt.mark_dirty()
+            for ei in 0u64..events.len() {
+                let ev = events[ei]
+                match ev {
+                    .Resize { cols: rc, rows: rr, .. } => {
+                        if rc > 0u32 && rr > 0u32 {
+                            rt.resize(rc.to_u16(), rr.to_u16())
+                            rt.mark_dirty()
+                        }
+                    },
+                    .Key { code, mods, kind, .. } => {
+                        if key_to_msg(code, mods, kind, state) is .Some(m) {
+                            let act = dispatch_live_msg(mut state, rt, move m)
+                            match act {
+                                .Quit => { running = false },
+                                .Redraw => { rt.mark_dirty() },
+                                .None => {},
                             }
-                        },
-                        .Key { code, mods, kind, .. } => {
-                            if key_to_msg(code, mods, kind, state) is .Some(m) {
-                                let act = apply_msg(mut state, move m)
+                        } else if rt.route_event(ev) is .Some(ix) {
+                            if rt.msg_at(ix) is .Some(m) {
+                                let act = dispatch_live_msg(mut state, rt, move m)
                                 match act {
                                     .Quit => { running = false },
                                     .Redraw => { rt.mark_dirty() },
                                     .None => {},
                                 }
-                            } else if rt.route_event(ev) is .Some(ix) {
-                                if rt.msg_at(ix) is .Some(m) {
-                                    let act = apply_msg(mut state, move m)
-                                    match act {
-                                        .Quit => { running = false },
-                                        .Redraw => { rt.mark_dirty() },
-                                        .None => {},
-                                    }
+                            }
+                        }
+                    },
+                    .Mouse { kind: mk, button: btn, .. } => {
+                        if !state.help_open {
+                            if mk == terminal.MOUSE_SCROLL_DOWN {
+                                let act = dispatch_live_msg(mut state, rt, Msg.ScrollBy { delta: 3i32 })
+                                if act is tui.Action.Redraw { rt.mark_dirty() }
+                            } else if mk == terminal.MOUSE_SCROLL_UP {
+                                let act = dispatch_live_msg(mut state, rt, Msg.ScrollBy { delta: -3i32 })
+                                if act is tui.Action.Redraw { rt.mark_dirty() }
+                            }
+                        }
+                        if rt.route_event(ev) is .Some(ix) {
+                            if rt.msg_at(ix) is .Some(m) {
+                                let act = dispatch_live_msg(mut state, rt, move m)
+                                match act {
+                                    .Quit => { running = false },
+                                    .Redraw => { rt.mark_dirty() },
+                                    .None => {},
                                 }
                             }
-                        },
-                        .Mouse { kind: mk, button: btn, .. } => {
-                            if !is_help_open(state) {
-                                if mk == terminal.MOUSE_SCROLL_DOWN {
-                                    let act = apply_msg(mut state, Msg.ScrollBy { delta: 3i32 })
-                                    if act is tui.Action.Redraw { rt.mark_dirty() }
-                                } else if mk == terminal.MOUSE_SCROLL_UP {
-                                    let act = apply_msg(mut state, Msg.ScrollBy { delta: -3i32 })
-                                    if act is tui.Action.Redraw { rt.mark_dirty() }
+                        } else if !state.help_open && mk == terminal.MOUSE_PRESS && btn == 0u8 {
+                            if hit_fieldset_msg(rt.view.decl, rt.laid, state, rt.mouse_col, rt.mouse_row) is .Some(m) {
+                                let act = dispatch_live_msg(mut state, rt, move m)
+                                match act {
+                                    .Quit => { running = false },
+                                    .Redraw => { rt.mark_dirty() },
+                                    .None => {},
                                 }
                             }
-                            if rt.route_event(ev) is .Some(ix) {
-                                if rt.msg_at(ix) is .Some(m) {
-                                    let act = apply_msg(mut state, move m)
-                                    match act {
-                                        .Quit => { running = false },
-                                        .Redraw => { rt.mark_dirty() },
-                                        .None => {},
-                                    }
-                                }
-                            } else if !is_help_open(state) && mk == terminal.MOUSE_PRESS && btn == 0u8 {
-                                if hit_fieldset_msg(rt.view.decl, rt.laid, state, rt.mouse_col, rt.mouse_row) is .Some(m) {
-                                    let act = apply_msg(mut state, move m)
-                                    match act {
-                                        .Quit => { running = false },
-                                        .Redraw => { rt.mark_dirty() },
-                                        .None => {},
-                                    }
+                        }
+                    },
+                    _ => {
+                        if rt.route_event(ev) is .Some(ix) {
+                            if rt.msg_at(ix) is .Some(m) {
+                                let act = dispatch_live_msg(mut state, rt, move m)
+                                match act {
+                                    .Quit => { running = false },
+                                    .Redraw => { rt.mark_dirty() },
+                                    .None => {},
                                 }
                             }
-                        },
-                        _ => {
-                            if rt.route_event(ev) is .Some(ix) {
-                                if rt.msg_at(ix) is .Some(m) {
-                                    let act = apply_msg(mut state, move m)
-                                    match act {
-                                        .Quit => { running = false },
-                                        .Redraw => { rt.mark_dirty() },
-                                        .None => {},
-                                    }
-                                }
-                            }
-                        },
-                    }
-                    if !running {
-                        break
-                    }
+                        }
+                    },
+                }
+                if !running {
+                    break
                 }
             }
+        }
 
-            if !running {
-                break
+        if !running {
+            break
+        }
+
+        // Periodic fallback theme poll (45s when inotify active, 2s fallback)
+        let tick_now = host.now()
+        if tick_now >= next_theme_ns {
+            next_theme_ns = tick_now + theme_poll_ns
+            if reload_theme(mut state) {
+                let _ = watcher.watch_dir(state.paths.theme_dir)
+                sync_runtime_theme(mut rt, state.pal)
             }
+        }
 
-            // Periodic 2s theme poll
-            let tick_now = host.now()
-            if tick_now >= next_theme_ns {
-                next_theme_ns = tick_now + THEME_POLL_NS
-                if reload_theme(mut state) {
-                    sync_runtime_theme(mut rt, state.pal)
+        // Periodic fallback cache poll (45s when inotify active, 5s fallback) + clear refresh cooldown
+        if tick_now >= next_cache_ns {
+            next_cache_ns = tick_now + cache_poll_ns
+            let was_cd = min_active_countdown_secs(state) > 0
+            let changed = reload_caches(mut state)
+            let now_cd = min_active_countdown_secs(state)
+            if changed || (was_cd && now_cd == 0) {
+                rt.mark_dirty()
+            } else if state.refreshing && (std.sys.Clock.wall().ns - state.last_refresh_ns) >= REFRESH_COOLDOWN_NS {
+                state.refreshing = false
+            }
+            if now_cd > 0 {
+                let step = countdown_step_ns(now_cd)
+                if !was_cd || next_countdown_ns > tick_now + step {
+                    next_countdown_ns = tick_now + step
                 }
             }
+        }
 
-            // Periodic 5s cache poll + reset refresh cooldown silently
-            if tick_now >= next_cache_ns {
-                next_cache_ns = tick_now + CACHE_POLL_NS
-                if reload_caches_preserving_help(mut state) {
-                    rt.mark_dirty()
-                } else if state.refreshing && (std.sys.Clock.wall().ns - state.last_refresh_ns) >= REFRESH_COOLDOWN_NS {
-                    state.refreshing = false
-                }
-            }
-
-            // Periodic background script refresh
-            if tick_now >= next_auto_refresh_ns {
-                next_auto_refresh_ns = tick_now + auto_poll_ns
-                let act = apply_msg(mut state, Msg.Refresh)
-                if act is tui.Action.Redraw {
-                    rt.mark_dirty()
-                }
-            }
-
-            // Live 1s countdown tick when a 5h AI quota timer is active
-            if has_active_countdown(state) && tick_now >= next_countdown_ns {
-                next_countdown_ns = tick_now + COUNTDOWN_TICK_NS
-                state.now_ns = std.sys.Clock.wall().ns
-                state.ui_rev = state.ui_rev.wrapping_add(1u64)
+        // Periodic background script refresh
+        if tick_now >= next_auto_refresh_ns {
+            next_auto_refresh_ns = tick_now + auto_poll_ns
+            let act = apply_msg(mut state, Msg.Refresh)
+            if act is tui.Action.Redraw {
                 rt.mark_dirty()
             }
+        }
+
+        // Adaptive countdown tick when a 5h AI quota timer is active
+        let cd_before = min_active_countdown_secs(state)
+        if cd_before > 0 && tick_now >= next_countdown_ns {
+            state.now_ns = std.sys.Clock.wall().ns
+            let cd_after = min_active_countdown_secs(state)
+            if cd_after > 0 {
+                next_countdown_ns = tick_now + countdown_step_ns(cd_after)
+            }
+            rt.mark_dirty()
         }
     }
 
     watcher.close()
     wch.close()
     let _ = host.close()
-    exit_code
+    0u8
 }
 
 pub fn main() -> u8 {

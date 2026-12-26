@@ -76,7 +76,7 @@ pub fn parse_font_family_json(raw: str, key: str) -> str {
         .Some(v) => {
             let fam = (v.as_str() ?? "").trim()
             if fam.len() > 0u64 && fam.len() < 128u64 && !fam.contains("/") {
-                fam.clone()
+                fam
             } else {
                 ""
             }
@@ -125,7 +125,7 @@ pub fn resolve_font_specs() -> (str, str) needs { std.sys.Env, std.sys.Fs } {
 pub fn register_window_fonts_family(mut w: ui.Window, family: str) needs { ui.WindowHost } {
     let fam = family.trim()
     if fam.len() > 0u64 && fam != "CaskaydiaMono Nerd Font" {
-        if !w.font(FACE_REGULAR, fam.clone(), 0u8) {
+        if !w.font(FACE_REGULAR, fam, 0u8) {
             let _ = w.font(FACE_REGULAR, FONT_REGULAR_PATH, 0u8)
         }
         if !w.font(FACE_BOLD, fam, 3u8) {
@@ -183,7 +183,7 @@ pub fn icon_style(col: ui.Color, size_pt: f32) -> ui.Style {
 
 /// UTF-8-safe truncation appending `"…"` if the string exceeds `max_chars` Unicode scalars.
 pub fn truncate_utf8(s: str, max_chars: u64) -> str {
-    if max_chars < 4u64 { return s.clone() }
+    if max_chars == 0u64 { return "" }
     let chars: u64 = 0u64
     let i: u64 = 0u64
     let cut_byte: u64 = 0u64
@@ -197,14 +197,8 @@ pub fn truncate_utf8(s: str, max_chars: u64) -> str {
         i += 1u64
     }
     if chars <= max_chars { return s.clone() }
-    let bytes: Vec<u8> = Vec.with_capacity<u8>(cut_byte)
-    let j: u64 = 0u64
-    while j < cut_byte {
-        bytes.push(s.byte(j))
-        j += 1u64
-    }
-    let prefix = try { std.bytes.to_str(bytes.view_of())? } catch { _ => "" }
-    "${prefix}…"
+    let p: view str = s[0u64..cut_byte]
+    "${p}…"
 }
 
 // ---- Surface & Component Style Constructors ----
@@ -347,13 +341,13 @@ pub fn kpi_with_unit<M>(
     v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: .End }) { mut v =>
         if icon.len() > 0u64 {
             v.row("icw", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 5.0, bottom: 2.0, specified: true } }) { mut v =>
-                v.text("ic", icon.clone(), icon_st)
+                v.text("ic", icon, icon_st)
             }
         }
-        v.text("n", value.clone(), val_st)
+        v.text("n", value, val_st)
         if unit.len() > 0u64 {
             v.row("uw", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: unit_gap, top: 0.0, right: 0.0, bottom: 3.5, specified: true } }) { mut v =>
-                v.text("u", unit.clone(), unit_st)
+                v.text("u", unit, unit_st)
             }
         }
     }
@@ -365,7 +359,7 @@ pub fn fieldset_legend<M>(mut v: ui.View<M>, label: str, pal: Palette) {
     let lbl_st = v.style(fieldset_label_style(pal))
     v.row("lwrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: SPACE_MD, top: 0.0, right: SPACE_SM, bottom: 0.0, specified: true } }) { mut v =>
         v.row("lchip", ui.Box { style: chip_st, w: .Hug, h: .Hug }) { mut v =>
-            v.text("lbl", label.clone(), lbl_st)
+            v.text("lbl", label, lbl_st)
         }
     }
 }
@@ -413,7 +407,7 @@ pub fn action_btn<M>(mut v: ui.View<M>, key: str, label: str, move msg: M, pal: 
     let txt_st = v.style(body_style(pal, true))
     v.row(key, ui.Box { style: btn_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
         v.on_click(move msg)
-        v.text("t", label.clone(), txt_st)
+        v.text("t", label, txt_st)
     }
 }
 
@@ -432,7 +426,7 @@ pub fn icon_btn<M>(
     let ico_st = v.style(icon_style(col, icon_pt))
     v.row(key, ui.Box { style: btn_st, w: .Fixed(box_sz), h: .Fixed(box_sz), align: .Center, justify: .Center }) { mut v =>
         v.on_click(move msg)
-        v.text_box("i", icon.clone(), .Fill, .Hug, ico_st)
+        v.text_box("i", icon, .Fill, .Hug, ico_st)
     }
 }
 
@@ -448,7 +442,7 @@ pub fn pill<M>(
     let st = v.style(if compact { compact_pill_style(pal, tint, 0.16) } else { pill_style(pal, tint, 0.16) })
     let txt = v.style(text_style(tint, TYPE_BODY, true))
     v.row(key, ui.Box { style: st, w: .Hug, h: .Hug }) { mut v =>
-        v.text("t", label.clone(), txt)
+        v.text("t", label, txt)
     }
 }
 
@@ -458,7 +452,7 @@ pub fn tab_btn<M>(mut v: ui.View<M>, key: str, label: str, active: bool, move ms
     let txt = v.style(text_style(if active { pal.accent } else { pal.fg }, TYPE_BODY, true))
     v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
         v.on_click(move msg)
-        v.text("t", label.clone(), txt)
+        v.text("t", label, txt)
     }
 }
 
@@ -503,7 +497,7 @@ pub fn fieldset_stat<M>(
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
         v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: fieldset_wrap_pad() }) { mut v =>
             v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                v.text("v", value.clone(), val_st)
+                v.text("v", value, val_st)
             }
         }
         fieldset_legend<M>(mut v, label, pal)
@@ -531,9 +525,9 @@ pub fn fieldset_stat_unit<M>(
         v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: fieldset_wrap_pad() }) { mut v =>
             v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.row("vu", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .End }) { mut v =>
-                    v.text("v", value.clone(), val_st)
+                    v.text("v", value, val_st)
                     v.row("uw", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.5, specified: true } }) { mut v =>
-                        v.text("u", unit.clone(), unit_st)
+                        v.text("u", unit, unit_st)
                     }
                 }
             }
@@ -567,9 +561,9 @@ pub fn fieldset_stat_sub<M>(
                     .Some(m) => { v.on_click(move m) },
                     .None => {},
                 }
-                v.text("v", value.clone(), val_st)
+                v.text("v", value, val_st)
                 if sub.len() > 0u64 {
-                    v.text("s", sub.clone(), sub_st)
+                    v.text("s", sub, sub_st)
                 }
             }
         }
@@ -591,12 +585,12 @@ pub fn panel_header_left<M>(
     let sub_st = v.style(muted_style(pal, TYPE_BODY))
     v.row(key, ui.Box { w: .Hug, h: .Hug, gap: SPACE_MD, align: .Center }) { mut v =>
         v.row("icb", ui.Box { w: .Fixed(HEADER_ICON_BOX), h: .Fixed(HEADER_ICON_BOX), align: .Center, justify: .Center }) { mut v =>
-            v.text_box("ic", icon.clone(), .Fill, .Hug, icon_st)
+            v.text_box("ic", icon, .Fill, .Hug, icon_st)
         }
         v.col("ht", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
-            v.text("t", title.clone(), title_st)
+            v.text("t", title, title_st)
             if subtitle.len() > 0u64 {
-                v.text("s", subtitle.clone(), sub_st)
+                v.text("s", subtitle, sub_st)
             }
         }
     }
@@ -617,7 +611,7 @@ pub fn panel_header_badge<M>(
     })
     let badge_txt = v.style(text_style(tint, 17.0, true))
     v.row(key, ui.Box { style: badge_st, w: .Hug, h: .Fixed(HEADER_BADGE_H), align: .Center, justify: .Center }) { mut v =>
-        v.text("cnt", value.clone(), badge_txt)
+        v.text("cnt", value, badge_txt)
     }
 }
 
@@ -631,7 +625,7 @@ pub fn slider<M>(
     width: f32,
     fill_col: ui.Color,
     pal: Palette,
-    on_change: |i64| -> M,
+    on_change: i64 -> M,
 ) {
     let safe_w = if width > 40.0 { width } else { 40.0 }
     let thumb_sz: f32 = 16.0
@@ -678,18 +672,21 @@ pub fn slider<M>(
             v.rect("thumb", ui.Box { style: thumb_st, w: .Fixed(thumb_sz), h: .Fixed(thumb_sz) })
         }
         v.rect("hit", ui.Box { style: hit_st, w: .Fill, h: .Fill })
-        v.on_drag(|ev: ui.DragEvent| -> Option<M> {
-            if ev.kind is .Cancel { return .None }
-            let span = ev.rect.w - thumb_sz
-            let r = if span > 0.0 {
-                (ev.x - ev.rect.x - thumb_sz * 0.5) / span
+        v.on_drag { ev: ui.DragEvent =>
+            if ev.kind is .Cancel {
+                .None
             } else {
-                0.0
+                let span = ev.rect.w - thumb_sz
+                let r = if span > 0.0 {
+                    (ev.x - ev.rect.x - thumb_sz * 0.5) / span
+                } else {
+                    0.0
+                }
+                let rc = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+                let next = min_v + (rc * span_v + 0.5).to_i64()
+                let nc = if next < min_v { min_v } else if next > max_v { max_v } else { next }
+                if nc == clamped_v { .None } else { .Some(on_change(nc)) }
             }
-            let rc = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
-            let next = min_v + (rc * span_v + 0.5).to_i64()
-            let nc = if next < min_v { min_v } else if next > max_v { max_v } else { next }
-            if nc == clamped_v { .None } else { .Some(on_change(nc)) }
-        })
+        }
     }
 }

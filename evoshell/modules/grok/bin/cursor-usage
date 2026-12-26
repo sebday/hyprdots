@@ -94,65 +94,19 @@ gemini_quotas() {
     last_gemini_quotas
 }
 
-# Cursor's event log has been empty since the weekly reset, while local Grok
-# sessions still record each turn. Use those turns for today when the log is empty.
-grok_local_today() {
-    /usr/bin/python3 - <<'PY' 2>/dev/null || printf '{"tokens":0,"requests":0}'
-import json, os, glob
-from datetime import datetime
-
-now = datetime.now().astimezone()
-today = now.date()
-midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-tokens = 0
-calls = 0
-root = os.path.expanduser("~/.grok/agent-host/sessions")
-
-def num(obj, key):
-    try:
-        return int(obj.get(key) or 0)
-    except Exception:
-        return 0
-
-for path in glob.glob(root + "/*/usage.json"):
-    if os.path.islink(path):
-        continue
-    try:
-        if os.path.getmtime(path) < midnight:
-            continue
-        with open(path) as handle:
-            doc = json.load(handle)
-    except Exception:
-        continue
-    for turn in doc.get("turns") or []:
-        ended = str(turn.get("endedAt") or "")
-        try:
-            dt = datetime.fromisoformat(ended)
-        except Exception:
-            continue
-        if dt.astimezone().date() != today:
-            continue
-        tokens += (
-            num(turn, "inputTokens")
-            + num(turn, "outputTokens")
-            + num(turn, "cachedReadTokens")
-            + num(turn, "cacheCreationTokens")
-        )
-        calls += num(turn, "modelCalls")
-print(json.dumps({"tokens": tokens, "requests": calls}))
-PY
-}
-
-# Tokens the Cursor cycle total does not already contain.
-# Grok turns since the usage period, and only while Cursor's own today is empty.
-# Gemini and Claude come from Antigravity transcripts over the billing cycle.
-family_tokens() {
+# Single Python pass over local Grok session files and Antigravity transcripts:
+# - localToday: today's local Grok turns (fallback when Cursor's today log is empty)
+# - families: cycle/period tokens not in Cursor's total (Grok, Gemini, Claude)
+# - gemini / claude: 30-day local daily token series (with cache_write_tokens included)
+local_usage_stats() {
     local cycle_start="$1" period_start="$2" today_cursor="$3"
-    /usr/bin/python3 - "$cycle_start" "$period_start" "$today_cursor" <<'PY' 2>/dev/null || printf '{"grok":0,"gemini":0,"claude":0}'
-import json, os, glob, sys
-from datetime import datetime
+    /usr/bin/python3 - "$cycle_start" "$period_start" "$today_cursor" <<'PY' 2>/dev/null \
+        || printf '{"families":{"grok":0,"gemini":0,"claude":0},"gemini":[],"claude":[],"localToday":{"tokens":0,"requests":0}}'
+import glob, json, os, sys
+from collections import defaultdict
+from datetime import datetime, timedelta
 
-def parse(text):
+def parse_dt(text):
     try:
         dt = datetime.fromisoformat(str(text or "").replace("Z", "+00:00"))
     except Exception:
@@ -167,103 +121,69 @@ def num(obj, key):
     except Exception:
         return 0
 
-cycle = parse(sys.argv[1])
-period = parse(sys.argv[2])
+now = datetime.now().astimezone()
+today = now.date()
+midnight_ts = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+start_day = today - timedelta(days=29)
+days_cutoff_ts = datetime(start_day.year, start_day.month, start_day.day).astimezone().timestamp()
+
+cycle = parse_dt(sys.argv[1])
+period = parse_dt(sys.argv[2])
 try:
     today_cursor = int(float(sys.argv[3] or 0))
 except Exception:
     today_cursor = 0
+
+want_period_grok = period is not None and today_cursor <= 0
+grok_mtime_cutoff = min(midnight_ts, period.timestamp()) if want_period_grok else midnight_ts
+
+local_today_tokens = 0
+local_today_calls = 0
 grok = gemini = claude = 0
 
-if period is not None and today_cursor <= 0:
-    root = os.path.expanduser("~/.grok/agent-host/sessions")
-    for path in glob.glob(root + "/*/usage.json"):
-        if os.path.islink(path):
+grok_root = os.path.expanduser("~/.grok/agent-host/sessions")
+for path in glob.glob(grok_root + "/*/usage.json"):
+    if os.path.islink(path):
+        continue
+    try:
+        if os.path.getmtime(path) < grok_mtime_cutoff - 60:
             continue
-        try:
-            doc = json.load(open(path))
-        except Exception:
+        with open(path) as handle:
+            doc = json.load(handle)
+    except Exception:
+        continue
+    for turn in doc.get("turns") or []:
+        ended = parse_dt(turn.get("endedAt"))
+        if ended is None:
             continue
-        for turn in doc.get("turns") or []:
-            ended = parse(turn.get("endedAt"))
-            if ended is None or ended < period:
-                continue
-            grok += (
-                num(turn, "inputTokens")
-                + num(turn, "outputTokens")
-                + num(turn, "cachedReadTokens")
-                + num(turn, "cacheCreationTokens")
-            )
+        amount = (
+            num(turn, "inputTokens")
+            + num(turn, "outputTokens")
+            + num(turn, "cachedReadTokens")
+            + num(turn, "cacheCreationTokens")
+        )
+        if ended.astimezone().date() == today:
+            local_today_tokens += amount
+            local_today_calls += num(turn, "modelCalls")
+        if want_period_grok and ended >= period:
+            grok += amount
 
+transcript_cutoff = days_cutoff_ts
 if cycle is not None:
-    root = os.path.expanduser("~/.gemini/antigravity-cli/brain")
-    for path in glob.glob(root + "/*/.system_generated/logs/transcript.jsonl"):
-        if os.path.islink(path) or not os.path.isfile(path):
-            continue
-        try:
-            handle = open(path, errors="ignore")
-        except OSError:
-            continue
-        with handle:
-            for line in handle:
-                if "input_tokens" not in line:
-                    continue
-                lower = line.lower()
-                if "gemini" not in lower and "claude" not in lower:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except Exception:
-                    continue
-                model = str(obj.get("model") or "").lower()
-                if model.startswith("gemini"):
-                    bucket = "gemini"
-                elif model.startswith("claude"):
-                    bucket = "claude"
-                else:
-                    continue
-                created = parse(obj.get("created_at"))
-                if created is None or created < cycle:
-                    continue
-                amount = (
-                    num(obj, "input_tokens")
-                    + num(obj, "output_tokens")
-                    + num(obj, "cache_read_tokens")
-                    + num(obj, "cache_write_tokens")
-                )
-                if bucket == "gemini":
-                    gemini += amount
-                else:
-                    claude += amount
-
-print(json.dumps({"grok": grok, "gemini": gemini, "claude": claude}))
-PY
-}
-
-# Daily Gemini and Claude tokens from local Antigravity transcripts.
-# Always the last 30 local days so the chart bar width stays put.
-# Bars are total tokens. Gemini stays its own series for the Grok panel.
-gemini_days() {
-    /usr/bin/python3 - <<'PY' 2>/dev/null || printf '{"gemini":[],"claude":[]}'
-import json, os, glob
-from datetime import datetime, timedelta
-from collections import defaultdict
-
-now = datetime.now().astimezone()
-today = now.date()
-start_day = today - timedelta(days=29)
-
-def local_day(dt):
-    return dt.astimezone().date()
+    transcript_cutoff = min(transcript_cutoff, cycle.timestamp())
+transcript_cutoff -= 60
 
 gem_tokens = defaultdict(int)
 gem_reqs = defaultdict(int)
 claude_tokens = defaultdict(int)
-root = os.path.expanduser("~/.gemini/antigravity-cli/brain")
-for path in glob.glob(root + "/*/.system_generated/logs/transcript.jsonl"):
+
+brain_root = os.path.expanduser("~/.gemini/antigravity-cli/brain")
+for path in glob.glob(brain_root + "/*/.system_generated/logs/transcript.jsonl"):
     if os.path.islink(path) or not os.path.isfile(path):
         continue
     try:
+        if os.path.getmtime(path) < transcript_cutoff:
+            continue
         handle = open(path, errors="ignore")
     except OSError:
         continue
@@ -285,26 +205,28 @@ for path in glob.glob(root + "/*/.system_generated/logs/transcript.jsonl"):
                 bucket = "claude"
             else:
                 continue
-            created = str(obj.get("created_at") or "")
-            try:
-                dt = datetime.fromisoformat(created.replace("Z", "+00:00"))
-            except Exception:
+            created = parse_dt(obj.get("created_at"))
+            if created is None:
                 continue
-            day = local_day(dt)
-            if day < start_day or day > today:
-                continue
-            def num(key):
-                try:
-                    return int(obj.get(key) or 0)
-                except Exception:
-                    return 0
-            key = day.isoformat()
-            amount = num("input_tokens") + num("output_tokens") + num("cache_read_tokens")
-            if bucket == "gemini":
-                gem_tokens[key] += amount
-                gem_reqs[key] += 1
-            else:
-                claude_tokens[key] += amount
+            amount = (
+                num(obj, "input_tokens")
+                + num(obj, "output_tokens")
+                + num(obj, "cache_read_tokens")
+                + num(obj, "cache_write_tokens")
+            )
+            if cycle is not None and created >= cycle:
+                if bucket == "gemini":
+                    gemini += amount
+                else:
+                    claude += amount
+            day = created.astimezone().date()
+            if start_day <= day <= today:
+                key = day.isoformat()
+                if bucket == "gemini":
+                    gem_tokens[key] += amount
+                    gem_reqs[key] += 1
+                else:
+                    claude_tokens[key] += amount
 
 def series(tokens, reqs):
     out = []
@@ -321,8 +243,10 @@ def series(tokens, reqs):
     return out
 
 print(json.dumps({
+    "families": {"grok": grok, "gemini": gemini, "claude": claude},
     "gemini": series(gem_tokens, gem_reqs),
     "claude": series(claude_tokens, None),
+    "localToday": {"tokens": local_today_tokens, "requests": local_today_calls},
 }))
 PY
 }
@@ -400,41 +324,34 @@ cmd_status() {
         fi
     fi
 
-    local gemini='[]' gemini_daily='[]' claude_daily='[]' families='{"grok":0,"gemini":0,"claude":0}'
-    local transcript_daily
-    local cycle_start period_start today_cursor
+    local gemini='[]' local_stats=''
+    local cycle_start period_start today_cursor today_date
     cycle_start=$(jq -r '.billingCycleStart // .usagePeriodStart // ""' <<<"$record")
     period_start=$(jq -r '.usagePeriodStart // ""' <<<"$record")
     today_cursor=$(jq -r '.todayTotalTokens // 0' <<<"$record")
-    families=$(family_tokens "$cycle_start" "$period_start" "$today_cursor")
-    [[ $families == \{*\} ]] || families='{"grok":0,"gemini":0,"claude":0}'
+    local_stats=$(local_usage_stats "$cycle_start" "$period_start" "$today_cursor")
+    if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$local_stats"; then
+        local_stats='{"families":{"grok":0,"gemini":0,"claude":0},"gemini":[],"claude":[],"localToday":{"tokens":0,"requests":0}}'
+    fi
     gemini=$(gemini_quotas)
     [[ $gemini == \[*\] ]] || gemini='[]'
-    transcript_daily=$(gemini_days)
-    if jq -e 'type == "object"' >/dev/null 2>&1 <<<"$transcript_daily"; then
-        gemini_daily=$(jq -c '.gemini // []' <<<"$transcript_daily")
-        claude_daily=$(jq -c '.claude // []' <<<"$transcript_daily")
-    fi
-    [[ $gemini_daily == \[*\] ]] || gemini_daily='[]'
-    [[ $claude_daily == \[*\] ]] || claude_daily='[]'
-    local local_today='{"tokens":0,"requests":0}' today_date
-    local_today=$(grok_local_today)
-    [[ $local_today == \{*\} ]] || local_today='{"tokens":0,"requests":0}'
     today_date=$(date +%F)
 
     local payload
     payload=$(jq -c \
         --arg todayDate "$today_date" \
-        --argjson localToday "$local_today" \
+        --argjson localStats "$local_stats" \
         --argjson colors "$HEATMAP_JSON" \
         --argjson cycleDaysUsed "$cycle_days_used" \
         --argjson cycleDaysTotal "$cycle_days_total" \
         --argjson cycleProgress "$cycle_progress" \
         --argjson gemini "$gemini" \
-        --argjson geminiDaily "$gemini_daily" \
-        --argjson claudeDaily "$claude_daily" \
-        --argjson families "$families" \
         '
+        ($localStats.localToday // {tokens: 0, requests: 0}) as $localToday
+        | ($localStats.gemini // []) as $geminiDaily
+        | ($localStats.claude // []) as $claudeDaily
+        | ($localStats.families // {grok: 0, gemini: 0, claude: 0}) as $families
+        |
         def pct($l): (($l.percent // 0) * 100 + 0.5 | floor) as $p
           | if $p < 0 then 0 elif $p > 100 then 100 else $p end;
         def bucket_total($b):

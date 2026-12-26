@@ -110,7 +110,7 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                         while ci < cell_n {
                             let col = ui.Color.from_rgb(s.github.cell_colors[ci], 1.0)
                             let prof_c = s.github.profile_url.clone()
-                            v.row("c_${ci}", ui.Box { w: .Fixed(cell_step), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
+                            v.row_at("c_", ci, ui.Box { w: .Fixed(cell_step), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
                                 let is_h = v.hover_within(v.scope_id())
                                 if is_h { hovered_ci = .Some(ci) }
                                 v.on_click(Msg.OpenUrl { url: prof_c })
@@ -196,7 +196,7 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                 let both_pills = repo.dirty_count > 0 && repo.unpushed > 0
                 let max_name = if both_pills { 20u64 } else { 22u64 }
                 let max_path = if both_pills { 27u64 } else { 30u64 }
-                v.row("rp_${ri}", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_SM, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.row_at("rp_", ri, ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_SM, justify: .SpaceBetween, align: .Center }) { mut v =>
                     v.col("rpl", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                         v.text("rn", theme.truncate_utf8(repo.name, max_name), repo_st)
                         v.text("rp", theme.truncate_utf8(shorten_home_path(repo.path, s.paths.home), max_path), path_st)
@@ -253,7 +253,10 @@ priv fn draw_evosync_popout(mut v: ui.View<Msg>, s: BarState) {
                 theme.action_btn<Msg>(mut v, "bk", "← Accounts", Msg.EvoSyncCloseFolders, pal)
                 v.text("fp", pair_id.clone(), sub_st)
             }
-            v.col("fl_sc", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_XXS }) { mut v =>
+            let fn_c = s.evosync_folders.len()
+            let fl_raw: f32 = if fn_c == 0u64 { 32.0 } else { fn_c.to_f32() * 36.0 + (fn_c - 1u64).to_f32() * 4.0 }
+            let fl_h: f32 = if fl_raw > 260.0 { 260.0 } else { fl_raw }
+            v.scroll("fl_sc", ui.Box { w: .Fill, h: .Fixed(fl_h), gap: theme.SPACE_XXS }) { mut v =>
                 if s.evosync_folders.len() == 0u64 {
                     v.text("ef", "No folders listed", sub_st)
                 } else {
@@ -263,7 +266,7 @@ priv fn draw_evosync_popout(mut v: ui.View<Msg>, s: BarState) {
                         let pid_c = pair_id.clone()
                         let fname = f.name.clone()
                         let finc = f.included
-                        v.row("fd_${fi}", ui.Box { style: frow_st, w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.row_at("fd_", fi, ui.Box { style: frow_st, w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
                             v.on_click(Msg.EvoSyncToggleFolder { pair_id: pid_c, folder: fname, included: finc })
                             v.text("fn", f.name.clone(), name_st)
                             theme.pill<Msg>(mut v, "st", if finc { "Synced" } else { "Excluded" }, if finc { pal.green } else { pal.muted }, false, pal)
@@ -291,7 +294,7 @@ priv fn draw_evosync_popout(mut v: ui.View<Msg>, s: BarState) {
                     } else {
                         "${format_storage_bytes(a.free_bytes)} free"
                     }
-                    v.row("acc_${ai}", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_MD, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row_at("acc_", ai, ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_MD, justify: .SpaceBetween, align: .Center }) { mut v =>
                         v.row("al", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center }) { mut v =>
                             v.text("ic", "󰕓", acc_ico_st)
                             v.col("at", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
@@ -409,7 +412,7 @@ priv fn draw_secmon_popout(mut v: ui.View<Msg>, s: BarState) {
             let hi: u64 = 0u64
             while hi < lim {
                 let h = s.secmon.hosts[hi]
-                v.row("sh_${hi}", ui.Box { w: .Fill, h: .Fixed(22.0), justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.row_at("sh_", hi, ui.Box { w: .Fill, h: .Fixed(22.0), justify: .SpaceBetween, align: .Center }) { mut v =>
                     v.text("hn", h.name.clone(), name_st)
                     v.text("ho", "${h.open} open (${h.worst})", if h.open > 0 { warn_st } else { ok_st })
                 }

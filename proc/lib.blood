@@ -55,40 +55,112 @@ pub fn run_stdin(program: str, args: Vec<str>, stdin_data: [u8], limit: u64) -> 
     std.sys.IoChild.close_stdin(mut child)
     let out_buf = std.bytes.Bytes.new()
     let err_buf = std.bytes.Bytes.new()
-    loop {
-        let chunk = std.bytes.Bytes.with_capacity(8192u64)
-        let n = try {
-            std.sys.IoChild.read_stdout_some(mut child, mut chunk)?
-        } catch {
-            std.sys.IoError { .. } => 0u64,
-        }
-        if n == 0u64 {
+    let out_chunk = std.bytes.Bytes.with_capacity(8192u64)
+    let err_chunk = std.bytes.Bytes.with_capacity(4096u64)
+    let out_eof = false
+    let err_eof = false
+    let timed_out = false
+    let last_progress = true
+    let deadline_ns = std.sync.wait_clock_ns() + 30_000_000_000u64
+
+    while !out_eof || !err_eof {
+        if std.sync.wait_clock_ns() >= deadline_ns {
+            timed_out = true
             break
         }
-        if out_buf.len() < limit {
-            let take = if out_buf.len() + chunk.len() > limit { limit - out_buf.len() } else { chunk.len() }
-            let span = std.bytes.Span { off: 0u32, len: take.to_u32() }
-            out_buf.push_bytes(chunk.view_span(span))
+        let progress = false
+        if !out_eof {
+            out_chunk.clear()
+            let step_ns: u64 = if err_eof {
+                50_000_000u64
+            } else if last_progress {
+                500_000u64
+            } else {
+                20_000_000u64
+            }
+            let _: bool = try {
+                let n = std.sys.IoChild.read_stdout_within(mut child, mut out_chunk, step_ns)?
+                if n == 0u64 {
+                    out_eof = true
+                } else {
+                    progress = true
+                    if out_buf.len() < limit {
+                        let room = limit - out_buf.len()
+                        let take = if out_chunk.len() > room { room } else { out_chunk.len() }
+                        out_buf.push_bytes(out_chunk.view_range(0u64, take))
+                    }
+                }
+                true
+            } catch {
+                std.sys.IoError { kind, .. } => match kind {
+                    .TimedOut => false,
+                    .WouldBlock => false,
+                    _ => {
+                        out_eof = true
+                        false
+                    },
+                },
+            }
         }
+        if !err_eof {
+            err_chunk.clear()
+            let step_ns: u64 = if out_eof {
+                50_000_000u64
+            } else if progress || last_progress {
+                500_000u64
+            } else {
+                20_000_000u64
+            }
+            let _: bool = try {
+                let n = std.sys.IoChild.read_stderr_within(mut child, mut err_chunk, step_ns)?
+                if n == 0u64 {
+                    err_eof = true
+                } else {
+                    progress = true
+                    if err_buf.len() < 65536u64 {
+                        let room = 65536u64 - err_buf.len()
+                        let take = if err_chunk.len() > room { room } else { err_chunk.len() }
+                        err_buf.push_bytes(err_chunk.view_range(0u64, take))
+                    }
+                }
+                true
+            } catch {
+                std.sys.IoError { kind, .. } => match kind {
+                    .TimedOut => false,
+                    .WouldBlock => false,
+                    _ => {
+                        err_eof = true
+                        false
+                    },
+                },
+            }
+        }
+        last_progress = progress
     }
-    loop {
-        let chunk = std.bytes.Bytes.with_capacity(4096u64)
-        let n = try {
-            std.sys.IoChild.read_stderr_some(mut child, mut chunk)?
+
+    let ok = if timed_out {
+        std.sys.IoChild.abort(move child)
+        false
+    } else {
+        let status_opt = try {
+            std.sys.IoChild.wait_within(mut child, 5_000_000_000u64)?
         } catch {
-            std.sys.IoError { .. } => 0u64,
+            std.sys.IoError { .. } => .None,
         }
-        if n == 0u64 {
-            break
-        }
-        if err_buf.len() < 65536u64 {
-            err_buf.push_bytes(chunk.view_of())
+        match status_opt {
+            .Some(st) => {
+                let _ = try { std.sys.IoChild.wait(move child)?; true } catch { std.sys.IoError { .. } => false }
+                exit_ok(st)
+            },
+            .None => {
+                std.sys.IoChild.abort(move child)
+                false
+            },
         }
     }
-    let status = std.sys.IoChild.wait(move child)?
     let stdout = decode_utf8_opt(out_buf.view_of()) ?? ""
     let stderr = decode_utf8_opt(err_buf.view_of()) ?? ""
-    (exit_ok(status), stdout, stderr)
+    (ok, stdout, stderr)
 }
 
 pub fn spawn_detached(program: str, args: Vec<str>) needs { std.sys.Process } {

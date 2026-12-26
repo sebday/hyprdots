@@ -41,25 +41,51 @@ static void json_append_str(char *dst, size_t cap, size_t *pos, const char *s) {
 
 static void json_append_escaped(char *dst, size_t cap, size_t *pos, const char *s) {
     if (!s || cap == 0 || *pos >= cap - 1) return;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        if (*pos + 8 >= cap) break;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ) {
         unsigned char c = *p;
-        if (c == '"' || c == '\\') {
-            dst[(*pos)++] = '\\';
-            dst[(*pos)++] = (char)c;
-        } else if (c == '\n') {
-            dst[(*pos)++] = '\\';
-            dst[(*pos)++] = 'n';
-        } else if (c == '\r') {
-            dst[(*pos)++] = '\\';
-            dst[(*pos)++] = 'r';
-        } else if (c == '\t') {
-            dst[(*pos)++] = '\\';
-            dst[(*pos)++] = 't';
-        } else if (c < 0x20) {
-            dst[(*pos)++] = ' ';
+        if (c < 0x80) {
+            size_t need = (c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t') ? 2 : 1;
+            if (*pos + need + 8 >= cap) break;
+            if (c == '"' || c == '\\') {
+                dst[(*pos)++] = '\\';
+                dst[(*pos)++] = (char)c;
+            } else if (c == '\n') {
+                dst[(*pos)++] = '\\';
+                dst[(*pos)++] = 'n';
+            } else if (c == '\r') {
+                dst[(*pos)++] = '\\';
+                dst[(*pos)++] = 'r';
+            } else if (c == '\t') {
+                dst[(*pos)++] = '\\';
+                dst[(*pos)++] = 't';
+            } else if (c < 0x20 || c == 0x7F) {
+                dst[(*pos)++] = ' ';
+            } else {
+                dst[(*pos)++] = (char)c;
+            }
+            p++;
         } else {
-            dst[(*pos)++] = (char)c;
+            size_t seq_len = 0;
+            if (c >= 0xC2 && c <= 0xDF) seq_len = 2;
+            else if (c >= 0xE0 && c <= 0xEF) seq_len = 3;
+            else if (c >= 0xF0 && c <= 0xF4) seq_len = 4;
+            int valid = (seq_len >= 2);
+            for (size_t k = 1; valid && k < seq_len; k++) {
+                if ((p[k] & 0xC0) != 0x80) valid = 0;
+            }
+            if (valid) {
+                if (seq_len == 3 && ((c == 0xE0 && p[1] < 0xA0) || (c == 0xED && p[1] > 0x9F))) valid = 0;
+                if (seq_len == 4 && ((c == 0xF0 && p[1] < 0x90) || (c == 0xF4 && p[1] > 0x8F))) valid = 0;
+            }
+            if (!valid) {
+                p++;
+                continue;
+            }
+            if (*pos + seq_len + 8 >= cap) break;
+            for (size_t k = 0; k < seq_len; k++) {
+                dst[(*pos)++] = (char)p[k];
+            }
+            p += seq_len;
         }
     }
     dst[*pos] = '\0';
@@ -113,8 +139,8 @@ static DBusHandlerResult handle_message(DBusConnection *conn, DBusMessage *msg, 
         DBusMessageIter it, arr;
         dbus_message_iter_init_append(reply, &it);
         dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &arr);
-        const char *caps[] = { "body", "actions", "icon-static", "persistence" };
-        for (size_t i = 0; i < 4; i++) {
+        const char *caps[] = { "body", "icon-static", "persistence" };
+        for (size_t i = 0; i < 3; i++) {
             dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &caps[i]);
         }
         dbus_message_iter_close_container(&it, &arr);
@@ -169,6 +195,8 @@ static DBusHandlerResult handle_message(DBusConnection *conn, DBusMessage *msg, 
         int32_t timeout = -1;
         int urgency = 1;
         char glyph[64] = "";
+        char image_path[512] = "";
+        char exec_argv[1024] = "";
 
         if (dbus_message_iter_init(msg, &it)) {
             if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING)
@@ -216,6 +244,14 @@ static DBusHandlerResult handle_message(DBusConnection *conn, DBusMessage *msg, 
                             const char *gs = "";
                             dbus_message_iter_get_basic(&var, &gs);
                             snprintf(glyph, sizeof(glyph), "%s", gs ? gs : "");
+                        } else if ((strcmp(hk, "image-path") == 0 || strcmp(hk, "image_path") == 0) && vt == DBUS_TYPE_STRING) {
+                            const char *ip = "";
+                            dbus_message_iter_get_basic(&var, &ip);
+                            snprintf(image_path, sizeof(image_path), "%s", ip ? ip : "");
+                        } else if (strcmp(hk, "evoshell-exec-argv") == 0 && vt == DBUS_TYPE_STRING) {
+                            const char *ea = "";
+                            dbus_message_iter_get_basic(&var, &ea);
+                            snprintf(exec_argv, sizeof(exec_argv), "%s", ea ? ea : "");
                         }
                     }
                     dbus_message_iter_next(&hints);
@@ -230,25 +266,30 @@ static DBusHandlerResult handle_message(DBusConnection *conn, DBusMessage *msg, 
         uint32_t id = replaces_id != 0 ? replaces_id : g_next_id++;
         if (g_next_id == 0) g_next_id = 1;
 
-        char json[4096];
+        char json[8192];
         size_t pos = 0;
-        /* Reserve tail space so closing JSON delimiters always fit cleanly */
-        const size_t text_cap = sizeof(json) - 96;
+        /* Reserve tail space per field so closing JSON delimiters always fit cleanly */
+        const size_t body_cap = sizeof(json) - 2048;
+        const size_t tail_cap = sizeof(json) - 96;
         int n0 = snprintf(json, sizeof(json),
             "{\"cmd\":\"notify\",\"id\":%u,\"urgency\":%d,\"timeout\":%d,\"app\":\"",
             id, urgency, timeout);
         if (n0 > 0) {
             pos = (size_t)n0 < sizeof(json) ? (size_t)n0 : sizeof(json) - 1;
         }
-        json_append_escaped(json, text_cap, &pos, app_name);
+        json_append_escaped(json, body_cap, &pos, app_name);
         json_append_str(json, sizeof(json), &pos, "\",\"summary\":\"");
-        json_append_escaped(json, text_cap, &pos, summary);
+        json_append_escaped(json, body_cap, &pos, summary);
         json_append_str(json, sizeof(json), &pos, "\",\"body\":\"");
-        json_append_escaped(json, text_cap, &pos, body);
+        json_append_escaped(json, body_cap, &pos, body);
         json_append_str(json, sizeof(json), &pos, "\",\"glyph\":\"");
-        json_append_escaped(json, text_cap, &pos, glyph);
+        json_append_escaped(json, tail_cap, &pos, glyph);
         json_append_str(json, sizeof(json), &pos, "\",\"icon\":\"");
-        json_append_escaped(json, text_cap, &pos, app_icon);
+        json_append_escaped(json, tail_cap, &pos, app_icon);
+        json_append_str(json, sizeof(json), &pos, "\",\"image_path\":\"");
+        json_append_escaped(json, tail_cap, &pos, image_path);
+        json_append_str(json, sizeof(json), &pos, "\",\"exec_argv\":\"");
+        json_append_escaped(json, tail_cap, &pos, exec_argv);
         json_append_str(json, sizeof(json), &pos, "\"}\n");
 
         send_ipc_line(json);

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <curl/curl.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,6 +84,21 @@ static size_t evo_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
     return total;
 }
 
+static pthread_once_t g_curl_init_once = PTHREAD_ONCE_INIT;
+static CURLcode g_curl_init_rc = CURLE_FAILED_INIT;
+
+static void evo_curl_init_once(void) {
+    g_curl_init_rc = curl_global_init(CURL_GLOBAL_DEFAULT);
+}
+
+static int has_crlf_or_nul(const uint8_t *s, uint64_t len) {
+    for (uint64_t i = 0; i < len; i++) {
+        uint8_t c = s[i];
+        if (c == '\r' || c == '\n' || c == '\0') return 1;
+    }
+    return 0;
+}
+
 int64_t evo_sys_https_get(
     const uint8_t *url,
     uint64_t url_len,
@@ -98,26 +114,51 @@ int64_t evo_sys_https_get(
     if (!url || url_len < 9 || url_len >= 2048 || !out_buf || out_cap == 0) {
         return -1;
     }
+    if (has_crlf_or_nul(url, url_len)) {
+        return -1;
+    }
     if (memcmp(url, "https://", 8) != 0) {
         return -2;
+    }
+    if (bearer_len > 0) {
+        if (!bearer || bearer_len >= 2048 || has_crlf_or_nul(bearer, bearer_len)) {
+            return -1;
+        }
     }
     char url_c[2048];
     memcpy(url_c, url, (size_t)url_len);
     url_c[url_len] = '\0';
 
+    pthread_once(&g_curl_init_once, evo_curl_init_once);
+    if (g_curl_init_rc != CURLE_OK) return -3;
+
     CURL *curl = curl_easy_init();
     if (!curl) return -3;
 
     struct curl_slist *headers = NULL;
-    if (bearer && bearer_len > 0 && bearer_len < 2048) {
+    if (bearer && bearer_len > 0) {
         char auth_hdr[2100];
         memcpy(auth_hdr, "Authorization: Bearer ", 22);
         memcpy(auth_hdr + 22, bearer, (size_t)bearer_len);
         auth_hdr[22 + bearer_len] = '\0';
-        headers = curl_slist_append(headers, auth_hdr);
-        memset(auth_hdr, 0, sizeof(auth_hdr));
+        struct curl_slist *next = curl_slist_append(headers, auth_hdr);
+        explicit_bzero(auth_hdr, sizeof(auth_hdr));
+        if (!next) {
+            curl_easy_cleanup(curl);
+            return -3;
+        }
+        headers = next;
     }
-    headers = curl_slist_append(headers, "Accept: application/json");
+    struct curl_slist *accept_next = curl_slist_append(headers, "Accept: application/json");
+    if (!accept_next) {
+        for (struct curl_slist *h = headers; h; h = h->next) {
+            if (h->data) explicit_bzero(h->data, strlen(h->data));
+        }
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+        return -3;
+    }
+    headers = accept_next;
 
     EvoWriteBuf wb = { .buf = out_buf, .cap = out_cap, .len = 0, .truncated = 0 };
 
@@ -140,6 +181,9 @@ int64_t evo_sys_https_get(
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
     if (out_status && out_status_len > 0) out_status[0] = (int32_t)code;
 
+    for (struct curl_slist *h = headers; h; h = h->next) {
+        if (h->data) explicit_bzero(h->data, strlen(h->data));
+    }
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
 
@@ -228,6 +272,10 @@ int32_t evo_sys_wl_output_index(const uint8_t *want, uint64_t want_len) {
     EvoWlList list;
     memset(&list, 0, sizeof(list));
     struct wl_registry *reg = wl_display_get_registry(dpy);
+    if (!reg) {
+        wl_display_disconnect(dpy);
+        return -1;
+    }
     wl_registry_add_listener(reg, &evo_wl_reg_listener, &list);
     wl_display_roundtrip(dpy);
     wl_display_roundtrip(dpy);

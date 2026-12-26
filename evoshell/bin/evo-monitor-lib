@@ -23,6 +23,7 @@ _evo_env_lookup() {
 evo_monitor_url() {
     local url="${MONITOR_URL:-}"
     [[ -n "$url" ]] || url="$(_evo_env_lookup MONITOR_URL 2>/dev/null || true)"
+    [[ -n "$url" ]] || url="$(evo_secrets_get MONITOR_URL 2>/dev/null || true)"
     printf '%s' "${url%/}"
 }
 

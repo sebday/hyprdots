@@ -1,0 +1,356 @@
+namespace evogithub
+
+priv fn test_caps() -> terminal.Caps {
+    terminal.caps_for("xterm-256color", "truecolor", .None, .Some("ghostty"))
+}
+
+priv fn sample_populated_state() -> GhTuiState {
+    let s = empty_state(default_gh_palette())
+    s.paths.home = "/home/seb"
+    let cells: Vec<HeatmapCell> = []
+    for i in 0u64..30u64 {
+        let day = (i + 1u64).to_i64()
+        let day_s = if day < 10 { "0${day}" } else { "${day}" }
+        let cnt: i64 = match i % 5u64 {
+            0u64 => 0,
+            1u64 => 4,
+            2u64 => 12,
+            3u64 => 22,
+            _ => 38,
+        }
+        cells.push(HeatmapCell {
+            level: heatmap_level(cnt),
+            count: cnt,
+            date: "2026-12-${day_s}",
+        })
+    }
+    // Pin final day to 12 contributions on 2025-12-25 (Thursday) for readout check.
+    cells[29u64] = HeatmapCell { level: 2u8, count: 12, date: "2025-12-25" }
+
+    let repos: Vec<RepoEntry> = [
+        RepoEntry {
+            name: "evoshell",
+            path: "/home/seb/Projects/evoshell",
+            branch: "blood",
+            remote: "git@github.com:sebday/evoshell.git",
+            last_commit: "525ce3ef0 · Promote Blood TUI evoplayer",
+            dirty_count: 14,
+            unpushed: 2,
+            behind: 0,
+            status: "2 unpushed dirty",
+        },
+        RepoEntry {
+            name: "evoplayer",
+            path: "/home/seb/Projects/evoplayer",
+            branch: "blood",
+            remote: "git@github.com:sebday/evoplayer.git",
+            last_commit: "798ab30 · Simplify list panel footer notch",
+            dirty_count: 8,
+            unpushed: 4,
+            behind: 1,
+            status: "4 unpushed dirty",
+        },
+        RepoEntry {
+            name: "evotop",
+            path: "/home/seb/Projects/evotop",
+            branch: "main",
+            remote: "https://github.com/sebday/evotop.git",
+            last_commit: "426948c · Tighten evotop TUI memory panel",
+            dirty_count: 3,
+            unpushed: 0,
+            behind: 0,
+            status: "dirty",
+        },
+        RepoEntry {
+            name: "website",
+            path: "/home/seb/Projects/website",
+            branch: "main",
+            remote: "git@github.com:sebday/website.git",
+            last_commit: "a1b2c3d · Update release notes",
+            dirty_count: 0,
+            unpushed: 3,
+            behind: 0,
+            status: "3 unpushed",
+        },
+    ]
+
+    s.gh = GithubSnapshot {
+        ok: true,
+        error: "",
+        username: "sebday",
+        profile_url: "https://github.com/sebday",
+        today: 12,
+        streak: 27,
+        best: 66,
+        total_30: 452,
+        cells,
+        repos,
+        unconfigured: false,
+    }
+    s.selected_day = 29u64
+    s.selected_repo = 0u64
+    s
+}
+
+priv fn render_snapshot(s: GhTuiState, cols: u16, rows: u16) -> str {
+    let cfg = tui.RunConfig { title: "GitHub" }
+    let rt = tui.Runtime.new<Msg>(cols, rows, ui.tokens.Theme.Dark, test_caps(), cfg)
+    rt.set_theme(palette_to_tui_theme(s.pal))
+    let _ = rt.render_with_canvas(1000u64, { mut v =>
+        draw_github(s, mut v)
+    }, { d, l, mut g =>
+        paint_evogithub_fieldsets(d, l, mut g, s)
+    })
+    assert(tui.lint_layout(rt.view.decl, rt.laid).len() == 0u64)
+    assert(tui.audit_frame(rt.view.decl, rt.laid, rt.grid).len() == 0u64)
+    assert(tui.audit_focus(rt).len() == 0u64)
+    rt.capture_text()
+}
+
+test "heatmap_level maps contribution counts to 5 intensity buckets and distinct theme colors" {
+    assert(heatmap_level(-3) == 0u8)
+    assert(heatmap_level(0) == 0u8)
+    assert(heatmap_level(1) == 1u8)
+    assert(heatmap_level(9) == 1u8)
+    assert(heatmap_level(10) == 2u8)
+    assert(heatmap_level(17) == 2u8)
+    assert(heatmap_level(18) == 3u8)
+    assert(heatmap_level(29) == 3u8)
+    assert(heatmap_level(30) == 4u8)
+    assert(heatmap_level(120) == 4u8)
+
+    let pal = default_gh_palette()
+    let c0 = heatmap_level_color(0u8, pal)
+    let c1 = heatmap_level_color(1u8, pal)
+    let c2 = heatmap_level_color(2u8, pal)
+    let c3 = heatmap_level_color(3u8, pal)
+    let c4 = heatmap_level_color(4u8, pal)
+    assert(c0 != c1 && c1 != c2 && c2 != c3 && c3 != c4 && c0 != c4)
+}
+
+test "JSON parsing handles github.json + repo-dirty.json, combined status.json, and corrupt input" {
+    let gh_json = "{\"username\":\"sebday\",\"profileUrl\":\"https://github.com/sebday\",\"today\":7,\"total30\":312,\"streak\":27,\"best\":66,\"cells\":[{\"level\":0,\"count\":0,\"date\":\"2025-12-24\"},{\"level\":2,\"count\":12,\"date\":\"2025-12-25\"}]}"
+    let dirty_json = "{\"ok\":true,\"unconfigured\":false,\"repos\":[{\"name\":\"evoshell\",\"path\":\"/home/seb/Projects/evoshell\",\"branch\":\"blood\",\"remote\":\"git@github.com:sebday/evoshell.git\",\"lastCommit\":\"abc123 · Init\",\"dirtyCount\":5,\"unpushed\":2,\"behind\":1,\"status\":\"2 unpushed dirty\"}]}"
+
+    let snap = parse_github_snapshot(gh_json, dirty_json)
+    assert(snap.ok)
+    assert(snap.username == "sebday")
+    assert(snap.profile_url == "https://github.com/sebday")
+    assert(snap.today == 7)
+    assert(snap.total_30 == 312)
+    assert(snap.streak == 27)
+    assert(snap.best == 66)
+    assert(snap.cells.len() == 2u64)
+    assert(snap.cells[0].level == 0u8 && snap.cells[0].count == 0)
+    assert(snap.cells[1].level == 2u8 && snap.cells[1].count == 12 && snap.cells[1].date == "2025-12-25")
+    assert(snap.repos.len() == 1u64)
+    assert(snap.repos[0].name == "evoshell")
+    assert(snap.repos[0].branch == "blood")
+    assert(snap.repos[0].dirty_count == 5)
+    assert(snap.repos[0].unpushed == 2)
+    assert(snap.repos[0].behind == 1)
+    assert(remote_to_https_url(snap.repos[0].remote) == "https://github.com/sebday/evoshell")
+    assert(format_day_readout(snap.cells[1]) == "Thu 25 Dec · 12 contributions")
+    assert(format_day_readout(snap.cells[0]) == "Wed 24 Dec · no contributions")
+
+    // Combined status.json fallback (no separate dirty_raw)
+    let combined = "{\"username\":\"sebday\",\"today\":1,\"streak\":3,\"cells\":[{\"count\":1,\"date\":\"2025-12-25\"}],\"repos\":[{\"name\":\"demo\",\"path\":\"/tmp/demo\",\"branch\":\"main\",\"dirty_count\":2,\"ahead\":1}]}"
+    let snap_c = parse_github_snapshot(combined, "")
+    assert(snap_c.ok && snap_c.repos.len() == 1u64 && snap_c.repos[0].dirty_count == 2 && snap_c.repos[0].unpushed == 1)
+
+    // Corrupt input degrades cleanly without panicking
+    let bad = parse_github_snapshot("{not valid json", "{also broken")
+    assert(!bad.ok && bad.error.len() > 0u64 && bad.repos.len() == 0u64)
+}
+
+test "compact 64x26 and wide 110x34 layouts render fieldsets, heatmap, readout, and repo actions cleanly" {
+    let s = sample_populated_state()
+
+    let compact = render_snapshot(s, 64u16, 26u16)
+    assert(compact.contains("¹@sebday"))
+    assert(compact.contains("12 today · 27d streak"))
+    assert(compact.contains("Today 12"))
+    assert(compact.contains("30d 452"))
+    assert(compact.contains("Streak 27d"))
+    assert(compact.contains("Dirty 25"))
+    assert(compact.contains("Ahead 9"))
+    assert(compact.contains("Thu 25 Dec · 12 contributions"))
+    assert(compact.contains("²Repositories"))
+    assert(compact.contains("evoshell"))
+    assert(compact.contains("blood"))
+    assert(compact.contains("●14"))
+    assert(compact.contains("↑2"))
+    assert(compact.contains("[commit]"))
+    assert(compact.contains("[push]"))
+    assert(compact.contains("? help"))
+
+    let wide = render_snapshot(s, 110u16, 34u16)
+    assert(wide.contains("¹@sebday"))
+    assert(wide.contains("²Repositories"))
+    assert(wide.contains("Promote Blood TUI evoplayer"))
+    assert(wide.contains("Less"))
+    assert(wide.contains("More"))
+
+    // Narrow / tiny terminal fallback (42x16) and empty-clean state render with zero layout/frame errors
+    let tiny = render_snapshot(s, 42u16, 16u16)
+    assert(tiny.contains("evoshell"))
+
+    let empty = empty_state(default_gh_palette())
+    let empty_txt = render_snapshot(empty, 64u16, 26u16)
+    assert(empty_txt.contains("All local repositories clean"))
+    assert(empty_txt.contains("GitHub"))
+
+    // Help modal passes all audits cleanly
+    s.help_open = true
+    let help_txt = render_snapshot(s, 64u16, 26u16)
+    assert(help_txt.contains("Keyboard & Mouse Shortcuts"))
+}
+
+test "Braille spinner states, concurrent active repos, selection navigation, and fieldset hit-testing" {
+    let s = sample_populated_state()
+
+    // Spinner cycles across all 10 Braille frames
+    assert(spinner_frame(0u64) == "⠋")
+    assert(spinner_frame(1u64) == "⠙")
+    assert(spinner_frame(9u64) == "⠏")
+    assert(spinner_frame(10u64) == "⠋")
+
+    // Concurrent commit on repo 0 and push on repo 1 render animated Braille spinners simultaneously
+    assert(mark_committing(mut s, "/home/seb/Projects/evoshell", 1000))
+    assert(!mark_committing(mut s, "/home/seb/Projects/evoshell", 1000))
+    assert(mark_pushing(mut s, "/home/seb/Projects/evoplayer", 1000))
+    assert(has_active_ops(s))
+    s.spinner_tick = 3u64
+    let spinning = render_snapshot(s, 64u16, 26u16)
+    assert(spinning.contains("⠸ committing"))
+    assert(spinning.contains("⠸ pushing"))
+
+    // Stepping heatmap day left/right updates selected_day and readout
+    assert(apply_ui_msg(mut s, Msg.StepDay { delta: -1i32 }) is tui.Action.Redraw)
+    assert(s.selected_day == 28u64)
+    assert(s.focused_section == SECTION_ACTIVITY)
+    assert(apply_ui_msg(mut s, Msg.StepDay { delta: 5i32 }) is tui.Action.Redraw)
+    assert(s.selected_day == 29u64)
+
+    // Stepping repo list down/up updates selected_repo
+    assert(apply_ui_msg(mut s, Msg.StepRepo { delta: 1i32 }) is tui.Action.Redraw)
+    assert(s.selected_repo == 1u64)
+    assert(s.focused_section == SECTION_REPOS)
+    assert(apply_ui_msg(mut s, Msg.StepRepo { delta: -1i32 }) is tui.Action.Redraw)
+    assert(s.selected_repo == 0u64)
+
+    // Keyboard bindings map cleanly
+    assert(key_to_msg(104u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.StepDay { delta: -1i32 }))
+    assert(key_to_msg(108u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.StepDay { delta: 1i32 }))
+    assert(key_to_msg(106u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.StepRepo { delta: 1i32 }))
+    assert(key_to_msg(107u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.StepRepo { delta: -1i32 }))
+    assert(key_to_msg(99u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.CommitSelected))
+    assert(key_to_msg(112u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.PushSelected))
+    assert(key_to_msg(111u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.OpenProfile))
+    assert(key_to_msg(114u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.ManualRefresh))
+    assert(key_to_msg(terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.OpenSelectedRepo))
+    assert(key_to_msg(113u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.Quit))
+    assert(key_to_msg(terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.Quit))
+
+    // Fieldset border click hits `¹@sebday` -> OpenProfile and `? help` -> ToggleHelp
+    let cfg = tui.RunConfig { title: "GitHub" }
+    let rt = tui.Runtime.new<Msg>(64u16, 26u16, ui.tokens.Theme.Dark, test_caps(), cfg)
+    rt.set_theme(palette_to_tui_theme(s.pal))
+    let _ = rt.render_with_canvas(1000u64, { mut v =>
+        draw_github(s, mut v)
+    }, { d, l, mut g =>
+        paint_evogithub_fieldsets(d, l, mut g, s)
+    })
+    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, 5i16, 0i16) is .Some(Msg.OpenProfile))
+    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, 5i16, 25i16) is .Some(Msg.ToggleHelp))
+
+    // Distinct focused/unfocused border colors across sections
+    let pal = default_gh_palette()
+    let act_b = section_border_color(activity_border_hue(pal), false, pal)
+    let act_f = section_border_color(activity_border_hue(pal), true, pal)
+    let rp_b = section_border_color(repos_border_hue(pal), false, pal)
+    assert(act_b != act_f && act_b != rp_b)
+}
+
+test "mouse hover selects heatmap day, nested chip clicks trigger CommitRepo/PushRepo, and many repos scroll cleanly" {
+    let s = sample_populated_state()
+    let cfg = tui.RunConfig { title: "GitHub" }
+    let rt = tui.Runtime.new<Msg>(64u16, 26u16, ui.tokens.Theme.Dark, test_caps(), cfg)
+    rt.set_theme(palette_to_tui_theme(s.pal))
+    let _ = rt.render_with_canvas(1000u64, { mut v =>
+        draw_github(s, mut v)
+    }, { d, l, mut g =>
+        paint_evogithub_fieldsets(d, l, mut g, s)
+    })
+
+    // Scan row 3 (heatmap row) with MOUSE_MOVE to confirm hover routing yields SelectDay
+    let hovered_day_hit = false
+    for c in 2u32..62u32 {
+        let ev = terminal.Event.Mouse { kind: terminal.MOUSE_MOVE, button: 0u8, col: c, row: 3u32, mods: 0u8 }
+        if rt.route_event(ev) is .Some(ix) {
+            if rt.msg_at(ix) is .Some(Msg.SelectDay { idx }) {
+                if idx < 29u64 {
+                    hovered_day_hit = true
+                    break
+                }
+            }
+        }
+    }
+    assert(hovered_day_hit)
+
+    // Scan repo area with MOUSE_PRESS to confirm nested [commit] and [push] chips win over row SelectRepo
+    let clicked_commit = false
+    let clicked_push = false
+    let clicked_select = false
+    for r in 8u32..24u32 {
+        for c in 2u32..62u32 {
+            let ev = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0u8, col: c, row: r, mods: 0u8 }
+            if rt.route_event(ev) is .Some(ix) {
+                if rt.msg_at(ix) is .Some(m) {
+                    match m {
+                        Msg.CommitRepo { path } => {
+                            if path == "/home/seb/Projects/evoshell" { clicked_commit = true }
+                        },
+                        Msg.PushRepo { path } => {
+                            if path == "/home/seb/Projects/evoshell" { clicked_push = true }
+                        },
+                        Msg.SelectRepo { .. } => { clicked_select = true },
+                        _ => {},
+                    }
+                }
+            }
+        }
+    }
+    assert(clicked_commit)
+    assert(clicked_push)
+    assert(clicked_select)
+
+    // Many repos force scrolling and clamp cleanly
+    for k in 0u64..10u64 {
+        s.gh.repos.push(RepoEntry {
+            name: "extra-repo-${k}",
+            path: "/home/seb/Projects/extra-repo-${k}",
+            branch: "main",
+            remote: "",
+            last_commit: "deadbee · Work in progress",
+            dirty_count: 2,
+            unpushed: 1,
+            behind: 0,
+            status: "1 unpushed dirty",
+        })
+    }
+    let rt_many = tui.Runtime.new<Msg>(64u16, 26u16, ui.tokens.Theme.Dark, test_caps(), cfg)
+    rt_many.set_theme(palette_to_tui_theme(s.pal))
+    let _ = rt_many.render_with_canvas(1000u64, { mut v =>
+        draw_github(s, mut v)
+    }, { d, l, mut g =>
+        paint_evogithub_fieldsets(d, l, mut g, s)
+    })
+    let lim = max_scroll_y(rt_many.view.decl, rt_many.laid)
+    assert(lim > 0u32)
+    assert(apply_scroll_by(mut s, 999i32, lim) is tui.Action.Redraw)
+    assert(s.scroll_y == lim)
+    assert(apply_scroll_by(mut s, 5i32, lim) is tui.Action.None)
+    let scrolled_txt = render_snapshot(s, 64u16, 26u16)
+    assert(scrolled_txt.contains("extra-repo-9"))
+}

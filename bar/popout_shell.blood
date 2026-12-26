@@ -1,10 +1,5 @@
 namespace bar
 
-/// UTF-8-safe ellipsis helper (delegates to shared `theme.truncate_utf8`).
-pub fn ellipsize_ascii(s: str, max_len: u64) -> str {
-    theme.truncate_utf8(s, max_len)
-}
-
 /// Desired fallback `(width, height)` for each tray popout panel.
 @budget(max_heap_allocs: 0)
 pub fn popout_size(id: u8) -> (f32, f32) {
@@ -43,7 +38,8 @@ pub fn popout_size_for(id: u8, s: BarState) -> (f32, f32) {
     if id == POPOUT_EVOSYNC {
         if s.evosync_cfg_pair.len() > 0u64 {
             let fn_c = s.evosync_folders.len()
-            let fl_h: f32 = if fn_c == 0u64 { 40.0 } else { fn_c.to_f32() * 34.0 + (fn_c - 1u64).to_f32() * 4.0 }
+            let fl_raw: f32 = if fn_c == 0u64 { 40.0 } else { fn_c.to_f32() * 36.0 + (fn_c - 1u64).to_f32() * 4.0 }
+            let fl_h: f32 = if fl_raw > 260.0 { 260.0 } else { fl_raw }
             return (theme.POPOUT_W_MD, 224.0 + fl_h)
         }
         let an = if s.evosync.accounts.len() > 4u64 { 4u64 } else { s.evosync.accounts.len() }
@@ -149,7 +145,7 @@ pub fn draw_popout_measure(s: BarState, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn is_fixed_viewport_popout(id: u8, s: BarState) -> bool {
+priv fn is_fixed_viewport_popout(id: u8) -> bool {
     if id == POPOUT_WATCH || id == POPOUT_WEATHER || id == POPOUT_DISPLAY { return true }
     false
 }
@@ -157,7 +153,7 @@ priv fn is_fixed_viewport_popout(id: u8, s: BarState) -> bool {
 /// Measures intrinsic popout `(width, height)` headlessly (used by unit tests without a Wayland window).
 pub fn measure_popout_size(id: u8, s: BarState) -> (f32, f32) {
     let (pw, fallback_h) = popout_size_for(id, s)
-    if is_fixed_viewport_popout(id, s) {
+    if is_fixed_viewport_popout(id) {
         return (pw, fallback_h)
     }
     let sc = ui.Scene.open<Msg>(2048u64, pw, 1600.0)
@@ -179,7 +175,7 @@ pub fn measure_popout_size(id: u8, s: BarState) -> (f32, f32) {
 /// Measures pixel-exact popout `(width, height)` using the live window's real TTF font metrics.
 pub fn measure_popout_size_live(id: u8, s: BarState, host_text: ui.engine.HostText) -> (f32, f32) needs { ui.WindowHost } {
     let (pw, fallback_h) = popout_size_for(id, s)
-    if is_fixed_viewport_popout(id, s) {
+    if is_fixed_viewport_popout(id) {
         return (pw, fallback_h)
     }
     let sc = ui.Scene.open<Msg>(2048u64, pw, 1600.0)
@@ -283,8 +279,11 @@ pub fn draw_detached_panel(s: BarState, mut v: ui.View<Msg>, pid: u8) {
         clip_children: true,
     })
 
-    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
-    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
+    let typing_wifi_pass = pid == POPOUT_WIFI && s.wifi_prompt_ssid.len() > 0u64
+    if !typing_wifi_pass {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+        v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
+    }
 
     v.col_rev("det_root", s.ui_rev, ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
         draw_popout_body(s, mut v, pid)

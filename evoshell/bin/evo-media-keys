@@ -48,9 +48,7 @@ run_playerctl() {
 cmd="${1:-}"
 case "$cmd" in
     play-pause|next|prev)
-        if evo_socket_ready; then
-            run_evoplayer "$cmd"
-        else
+        if ! (evo_socket_ready && run_evoplayer "$cmd"); then
             run_playerctl "$cmd"
         fi
         ;;

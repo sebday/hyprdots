@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Toggle, open, or close the standalone Blood GitHub TUI in Ghostty.
+
+set -euo pipefail
+
+ROOT="${EVOSHELL_REPO:-${HOME}/Projects/evoshell}"
+BIN="${EVOGITHUB_BIN:-${HOME}/.local/bin/evogithub-tui}"
+if [[ ! -x "$BIN" ]] && [[ -x "${ROOT}/.build/evogithub" ]]; then
+	BIN="${ROOT}/.build/evogithub"
+fi
+
+github_pids() {
+	pgrep -f '^(/usr/bin/)?ghostty([[:space:]].*)?[[:space:]]--class=evogithub([[:space:]]|$)' 2>/dev/null || true
+}
+
+close_github() {
+	local pid
+	local found=0
+	while IFS= read -r pid; do
+		[[ -n "$pid" ]] || continue
+		found=1
+		kill "$pid" 2>/dev/null || true
+	done < <(github_pids)
+	[[ "$found" -eq 1 ]]
+}
+
+open_github() {
+	if [[ ! -x "$BIN" ]]; then
+		echo "evogithub: missing ${BIN}" >&2
+		return 1
+	fi
+	if [[ -n "$(github_pids)" ]]; then
+		return 0
+	fi
+	(
+		cd "$ROOT" 2>/dev/null || true
+		setsid /usr/bin/ghostty \
+			--gtk-single-instance=false \
+			--class=evogithub \
+			--title=GitHub \
+			--window-width=64 \
+			--window-height=26 \
+			-e "$BIN" >/dev/null 2>&1 </dev/null &
+	)
+}
+
+case "${1:-toggle}" in
+open)
+	open_github
+	;;
+close)
+	close_github || true
+	;;
+toggle)
+	if close_github; then
+		exit 0
+	fi
+	open_github
+	;;
+*)
+	echo "usage: evogithub [toggle|open|close]" >&2
+	exit 1
+	;;
+esac

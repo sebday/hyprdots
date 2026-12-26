@@ -1,6 +1,6 @@
 # Agent guide
 
-Desktop shell for Hyprland — native Blood workspace at repo root (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoctl`, + C desktop bridges) plus `evoshell/` themes, runtime assets, and helper scripts. Zero Quickshell. Personal dotfiles live in `~/Projects/dotfiles` (`sebday/dotfiles`).
+Desktop shell for Hyprland — native Blood workspace at repo root (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evoctl`, + C desktop bridges), `evoshell/` themes/runtime assets/helper scripts, and shared Arch/Hyprland dotfiles (`.bashrc`, `.config/`, `.install/`, `scripts/link-dotfiles`). Zero Quickshell. Per-host overrides live in gitignored `hosts/` and private URLs/hosts live in `pass` (`evoshell/config/*`).
 
 ## Paths
 
@@ -13,7 +13,7 @@ EVOSHELL_STATE="${EVOSHELL_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/evoshell
 EVOSHELL_CACHE="${EVOSHELL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/evoshell}"
 ```
 
-Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and `config/lib.blood`. Secrets go through [`evoshell/bin/evo-secrets-lib`](evoshell/bin/evo-secrets-lib) (`pass` prefix `evoshell/`). Config layout is in [README.md](README.md). Hyprland config lives in `~/Projects/dotfiles/.config/hypr`.
+Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and `config/lib.blood`. Secrets and private config go through [`evoshell/bin/evo-secrets-lib`](evoshell/bin/evo-secrets-lib) (`pass` prefix `evoshell/`). Config layout is in [README.md](README.md). Hyprland config lives in `.config/hypr`.
 
 ## Layout
 
@@ -30,6 +30,8 @@ Resolved in [`evoshell/bin/evo-paths-lib`](evoshell/bin/evo-paths-lib) and `conf
 | `evoctl/` | `evoctl` Unix-socket IPC CLI (`$XDG_RUNTIME_DIR/evoshell/ipc.sock`) |
 | `bridges/` | Lightweight C desktop bridges (`evo-idle-bridge`, `evo-notify-bridge`, `evo-polkit-bridge`, `evo-tray-bridge`) spawned by `evo-overlays` |
 | `evoshell/` | Themes, systemd user units, helper scripts (`evoshell/bin/`), and module data/helpers (`evoshell/modules/`) |
+| `.bashrc`, `.config/`, `.install/` | Shared bash/Hyprland/terminal/editor dotfiles and Arch workstation bootstrapper (`scripts/link-dotfiles`) |
+| `hosts/` (gitignored) | Per-host/per-user static overlays applied via `scripts/apply-host` (private; never committed) |
 
 ### Keybindings & UI behavior
 

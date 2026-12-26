@@ -17,8 +17,12 @@ source "$SCRIPT_DIR/evo-theme-lib"
 CURRENT_PATH="${CURRENT_PATH:-$THEME_DIR/current}"
 NEXT_PATH="${NEXT_PATH:-$THEME_DIR/next}"
 STAGING_DIR=""
+TMP_LINK=""
 
 cleanup_staging() {
+    if [[ -n "$TMP_LINK" && ( -L "$TMP_LINK" || -e "$TMP_LINK" ) ]]; then
+        rm -f "$TMP_LINK"
+    fi
     if [[ -n "$STAGING_DIR" && -d "$STAGING_DIR" ]]; then
         rm -rf "$STAGING_DIR"
     fi
@@ -110,18 +114,52 @@ build_theme() {
 }
 
 promote_theme() {
-    local prev="${CURRENT_PATH}.prev"
+    local current_parent live_root rev_dir slot tmp_link old_target old_rev legacy_prev
+
+    current_parent="$(dirname "$CURRENT_PATH")"
+    live_root="${current_parent}/.live"
+    rev_dir="${live_root}/rev.$$"
+    slot="${rev_dir}/current"
+    tmp_link="${CURRENT_PATH}.tmp.$$"
+    legacy_prev="${CURRENT_PATH}.prev"
+    old_target=""
 
     theme_timing_step "promote_theme swap"
-    # Swap staging into place; delete the old tree in the background (rm -rf current was freezing input).
-    rm -rf "$prev"
-    if [[ -e "$CURRENT_PATH" ]]; then
-        mv "$CURRENT_PATH" "$prev"
+    mkdir -p "$live_root"
+    if [[ -L "$CURRENT_PATH" ]]; then
+        old_target="$(readlink -f "$CURRENT_PATH" 2>/dev/null || true)"
     fi
-    mv "$NEXT_PATH" "$CURRENT_PATH"
-    STAGING_DIR=""
-    if [[ -d "$prev" ]]; then
-        setsid -f rm -rf "$prev" >/dev/null 2>&1 </dev/null
+
+    rm -rf "$rev_dir"
+    mkdir -p "$rev_dir"
+    mv "$NEXT_PATH" "$slot"
+    STAGING_DIR="$rev_dir"
+    TMP_LINK="$tmp_link"
+    ln -sfn ".live/rev.$$/current" "$tmp_link"
+
+    if [[ -d "$CURRENT_PATH" && ! -L "$CURRENT_PATH" ]]; then
+        # One-time migration from legacy real-directory current/ to atomic symlink
+        rm -rf "$legacy_prev"
+        mv "$CURRENT_PATH" "$legacy_prev"
+        mv -Tf "$tmp_link" "$CURRENT_PATH"
+        TMP_LINK=""
+        STAGING_DIR=""
+        setsid -f rm -rf "$legacy_prev" >/dev/null 2>&1 </dev/null
+    else
+        # Atomic symlink swap via rename(2): zero ENOENT window for readers/watchers
+        mv -Tf "$tmp_link" "$CURRENT_PATH"
+        TMP_LINK=""
+        STAGING_DIR=""
+    fi
+
+    # Refresh CURRENT_THEME for downstream helpers in this process (evo-theme-lib resolved pwd -P at source time)
+    CURRENT_THEME="$CURRENT_PATH"
+
+    if [[ -n "$old_target" && "$old_target" == "$live_root/"*/current && "$old_target" != "$slot" ]]; then
+        old_rev="$(dirname "$old_target")"
+        if [[ -d "$old_rev" && "$old_rev" != "$rev_dir" ]]; then
+            setsid -f rm -rf "$old_rev" >/dev/null 2>&1 </dev/null
+        fi
     fi
     theme_timing_step "promote_theme done"
 }

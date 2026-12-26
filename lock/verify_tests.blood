@@ -57,8 +57,8 @@ impl verify.Model<LockFsm, LockAct> for LockModel {
             LockAct.Submit => { if !next.submit() { return .None } },
             LockAct.AuthFail => {
                 if m.unlock_on_fail_bug {
+                    if !next.auth_failed() { return .None }
                     next.phase = LOCK_IDLE
-                    next.has_secret = false
                 } else {
                     if !next.auth_failed() { return .None }
                 }
@@ -112,6 +112,7 @@ test "LockFsm model check proves PAM gate, secret zeroing, and failed-auth safet
 
     verify.assert_all_break([
         verify.breaks("arm_without_pam_caught", bad_pam, .{ op: .Some("pam_required") }),
+        verify.breaks("unlock_on_fail_caught", bad_fail, .{ op: .Some("fail_unlock_blocked") }),
     ])
     // Also directly confirm failed auth never unlocks
     let f = LockFsm.new(true)
@@ -122,5 +123,10 @@ test "LockFsm model check proves PAM gate, secret zeroing, and failed-auth safet
     assert f.submit()
     assert f.auth_succeeded()
     assert f.phase == LOCK_IDLE && !f.has_secret && f.failed_attempts == 0u8
-    let _ = bad_fail
+
+    // Confirm linear->sRGB round-trip preserves exact 8-bit theme colors
+    assert color_to_rgb24(ui.Color.from_rgb(0x1e1e2eu32, 1.0)) == 0x1e1e2eu32
+    assert color_to_rgb24(ui.Color.from_rgb(0xcdd6f4u32, 1.0)) == 0xcdd6f4u32
+    assert color_to_rgb24(ui.Color.from_rgb(0x000000u32, 1.0)) == 0x000000u32
+    assert color_to_rgb24(ui.Color.from_rgb(0xffffffu32, 1.0)) == 0xffffffu32
 }

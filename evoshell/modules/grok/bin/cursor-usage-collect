@@ -393,14 +393,14 @@ aggregated_total() {
 # Completed days are cached. Today is always measured again.
 collect_daily() {
   local cookie="$1" start_raw="$2" today_json="$3"
-  local start_date today_date day total cached_total next raw start_ms end_ms tmp entry
-  local days_cache='{}' series='[]' today_tokens=0 today_requests=0 guard=0 n=0 req=0
-  local window_start
+  local start_date today_date window_start
+  local today_tokens=0 today_requests=0 start_ms end_ms
+  local cached_total="" days_cache='{}'
   start_date=$(date -d "$start_raw" +%F 2>/dev/null || true)
   today_date=$(date +%F)
   # The chart is the last 30 local days, which can start before this invoice month.
   window_start=$(date -d "29 days ago" +%F 2>/dev/null || true)
-  if [[ $window_start =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $start_date > $window_start ]]; then
+  if [[ $window_start =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [[ -z $start_date || $start_date > $window_start ]]; then
     start_date=$window_start
   fi
   [[ $start_date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $start_date < $today_date ]] || {
@@ -410,75 +410,156 @@ collect_daily() {
   if [[ -e $DAYS_PATH && ! -L $DAYS_PATH ]]; then
     cached_total="$(read_bounded "$DAYS_PATH" "$MAX_BYTES" || true)"
     if [[ -n $cached_total ]]; then
-      days_cache=$(/usr/bin/jq -c 'if type == "object" then . else {} end' <<<"$cached_total" 2>/dev/null || echo '{}')
+      days_cache="$cached_total"
     fi
   fi
-  day="$start_date"
-  while [[ $day < $today_date && $guard -lt 40 ]]; do
-    entry=$(/usr/bin/jq -c --arg d "$day" '
-      .[$d] as $v
-      | if $v == null then {tokens: null, requests: null}
-        elif ($v | type) == "number" then {tokens: $v, requests: null}
-        else {tokens: ($v.tokens // null), requests: ($v.requests // null)}
-        end' <<<"$days_cache")
-    total=$(/usr/bin/jq -r '.tokens // empty' <<<"$entry")
-    req=$(/usr/bin/jq -r '.requests // empty' <<<"$entry")
-    start_ms=$(date -d "$day 00:00:00" +%s%3N 2>/dev/null || echo 0)
-    end_ms=$(date -d "$day + 1 day 00:00:00" +%s%3N 2>/dev/null || echo 0)
-    if [[ ! $total =~ ^[0-9]+$ ]]; then
-      raw=$(fetch_aggregated "$start_ms" "$end_ms" "$cookie" || true)
-      total=$(aggregated_total "${raw:-}" 2>/dev/null || true)
-    fi
-    if [[ ! $req =~ ^[0-9]+$ ]]; then
-      req=$(event_count "$start_ms" "$end_ms" "$cookie" || true)
-    fi
-    if [[ $total =~ ^[0-9]+$ && $req =~ ^[0-9]+$ ]]; then
-      days_cache=$(/usr/bin/jq -c --arg d "$day" --argjson n "$total" --argjson r "$req" \
-        '.[$d] = {tokens: $n, requests: $r}' <<<"$days_cache")
-    elif [[ $total =~ ^[0-9]+$ ]]; then
-      days_cache=$(/usr/bin/jq -c --arg d "$day" --argjson n "$total" '.[$d] = $n' <<<"$days_cache")
-    fi
-    next=$(date -d "$day + 1 day" +%F 2>/dev/null || true)
-    [[ -n $next && $next > $day ]] || break
-    day="$next"
-    guard=$((guard + 1))
-  done
-  if [[ $days_cache != '{}' ]]; then
-    private_dir "$CACHE_DIR" || true
-    umask 077
-    tmp="$(/usr/bin/mktemp -p "$CACHE_DIR" .days.XXXXXXXXXX 2>/dev/null || true)"
-    if [[ -n $tmp ]]; then
-      printf '%s\n' "$days_cache" >"$tmp" && mv -f -T -- "$tmp" "$DAYS_PATH" || rm -f -- "$tmp"
-    fi
-  fi
+
   today_tokens=$(aggregated_total "${today_json:-}" 2>/dev/null || echo 0)
   [[ $today_tokens =~ ^[0-9]+$ ]] || today_tokens=0
   start_ms=$(date -d "$today_date 00:00:00" +%s%3N 2>/dev/null || echo 0)
   end_ms=$(date +%s%3N)
   today_requests=$(event_count "$start_ms" "$end_ms" "$cookie" || echo 0)
   [[ $today_requests =~ ^[0-9]+$ ]] || today_requests=0
-  day="$start_date"
-  guard=0
-  series='[]'
-  while [[ $day < $today_date && $guard -lt 40 ]]; do
-    entry=$(/usr/bin/jq -c --arg d "$day" '
-      .[$d] as $v
-      | if ($v | type) == "number" then {tokens: $v, requests: 0}
-        elif ($v | type) == "object" then {tokens: ($v.tokens // 0), requests: ($v.requests // 0)}
-        else {tokens: 0, requests: 0}
-        end' <<<"$days_cache")
-    n=$(/usr/bin/jq -r '.tokens' <<<"$entry")
-    req=$(/usr/bin/jq -r '.requests' <<<"$entry")
-    series=$(/usr/bin/jq -c --arg d "$day" --argjson n "$n" --argjson r "$req" \
-      '. + [{date: $d, tokens: $n, requests: $r, today: false}]' <<<"$series")
-    next=$(date -d "$day + 1 day" +%F 2>/dev/null || true)
-    [[ -n $next && $next > $day ]] || break
-    day="$next"
-    guard=$((guard + 1))
-  done
-  series=$(/usr/bin/jq -c --arg d "$today_date" --argjson n "$today_tokens" --argjson r "$today_requests" \
-    '. + [{date: $d, tokens: $n, requests: $r, today: true}]' <<<"$series")
-  printf '%s\n' "$series"
+
+  # Single pass over cached days: when warm (all completed days present), emit the final
+  # series directly with zero per-day bash/jq/date forks; otherwise list only missing days.
+  local plan
+  plan=$(
+    /usr/bin/python3 -I -S -c '
+import json, sys
+from datetime import datetime, timedelta
+
+start_s, today_s, t_tok, t_req = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+try:
+    cache = json.loads(sys.stdin.read() or "{}")
+    if not isinstance(cache, dict):
+        cache = {}
+except Exception:
+    cache = {}
+
+d = datetime.strptime(start_s, "%Y-%m-%d").date()
+today = datetime.strptime(today_s, "%Y-%m-%d").date()
+days = []
+while d < today and len(days) < 40:
+    days.append(d)
+    d += timedelta(days=1)
+
+missing = []
+for day in days:
+    k = day.isoformat()
+    v = cache.get(k)
+    tok = None
+    req = None
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        tok = int(v)
+    elif isinstance(v, dict):
+        if isinstance(v.get("tokens"), (int, float)) and not isinstance(v.get("tokens"), bool):
+            tok = int(v["tokens"])
+        if isinstance(v.get("requests"), (int, float)) and not isinstance(v.get("requests"), bool):
+            req = int(v["requests"])
+    if tok is None or req is None:
+        s_ms = int(datetime(day.year, day.month, day.day).astimezone().timestamp() * 1000)
+        nxt = day + timedelta(days=1)
+        e_ms = int(datetime(nxt.year, nxt.month, nxt.day).astimezone().timestamp() * 1000)
+        missing.append(f"MISS\t{k}\t{s_ms}\t{e_ms}\t{str() if tok is None else tok}\t{str() if req is None else req}")
+
+if missing:
+    print("\n".join(missing))
+else:
+    series = []
+    for day in days:
+        k = day.isoformat()
+        v = cache.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            tok, req = int(v), 0
+        elif isinstance(v, dict):
+            tok = int(v.get("tokens") or 0)
+            req = int(v.get("requests") or 0)
+        else:
+            tok, req = 0, 0
+        series.append({"date": k, "tokens": tok, "requests": req, "today": False})
+    series.append({"date": today_s, "tokens": t_tok, "requests": t_req, "today": True})
+    print("OK\t" + json.dumps(series, separators=(",", ":")))
+' "$start_date" "$today_date" "$today_tokens" "$today_requests" <<<"$days_cache" 2>/dev/null || true
+  )
+
+  if [[ $plan == OK$'\t'* ]]; then
+    printf '%s\n' "${plan#OK$'\t'}"
+    return 0
+  fi
+
+  local updates="" kind day d_start_ms d_end_ms total req raw
+  while IFS=$'\t' read -r kind day d_start_ms d_end_ms total req; do
+    [[ $kind == "MISS" && -n $day ]] || continue
+    if [[ ! $total =~ ^[0-9]+$ ]]; then
+      raw=$(fetch_aggregated "$d_start_ms" "$d_end_ms" "$cookie" || true)
+      total=$(aggregated_total "${raw:-}" 2>/dev/null || true)
+    fi
+    if [[ ! $req =~ ^[0-9]+$ ]]; then
+      req=$(event_count "$d_start_ms" "$d_end_ms" "$cookie" || true)
+    fi
+    updates+="${day}"$'\t'"${total}"$'\t'"${req}"$'\n'
+  done <<<"$plan"
+
+  local merged tmp new_cache series
+  merged=$(
+    /usr/bin/python3 -I -S -c '
+import json, sys
+from datetime import datetime, timedelta
+
+start_s, today_s, t_tok, t_req = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+raw_stdin = sys.stdin.read()
+cache_raw, _, upd_raw = raw_stdin.partition("\n__EVODASH_UPDATES__\n")
+try:
+    cache = json.loads(cache_raw or "{}")
+    if not isinstance(cache, dict):
+        cache = {}
+except Exception:
+    cache = {}
+
+for line in upd_raw.splitlines():
+    parts = line.split("\t")
+    if len(parts) != 3 or not parts[0]:
+        continue
+    k, tok_s, req_s = parts
+    tok_ok = tok_s.isdigit()
+    req_ok = req_s.isdigit()
+    if tok_ok and req_ok:
+        cache[k] = {"tokens": int(tok_s), "requests": int(req_s)}
+    elif tok_ok:
+        cache[k] = int(tok_s)
+
+d = datetime.strptime(start_s, "%Y-%m-%d").date()
+today = datetime.strptime(today_s, "%Y-%m-%d").date()
+series = []
+while d < today and len(series) < 40:
+    k = d.isoformat()
+    v = cache.get(k)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        tok, req = int(v), 0
+    elif isinstance(v, dict):
+        tok = int(v.get("tokens") or 0)
+        req = int(v.get("requests") or 0)
+    else:
+        tok, req = 0, 0
+    series.append({"date": k, "tokens": tok, "requests": req, "today": False})
+    d += timedelta(days=1)
+series.append({"date": today_s, "tokens": t_tok, "requests": t_req, "today": True})
+print(json.dumps(cache, separators=(",", ":")))
+print(json.dumps(series, separators=(",", ":")))
+' "$start_date" "$today_date" "$today_tokens" "$today_requests" <<<"${days_cache}"$'\n__EVODASH_UPDATES__\n'"${updates}" 2>/dev/null || true
+  )
+  new_cache=$(sed -n '1p' <<<"$merged")
+  series=$(sed -n '2p' <<<"$merged")
+  if [[ -n $new_cache && $new_cache != '{}' ]]; then
+    private_dir "$CACHE_DIR" || true
+    umask 077
+    tmp="$(/usr/bin/mktemp -p "$CACHE_DIR" .days.XXXXXXXXXX 2>/dev/null || true)"
+    if [[ -n $tmp ]]; then
+      printf '%s\n' "$new_cache" >"$tmp" && mv -f -T -- "$tmp" "$DAYS_PATH" || rm -f -- "$tmp"
+    fi
+  fi
+  printf '%s\n' "${series:-[]}"
 }
 
 fetch_aggregated() {

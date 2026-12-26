@@ -33,6 +33,9 @@ resolve_config() {
     api_url="${api_url// /}"
     [[ -n "$api_url" ]] || api_url="${ECOMMERCE_API_URL:-}"
     [[ -n "$api_url" ]] || api_url="${CLOUD_STORE_URL:-}"
+    if [[ -z "$api_url" ]] && declare -F evo_secrets_get >/dev/null 2>&1; then
+        api_url="$(evo_secrets_get ECOMMERCE_API_URL 2>/dev/null || true)"
+    fi
     api_url="${api_url// /}"
     API_URL=""
     if [[ -n "$api_url" && "$api_url" == https://* ]]; then

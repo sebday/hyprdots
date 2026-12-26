@@ -2,11 +2,31 @@
 # Open an interactive Grok session to review open secmon findings and accept intentional baseline changes.
 set -euo pipefail
 
+_bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for _secrets in \
+  "${_bin_dir}/../../../bin/evo-secrets-lib" \
+  "${EVOSHELL_BIN:-}/evo-secrets-lib" \
+  "${EVOSHELL_ROOT:-}/bin/evo-secrets-lib" \
+  "${EVOSHELL_LIB:-$HOME/.local/lib/evoshell/bin}/evo-secrets-lib"; do
+  if [[ -r "$_secrets" ]]; then
+    # shellcheck source=/dev/null
+    source "$_secrets"
+    break
+  fi
+done
+unset _secrets
+
 host=${1:-${SECMON_HOST:-}}
 if [[ -z $host && -r "$HOME/.config/environment.d/evoshell.conf" ]]; then
   host=$(awk -F= '/^SECMON_HOST=/ { print $2; exit }' "$HOME/.config/environment.d/evoshell.conf" | tr -d "\"'\r ")
 fi
-host=${host:-zotac}
+if [[ -z $host ]] && declare -F evo_secrets_get >/dev/null 2>&1; then
+  host=$(evo_secrets_get SECMON_HOST 2>/dev/null | tr -d "\"'\r " || true)
+fi
+[[ -n $host ]] || {
+  printf '%s\n' "Missing SECMON_HOST (set in ~/.config/environment.d/evoshell.conf or pass evoshell/config/secmon-host)" >&2
+  exit 1
+}
 [[ $host =~ ^[A-Za-z0-9._-]+$ ]] || {
   printf '%s\n' "Invalid secmon host" >&2
   exit 1
@@ -19,12 +39,11 @@ fi
 
 workspace=$HOME
 for dir in \
-  "$HOME/Work/daytechnology-secmon" \
-  "$HOME/work/daytechnology-secmon" \
+  "${SECMON_WORKSPACE:-}" \
   "${XDG_PROJECTS_DIR:-$HOME/Projects}/secmon" \
   "$HOME/projects/secmon"
 do
-  if [[ -d $dir ]]; then
+  if [[ -n $dir && -d $dir ]]; then
     workspace=$dir
     break
   fi

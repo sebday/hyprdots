@@ -1,8 +1,6 @@
 # EvoShell
 
-My Hyprland desktop shell, themes, and native [Blood](https://github.com/anomalyco/blood) (`v0.0.21`) desktop apps.
-
-Personal Arch/Hyprland/terminal/editor dotfiles and machine bootstrapper live in [sebday/dotfiles](https://github.com/sebday/dotfiles).
+My Hyprland desktop shell, themes, personal Arch/Hyprland/terminal/editor dotfiles, machine bootstrapper (`.install/`), and native [Blood](https://github.com/anomalyco/blood) (`v0.0.21`) desktop apps.
 
 Massive thanks to [Vaxry](https://blog.vaxry.net/) for reigniting my long-time love for [tinkering](https://sebday.dev/2025/07/18-desktop-appreciation/) with my desktop.
 
@@ -64,17 +62,18 @@ The companion `webthemes` extension themes websites in Brave to the system colou
 - `wgpu-native` v29 installed in `/usr/local` and a Vulkan driver for GPU apps (`evobar`, `evo-overlays`)
 - `BLOOD_CC` wrapper (`~/.local/libexec/blood-cc`) when building `pkg/ui` targets
 
-The rest of the personal mise tools (`python`, `node`, `yt-dlp`, Shopify CLI, Wrangler, and the others) are listed in [sebday/dotfiles](https://github.com/sebday/dotfiles) `.config/mise/config.toml`. The machine installer runs `mise install` from that config.
+Global dev tools (`python`, `node`, `ruby`, `go`, `deno`, `npm`, `@shopify/cli`, `wrangler`, `yt-dlp`, `gh`) live in [`.config/mise/config.toml`](.config/mise/config.toml). `.install/installer.sh` runs `mise install` from that config.
 
 ### Link & build
 
 From a checkout at `$HOME/Projects/evoshell`:
 
 ```bash
+bash scripts/link-dotfiles
 bash scripts/install
 ```
 
-`scripts/install` links `evoshell/` runtime helpers, built `.build/*` binaries (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evodaemon`, `evoctl`, and C desktop bridges), `~/.themes`, systemd units, and companion repos (`evoplayer`, `evosync`, `evotop`, `trading`).
+`scripts/link-dotfiles` atomically symlinks `.bashrc` and shared `.config/` directories (`hypr`, `bash`, `ghostty`, `fastfetch`, `imv`, `lazygit`, `mise`, `nano`, browser/Electron flags) into `$HOME`. `scripts/install` links `evoshell/` runtime helpers, built `.build/*` binaries (`evobar`, `evo-overlays`, `evo-lock`, `evodash`, `evodaemon`, `evoctl`, and C desktop bridges), `~/.themes`, systemd units, companion repos (`evoplayer`, `evosync`, `evotop`, `trading`), and seeds missing private machine configs from `pass` when unlocked (`scripts/restore-private-config`). Machine-specific overrides live in gitignored `hosts/<host>/` (applied via `bash scripts/apply-host <host>`) and untracked `~/.config/bash/local`.
 
 The previous Quickshell/QML implementation is preserved on the [`quickshell`](https://github.com/sebday/evoshell/tree/quickshell) branch, the archived GPU dashboard panel on `evodash-gui`, and the archived GPU music panel on `evoplayer-gui`. Evotop (`~/Projects/evotop`) and Evoplayer (`~/Projects/evoplayer`) are native Blood terminal UIs.
 

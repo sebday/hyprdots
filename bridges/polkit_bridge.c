@@ -43,6 +43,7 @@ typedef struct {
     gchar *user;
     gchar *program;
     gchar *command_line;
+    gchar *last_error;
     gboolean cancelled;
     gboolean completed;
 } AuthReq;
@@ -160,6 +161,7 @@ static void auth_req_free(AuthReq *req) {
     g_free(req->user);
     g_free(req->program);
     g_free(req->command_line);
+    g_free(req->last_error);
     g_free(req);
 }
 
@@ -197,7 +199,7 @@ static void on_session_request(PolkitAgentSession *session, gchar *request, gboo
     (void)echo_on;
     AuthReq *req = (AuthReq *)user_data;
     if (!req || req->completed) return;
-    notify_ui_begin(req->cookie, req->message, req->user, req->program, req->command_line, NULL);
+    notify_ui_begin(req->cookie, req->message, req->user, req->program, req->command_line, req->last_error);
 }
 
 static void on_session_completed(PolkitAgentSession *session, gboolean gained_auth, gpointer user_data) {
@@ -227,7 +229,10 @@ static void on_session_show_error(PolkitAgentSession *session, gchar *text, gpoi
     (void)session;
     AuthReq *req = (AuthReq *)user_data;
     if (!req || req->completed) return;
-    notify_ui_begin(req->cookie, req->message, req->user, req->program, req->command_line, text ? text : "Authentication failed");
+    const char *msg = (text && text[0]) ? text : "Authentication failed";
+    g_free(req->last_error);
+    req->last_error = g_strdup(msg);
+    notify_ui_begin(req->cookie, req->message, req->user, req->program, req->command_line, req->last_error);
 }
 
 static void on_session_show_info(PolkitAgentSession *session, gchar *text, gpointer user_data) {
@@ -235,13 +240,15 @@ static void on_session_show_info(PolkitAgentSession *session, gchar *text, gpoin
 }
 
 static void start_polkit_session(AuthReq *req, const char *err_msg) {
+    g_free(req->last_error);
+    req->last_error = (err_msg && err_msg[0]) ? g_strdup(err_msg) : NULL;
     req->session = polkit_agent_session_new(req->identity, req->cookie);
     g_signal_connect(req->session, "request", G_CALLBACK(on_session_request), req);
     g_signal_connect(req->session, "completed", G_CALLBACK(on_session_completed), req);
     g_signal_connect(req->session, "show-error", G_CALLBACK(on_session_show_error), req);
     g_signal_connect(req->session, "show-info", G_CALLBACK(on_session_show_info), req);
-    if (err_msg && err_msg[0]) {
-        notify_ui_begin(req->cookie, req->message, req->user, req->program, req->command_line, err_msg);
+    if (req->last_error) {
+        notify_ui_begin(req->cookie, req->message, req->user, req->program, req->command_line, req->last_error);
     }
     polkit_agent_session_initiate(req->session);
 }
@@ -266,9 +273,20 @@ static gboolean on_reply_readable(gint fd, GIOCondition cond, gpointer user_data
         }
         char buf[1024];
         memset(buf, 0, sizeof(buf));
-        ssize_t n = recv(c, buf, sizeof(buf) - 1, 0);
+        size_t total = 0;
+        while (total < sizeof(buf) - 1) {
+            ssize_t r = recv(c, buf + total, sizeof(buf) - 1 - total, 0);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (r == 0) break;
+            total += (size_t)r;
+            if (memchr(buf, '\n', total) != NULL) break;
+        }
+        buf[total] = '\0';
         close(c);
-        if (n <= 0 || !g_active || g_active->completed) {
+        if (total == 0 || !g_active || g_active->completed) {
             explicit_bzero(buf, sizeof(buf));
             continue;
         }
@@ -290,6 +308,7 @@ static gboolean on_reply_readable(gint fd, GIOCondition cond, gpointer user_data
         }
         if (strcmp(cookie, g_active->cookie) == 0) {
             if (strcmp(buf, "OK") == 0 && pw && g_active->session) {
+                g_clear_pointer(&g_active->last_error, g_free);
                 polkit_agent_session_response(g_active->session, pw);
             } else if (strcmp(buf, "CANCEL") == 0) {
                 g_active->cancelled = TRUE;
@@ -485,6 +504,22 @@ int main(void) {
 
     g_loop = g_main_loop_new(NULL, FALSE);
     g_main_loop_run(g_loop);
+
+    if (g_active) {
+        AuthReq *req = g_active;
+        req->cancelled = TRUE;
+        if (!req->completed) {
+            req->completed = TRUE;
+            notify_ui_finish(req->cookie);
+            if (req->session) {
+                polkit_agent_session_cancel(req->session);
+            }
+            if (req->task) {
+                g_task_return_new_error(req->task, POLKIT_ERROR, POLKIT_ERROR_CANCELLED, "Authentication cancelled");
+            }
+        }
+        auth_req_free(req);
+    }
 
     polkit_agent_listener_unregister(reg_handle);
     g_main_loop_unref(g_loop);

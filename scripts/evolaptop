@@ -6,7 +6,6 @@ set -euo pipefail
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 EVOSHELL_REPO="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
 PROJECTS_DIR="$(dirname "$EVOSHELL_REPO")"
-DOTFILES_REPO="${EVOLAPTOP_DOTFILES:-${PROJECTS_DIR}/dotfiles}"
 EVOSYNC_REPO="${EVOLAPTOP_EVOSYNC:-${PROJECTS_DIR}/evosync}"
 EVOPLAYER_REPO="${EVOLAPTOP_EVOPLAYER:-${PROJECTS_DIR}/evoplayer}"
 EVOTOP_REPO="${EVOLAPTOP_EVOTOP:-${PROJECTS_DIR}/evotop}"
@@ -113,7 +112,7 @@ commands:
   sync-all
       Run `upgrade` then `push all`.
   profile <user> [show|pull|window-mode <on|off>]
-      Inspect remote profile, pull configs back into dotfiles/hosts/laptop/<user>/,
+      Inspect remote profile, pull configs back into evoshell/hosts/laptop/<user>/,
       or toggle windowMode live.
   rollback [user|all]
       Swap .build.prev back into .build, re-link runtime, and restart services.
@@ -428,7 +427,6 @@ cmd_push() {
   mkdir -p "${stage_local}/evoshell/.build" \
            "${stage_local}/evoshell/evoshell" \
            "${stage_local}/evoshell/scripts" \
-           "${stage_local}/dotfiles" \
            "${stage_local}/companions"
 
   echo "==> Staging release payload locally..."
@@ -444,7 +442,6 @@ cmd_push() {
 deployed_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 source_host=$(uname -n)
 evoshell_sha=$(repo_sha "$EVOSHELL_REPO")
-dotfiles_sha=$(repo_sha "$DOTFILES_REPO")
 evosync_sha=$(repo_sha "$EVOSYNC_REPO")
 evoplayer_sha=$(repo_sha "$EVOPLAYER_REPO")
 evotop_sha=$(repo_sha "$EVOTOP_REPO")
@@ -454,21 +451,17 @@ EOF
   rsync -a --exclude='vendor/' --exclude='.git/' --exclude='themes/current/' "${EVOSHELL_REPO}/evoshell/" "${stage_local}/evoshell/evoshell/"
   rsync -a "${EVOSHELL_REPO}/scripts/" "${stage_local}/evoshell/scripts/"
 
-  # Shared dotfiles + laptop host profiles
-  if [[ -d "$DOTFILES_REPO" ]]; then
-    if [[ -d "${DOTFILES_REPO}/.config" ]]; then
-      rsync -a "${DOTFILES_REPO}/.config/" "${stage_local}/dotfiles/.config/"
-    fi
-    if [[ -f "${DOTFILES_REPO}/.bashrc" ]]; then
-      cp -a "${DOTFILES_REPO}/.bashrc" "${stage_local}/dotfiles/.bashrc"
-    fi
-    if [[ -d "${DOTFILES_REPO}/scripts" ]]; then
-      rsync -a "${DOTFILES_REPO}/scripts/" "${stage_local}/dotfiles/scripts/"
-    fi
-    if [[ -d "${DOTFILES_REPO}/hosts/laptop" ]]; then
-      mkdir -p "${stage_local}/dotfiles/hosts"
-      rsync -a "${DOTFILES_REPO}/hosts/laptop/" "${stage_local}/dotfiles/hosts/laptop/"
-    fi
+  # Shared dotfiles + laptop host profiles (merged in EVOSHELL_REPO)
+  if [[ -d "${EVOSHELL_REPO}/.config" ]]; then
+    mkdir -p "${stage_local}/evoshell/.config"
+    rsync -a --exclude='bash/local' "${EVOSHELL_REPO}/.config/" "${stage_local}/evoshell/.config/"
+  fi
+  if [[ -f "${EVOSHELL_REPO}/.bashrc" ]]; then
+    cp -a "${EVOSHELL_REPO}/.bashrc" "${stage_local}/evoshell/.bashrc"
+  fi
+  if [[ -d "${EVOSHELL_REPO}/hosts/laptop" ]]; then
+    mkdir -p "${stage_local}/evoshell/hosts"
+    rsync -a "${EVOSHELL_REPO}/hosts/laptop/" "${stage_local}/evoshell/hosts/laptop/"
   fi
 
   # Companion prebuilt binaries
@@ -546,9 +539,8 @@ for u in "$@"; do
   }
 
   evoshell_dst="${uhome}/Projects/evoshell"
-  dotfiles_dst="${uhome}/Projects/dotfiles"
 
-  run_root mkdir -p "${evoshell_dst}" "${dotfiles_dst}"
+  run_root mkdir -p "${evoshell_dst}"
 
   # Snapshot previous .build to .build.prev before overwriting
   if run_root test -d "${evoshell_dst}/.build"; then
@@ -567,18 +559,16 @@ for u in "$@"; do
     fi
   fi
 
-  if [[ -d "${stage}/dotfiles/.config" ]]; then
-    run_root rsync -a --delete "${stage}/dotfiles/.config/" "${dotfiles_dst}/.config/"
+  if [[ -d "${stage}/evoshell/.config" ]]; then
+    run_root mkdir -p "${evoshell_dst}/.config"
+    run_root rsync -a --delete --exclude='bash/local' "${stage}/evoshell/.config/" "${evoshell_dst}/.config/"
   fi
-  if [[ -f "${stage}/dotfiles/.bashrc" ]]; then
-    run_root cp -a "${stage}/dotfiles/.bashrc" "${dotfiles_dst}/.bashrc"
+  if [[ -f "${stage}/evoshell/.bashrc" ]]; then
+    run_root cp -a "${stage}/evoshell/.bashrc" "${evoshell_dst}/.bashrc"
   fi
-  if [[ -d "${stage}/dotfiles/scripts" ]]; then
-    run_root rsync -a --delete "${stage}/dotfiles/scripts/" "${dotfiles_dst}/scripts/"
-  fi
-  if [[ -d "${stage}/dotfiles/hosts/laptop" ]]; then
-    run_root mkdir -p "${dotfiles_dst}/hosts"
-    run_root rsync -a --delete "${stage}/dotfiles/hosts/laptop/" "${dotfiles_dst}/hosts/laptop/"
+  if [[ -d "${stage}/evoshell/hosts/laptop" ]]; then
+    run_root mkdir -p "${evoshell_dst}/hosts"
+    run_root rsync -a --delete "${stage}/evoshell/hosts/laptop/" "${evoshell_dst}/hosts/laptop/"
   fi
 
   # Companion prebuilt binaries
@@ -610,8 +600,8 @@ for u in "$@"; do
   done
 
   # Apply shared dotfiles (non-destructive if already linked) and per-user host profile
-  if run_root test -x "${dotfiles_dst}/scripts/link-dotfiles"; then
-    run_as bash "${dotfiles_dst}/scripts/link-dotfiles" || true
+  if run_root test -x "${evoshell_dst}/scripts/link-dotfiles"; then
+    run_as bash "${evoshell_dst}/scripts/link-dotfiles" || true
   fi
   for kp in "${preserved_files[@]}"; do
     if run_root test -f "${kp}.evolaptop-keep"; then
@@ -620,8 +610,8 @@ for u in "$@"; do
     fi
   done
 
-  if run_root test -x "${dotfiles_dst}/scripts/apply-host" && run_root test -d "${dotfiles_dst}/hosts/laptop/${u}"; then
-    run_as bash -c 'cd "$1" && bash "$2" --force laptop "$3"' _ "$uhome" "${dotfiles_dst}/scripts/apply-host" "$u"
+  if run_root test -x "${evoshell_dst}/scripts/apply-host" && run_root test -d "${evoshell_dst}/hosts/laptop/${u}"; then
+    run_as bash -c 'cd "$1" && bash "$2" --force laptop "$3"' _ "$uhome" "${evoshell_dst}/scripts/apply-host" "$u"
   fi
 
   # If legacy quickshell evoshell.service is currently active, stop it before overwriting the unit
@@ -774,7 +764,7 @@ REMOTE_SHOW
       fi
       ;;
     pull)
-      local dst="${DOTFILES_REPO}/hosts/laptop/${user}"
+      local dst="${EVOSHELL_REPO}/hosts/laptop/${user}"
       local pull_stage="/tmp/evolaptop-pull.$$"
       mkdir -p "${dst}/evoshell"
       echo "==> Pulling remote profile for ${user} into ${dst}..."
@@ -876,8 +866,8 @@ REMOTE_WM
       else
         ssh_run bash -s -- "$user" "$bool_val" <<<"$wm_script"
       fi
-      # Keep local dotfiles profile in sync if present
-      local local_looks="${DOTFILES_REPO}/hosts/laptop/${user}/evoshell/hypr-looks.json"
+      # Keep local host profile in sync if present
+      local local_looks="${EVOSHELL_REPO}/hosts/laptop/${user}/evoshell/hypr-looks.json"
       if [[ -f "$local_looks" ]]; then
         python3 - "$local_looks" "$bool_val" <<'PY'
 import json, os, sys

@@ -45,9 +45,21 @@ test "parse_hex_rgb rejects arbitrary malformed strings safely" {
 test "parse_colors_toml and store_color map known theme tokens" {
     let p = parse_colors_toml("background = \"#112233\"\ncolor4 = \"#89b4fa\"\ncolor10 = \"#a6e3a1\"\n", default_palette())
     assert p.bg == ui.Color.from_rgb(0x112233u32, 1.0)
+    assert p.green == ui.Color.from_rgb(0xa6e3a1u32, 1.0)
     assert store_color("store_a", 0u64, p) == p.blue
     assert store_color("store_b", 1u64, p) == p.green
     assert store_color("store_c", 2u64, p) == p.cyan
+
+    // Bright color10..color14 must not overwrite normal color2..color6
+    let p_distinct = parse_colors_toml(
+        "color2 = \"#22aa22\"\ncolor10 = \"#99ff99\"\ncolor3 = \"#aa9922\"\ncolor11 = \"#ffff99\"\ncolor4 = \"#2244aa\"\ncolor12 = \"#99bbff\"\ncolor5 = \"#aa22aa\"\ncolor13 = \"#ff99ff\"\ncolor6 = \"#22aaaa\"\ncolor14 = \"#99ffff\"\n",
+        default_palette(),
+    )
+    assert p_distinct.green == ui.Color.from_rgb(0x22aa22u32, 1.0)
+    assert p_distinct.yellow == ui.Color.from_rgb(0xaa9922u32, 1.0)
+    assert p_distinct.blue == ui.Color.from_rgb(0x2244aau32, 1.0)
+    assert p_distinct.magenta == ui.Color.from_rgb(0xaa22aau32, 1.0)
+    assert p_distinct.cyan == ui.Color.from_rgb(0x22aaaau32, 1.0)
 }
 
 test "design tokens maintain strictly monotonic scales and legibility floor" {
@@ -84,10 +96,15 @@ test "design tokens maintain strictly monotonic scales and legibility floor" {
     assert HEADER_ICON_PT >= TYPE_UI && HEADER_ICON_BOX >= HEADER_ICON_PT && HEADER_BADGE_H >= HEADER_ICON_BOX
     assert POPOUT_W_MD > 0.0 && POPOUT_W_MD < POPOUT_W_LG
 
-    // UTF-8-safe truncation preserves multibyte symbols without panicking
+    // UTF-8-safe truncation preserves multibyte symbols without panicking (including max_chars < 4)
     assert truncate_utf8("Command & Conquer™ Remastered", 20u64) == "Command & Conquer™ …"
     assert truncate_utf8("short", 20u64) == "short"
     assert truncate_utf8("a — b — c — d", 8u64) == "a — b —…"
+    assert truncate_utf8("hello", 3u64) == "he…"
+    assert truncate_utf8("hello", 2u64) == "h…"
+    assert truncate_utf8("hello", 1u64) == "…"
+    assert truncate_utf8("a", 1u64) == "a"
+    assert truncate_utf8("hello", 0u64) == ""
 
     // Style constructors use `p.mantle` fill (matching chart cards) and `p.bg` border-cutout chip
     let p = default_palette()

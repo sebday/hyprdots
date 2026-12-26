@@ -7,6 +7,9 @@ priv enum OvAction {
     TogglePower
     ToggleRunner
     ToggleDock
+    ToggleClipboard
+    ToggleMenu
+    SummonPolkit
     Dismiss
     ShowOsd
     HideOsd
@@ -26,6 +29,9 @@ impl verify.Named<OvAction> for OvModel {
             OvAction.TogglePower => "toggle_power",
             OvAction.ToggleRunner => "toggle_runner",
             OvAction.ToggleDock => "toggle_dock",
+            OvAction.ToggleClipboard => "toggle_clipboard",
+            OvAction.ToggleMenu => "toggle_menu",
+            OvAction.SummonPolkit => "summon_polkit",
             OvAction.Dismiss => "dismiss",
             OvAction.ShowOsd => "show_osd",
             OvAction.HideOsd => "hide_osd",
@@ -45,6 +51,9 @@ impl verify.Model<OverlayController, OvAction> for OvModel {
             out.push(OvAction.TogglePower)
             out.push(OvAction.ToggleRunner)
             out.push(OvAction.ToggleDock)
+            out.push(OvAction.ToggleClipboard)
+            out.push(OvAction.ToggleMenu)
+            out.push(OvAction.SummonPolkit)
             out.push(OvAction.ShowOsd)
             out.push(OvAction.Lock)
         } else {
@@ -64,6 +73,9 @@ impl verify.Model<OverlayController, OvAction> for OvModel {
             OvAction.TogglePower => { if !next.toggle(OV_POWER) { return .None } },
             OvAction.ToggleRunner => { if !next.toggle(OV_RUNNER) { return .None } },
             OvAction.ToggleDock => { if !next.toggle(OV_DOCK) { return .None } },
+            OvAction.ToggleClipboard => { if !next.toggle(OV_CLIPBOARD) { return .None } },
+            OvAction.ToggleMenu => { if !next.toggle(OV_MENU) { return .None } },
+            OvAction.SummonPolkit => { if !next.summon(OV_POLKIT) { return .None } },
             OvAction.Dismiss => { if !next.dismiss(OV_NONE) { return .None } },
             OvAction.ShowOsd => { if !next.show_osd() { return .None } },
             OvAction.HideOsd => { if !next.hide_osd() { return .None } },
@@ -291,4 +303,105 @@ test "Polkit expected_program verification enforces exact command/binary match" 
     assert !polkit_expected_matches("pacman -S valkey", "/usr/bin/echo", "/usr/bin/echo /usr/bin/pacman -S valkey")
     assert !polkit_expected_matches("/usr/bin/pacman", "", "")
     assert !polkit_expected_matches("", "/usr/bin/pacman", "/usr/bin/pacman")
+}
+
+test "Regression: parse_osd_payload handles large values without integer overflow" {
+    let huge = parse_osd_payload("{\"icon\":\"volume\",\"value\":9223372036854775807,\"max\":9223372036854775807}", 1000u64)
+    assert huge.has_progress && huge.message == "100%"
+    let half = parse_osd_payload("{\"icon\":\"volume\",\"value\":500000000000000000,\"max\":1000000000000000000}", 1000u64)
+    assert half.has_progress && half.message == "50%"
+}
+
+test "Regression: multi-byte UTF-8 app names and preview wrapping never trap" {
+    assert first_utf8_char("Éditeur") == "É"
+    assert first_utf8_char("日本語アプリ") == "日"
+    assert first_utf8_char("🦊 Firefox") == "🦊"
+    assert first_utf8_char("") == "?"
+
+    let wrapped = wrap_preview_lines("Ééééé日本語🦊", 4u64, 3u64)
+    assert wrapped.len() == 3u64
+    assert wrapped[0] == "Éééé"
+    assert wrapped[1] == "é日本語"
+    assert wrapped[2] == "🦊"
+}
+
+test "Regression: IPC parser preserves >180 char payload, path, and command_line" {
+    let long_seg = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let wp_req = parse_ipc_cmd("{\"cmd\":\"wallpaper\",\"path\":\"/home/user/wallpapers/${long_seg}.png\"}")
+    let wp_ok = match wp_req {
+        IpcRequest.WallpaperSet { path } => path.len() > 210u64 && path.ends_with(".png"),
+        _ => false,
+    }
+    assert wp_ok
+
+    let pk_req = parse_ipc_cmd("{\"cmd\":\"polkit_prompt\",\"cookie\":\"ck1\",\"message\":\"Auth\",\"user\":\"seb\",\"program\":\"/usr/bin/pacman\",\"command_line\":\"/usr/bin/pacman -S ${long_seg}\",\"error\":\"\"}")
+    let pk_ok = match pk_req {
+        IpcRequest.PolkitPrompt { command_line, .. } => command_line.len() > 210u64 && command_line.ends_with(long_seg),
+        _ => false,
+    }
+    assert pk_ok
+
+    let osd_req = parse_ipc_cmd("{\"cmd\":\"osd\",\"payload\":\"{\\\"icon\\\":\\\"volume\\\",\\\"message\\\":\\\"${long_seg}\\\"}\"}")
+    let osd_ok = match osd_req {
+        IpcRequest.Osd { payload } => {
+            let parsed = parse_osd_payload(payload, 1000u64)
+            !parsed.has_progress && parsed.message.len() >= 200u64
+        },
+        _ => false,
+    }
+    assert osd_ok
+}
+
+test "Regression: calculator huge modulo and runner huge run counts do not trap" {
+    assert eval_math_expr("1000000000000000000000000000000 % 1") is .None
+    assert (eval_math_expr("17 % 5") ?? "") == "2"
+
+    let apps: Vec<DesktopApp> = [
+        DesktopApp { id: "brave", name: "Brave", exec_cmd: "brave", icon: "brave", icon_png_path: "", terminal: false, keywords: "" },
+    ]
+    let rr = build_runner_results("brav", apps, [], "/home/user", "{\"brave\":9223372036854775807}", [])
+    assert rr.len() == 1u64 && rr[0].id == "brave"
+}
+
+test "Regression: Polkit password rejects control chars, counts UTF-8 chars, and wipes" {
+    let pk = PolkitPromptState.empty()
+    assert pk.push_password_text("päss")
+    assert pk.password_char_count() == 4u64
+    assert !pk.push_password_text("bad\ninject")
+    assert !pk.push_password_text("bad\tinject")
+    assert !pk.push_password_text("bad\rinject")
+    assert pk.password_char_count() == 4u64
+    pk.pop_password_char()
+    assert pk.password_char_count() == 3u64
+    pk.pop_password_char()
+    assert pk.password_char_count() == 2u64
+    pk.pop_password_char()
+    assert pk.password_char_count() == 1u64
+    pk.wipe_password()
+    assert pk.password.len() == 0u64 && pk.password_char_count() == 0u64
+}
+
+test "Regression: pure Blood merge_bar_panels_shell_json preserves unknown keys and hidden entries" {
+    let existing = "{\"version\":1,\"idle\":{\"lock\":900},\"bar\":{\"id\":\"evo.bar\",\"hidden\":[\"custom-keep\",\"wifi\"]}}"
+    let panels = parse_bar_panels_json(existing)
+    let widgets = parse_bar_widgets_json(existing)
+    let merged = merge_bar_panels_shell_json(existing, panels, widgets)
+    assert merged.contains("\"idle\"")
+    assert merged.contains("\"evo.bar\"")
+    assert merged.contains("\"custom-keep\"")
+    let reparsed = parse_bar_panels_json(merged)
+    assert reparsed.len() == 11u64
+}
+
+test "Regression: icon index map lookup and notify exec_argv parsing" {
+    let m = parse_icon_index_map("{\"brave\":\"brave.png\"}")
+    assert lookup_icon_in_map(m, "/cache", "brave") == "/cache/brave.png"
+    assert lookup_icon_in_map(m, "/cache", "missing") == ""
+
+    let t = parse_notify_toast("{\"cmd\":\"notify\",\"id\":7,\"app\":\"rec\",\"summary\":\"Saved\",\"body\":\"\",\"exec_argv\":\"[\\\"bash\\\",\\\"-c\\\",\\\"echo ok\\\"]\"}", 1000u64, 3000u64)
+    let ok_argv = match t {
+        .Some(nt) => nt.exec_argv.len() == 3u64 && nt.exec_argv[0] == "bash" && nt.exec_argv[2] == "echo ok",
+        .None => false,
+    }
+    assert ok_argv
 }

@@ -122,7 +122,7 @@ flowchart TB
 - `shell`: single-process layer-shell UI binary (`evoshell`, drives `ui.Window.open_layer` + `ui.Session` directly until `ui.app.WindowSpec` exposes `WaylandOptions`).
 - `cli`: native `evo` binary replacing bash glue in [`evoshell/bin/evo`](/home/seb/Projects/hyprdots/evoshell/bin/evo), [`_ipc`](/home/seb/Projects/hyprdots/evoshell/bin/_ipc), and [`_system`](/home/seb/Projects/hyprdots/evoshell/bin/_system).
 
-**Security / crypto rule:** Never use unaudited Blood `pkg/tls`, `pkg/http/tls`, or `std.crypto`. Route all HTTPS (`shopify`, `monitor.day.technology`, `cloudflare`, `weather`, `stocks`, `github`, `evosync`, `evoplayer`) through `curl` or audited `libcurl`/OpenSSL FFI, and read secrets via `pass`.
+**Security / crypto rule:** Never use unaudited Blood `pkg/tls`, `pkg/http/tls`, or `std.crypto`. Route all HTTPS (`shopify`, `MONITOR_URL`, `cloudflare`, `weather`, `stocks`, `github`, `evosync`, `evoplayer`) through `curl` or audited `libcurl`/OpenSSL FFI, and read secrets via `pass`.
 
 ## Verification strategy (`pkg/verify`)
 
@@ -168,7 +168,7 @@ Run `blood test`, `blood check`, and `blood lint` at the end of every phase.
 - Create `/home/seb/Projects/hyprdots/evoshell-blood` workspace (`workspace.blood`) with `core`, `config`, `proc`, `theme`, `charts`, and `dashboard`.
 - Port [`evoshell/modules/shopify`](/home/seb/Projects/hyprdots/evoshell/modules/shopify) (3,774 lines QML/JS + 5 scripts) into native Blood `evodash` (`ui.app.Runner`, titled `"Dashboard"`, workspace 10):
   - **Left column (Stores):** `TGS` & `IN` (or dynamic `GET /v1/sites`), `/v1/sync/today` (4-minute throttle) + `GET /v1/dashboard` via `curl` with bearer token from `pass show apps/daymarketing-data/api-token`; Revenue, Cost of sales, Sessions, Ad spend `StatCard`s + 7-day `ComboChart` / `Sparkline` in `v.canvas`; click store title to focus/unfocus; `Tab`/`Shift+Tab`/`n`/`p` cycle stores; `r` refresh; `q`/`Esc` close.
-  - **Right column:** Apps & Scraping (`monitor.day.technology`, left-click opens matching section), AI Usage (Grok/Gemini/Claude tokens, 7-day bar chart, and 5h/weekly quota countdowns—replacing `grok/bin/cursor-usage` forks), and Cloudflare Glance (reads `~/.cache/evoshell/cloudflare/status.json`).
+  - **Right column:** Apps & Scraping (`MONITOR_URL`, left-click opens matching section), AI Usage (Grok/Gemini/Claude tokens, 7-day bar chart, and 5h/weekly quota countdowns—replacing `grok/bin/cursor-usage` forks), and Cloudflare Glance (reads `~/.cache/evoshell/cloudflare/status.json`).
   - **Live theme sync:** Watch `~/.themes/current` / `theme.json` using `evoplayer`'s reactive palette pattern.
 - Cutover Phase 1 immediately:
   - Point `Super+Alt+S` and startup dashboard launch from Quickshell `evo.shopify` to `evodash`; remove `"evo.shopify"` from `shell.json` `openOnStart`.

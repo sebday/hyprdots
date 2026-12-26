@@ -25,36 +25,15 @@ pub layer LiveDaemonHost: DaemonHost needs { std.sys.Env, std.sys.Process, std.s
     }
 }
 
-priv fn parent_dir(path: str) -> str {
-    let last_slash: i64 = -1
-    let i: u64 = 0u64
-    while i < path.len() {
-        if path.byte(i) == 47u8 {
-            last_slash = i.to_i64()
-        }
-        i += 1u64
-    }
-    if last_slash <= 0 {
-        return "/"
-    }
-    let out = ""
-    let j: u64 = 0u64
-    let end = last_slash.to_u64()
-    while j < end {
-        let b = path.byte(j)
-        if b < 128u8 {
-            out.push_byte(b)
-        }
-        j += 1u64
-    }
-    out
-}
-
 pub fn main() -> u8 {
     provide { std.sys.Host, LiveDaemonHost } {
         std.sys.Process.ignore_sigpipe()
         let sock_path = ipc_socket_path()
-        let dir = parent_dir(sock_path)
+        let dir = try {
+            std.path.parent(sock_path)?
+        } catch {
+            std.NotFound { .. } => "/",
+        }
         let _ = try {
             std.sys.Fs.make_dir_all(dir)?
             true

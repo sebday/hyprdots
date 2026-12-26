@@ -31,5 +31,13 @@ test "https_get rejects non-HTTPS URLs without touching network" {
                 !r.ok && r.status == 0 && r.body.len() == 0u64
             }
         }
+        // Reject CR/LF header injection and oversized bearer tokens before touching network
+        let r_crlf = https_get("https://example.com", "tok\r\nX-Evil: 1", 100u64, 1024u64)
+        assert !r_crlf.ok && r_crlf.status == 0 && r_crlf.body.len() == 0u64
+        let r_lf = https_get("https://example.com", "tok\nX-Evil: 1", 100u64, 1024u64)
+        assert !r_lf.ok && r_lf.status == 0 && r_lf.body.len() == 0u64
+        let long_tok = std.text.repeat("a", 2048u64)
+        let r_long = https_get("https://example.com", long_tok, 100u64, 1024u64)
+        assert !r_long.ok && r_long.status == 0 && r_long.body.len() == 0u64
     }
 }

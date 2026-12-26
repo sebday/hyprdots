@@ -10,7 +10,7 @@ if [[ ! -x "$BIN" ]] && [[ -x "${HOME}/.local/bin/evodash" ]]; then
 fi
 
 dash_pids() {
-	pgrep -f 'ghostty.*--class=evodash' 2>/dev/null || true
+	pgrep -f '^(/usr/bin/)?ghostty([[:space:]].*)?[[:space:]]--class=evodash([[:space:]]|$)' 2>/dev/null || true
 }
 
 close_dashboard() {

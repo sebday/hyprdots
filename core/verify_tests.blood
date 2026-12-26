@@ -232,6 +232,8 @@ test "HyprState.apply_event never panics on arbitrary ASCII and maintains monito
     assert hs.focused_monitor == "DP-1" && hs.active_workspace == 4
     assert hs.apply_event("activewindow>>dashboard,Dashboard")
     assert hs.active_class == "dashboard" && hs.active_title == "Dashboard"
+    assert hs.apply_event("activewindow>>firefox,Café — 日本語")
+    assert hs.active_class == "firefox" && hs.active_title == "Café — 日本語"
     assert hs.apply_event("monitoradded>>DP-1")
     assert hs.monitors.len() == 1u64
     assert hs.apply_event("monitorremoved>>DP-1")
@@ -259,6 +261,10 @@ test "IPC parser & dispatch handle arbitrary input safely and round-trip over Un
             let reply = dispatch_ipc(mut st, parse_ipc_request(raw))
             reply.starts_with("{") && reply.ends_with("\n")
         }
+
+        // "hide" and "dismiss" both map to Dismiss
+        assert parse_ipc_request("{\"cmd\":\"hide\",\"panel\":\"dashboard\"}") is IpcCmd.Dismiss { .. }
+        assert parse_ipc_request("{\"cmd\":\"dismiss\",\"panel\":\"dashboard\"}") is IpcCmd.Dismiss { .. }
 
         // Real Unix socketpair round-trip through handle_connection
         let st = DaemonState.new()

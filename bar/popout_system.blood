@@ -56,7 +56,7 @@ priv fn draw_bluetooth_popout(mut v: ui.View<Msg>, s: BarState) {
                 let d = s.bt.devices[bi]
                 let dmac = d.mac.clone()
                 let dconn = d.connected
-                v.row("bt_${bi}", ui.Box { style: if d.connected { row_conn_st } else { row_st }, w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.row_at("bt_", bi, ui.Box { style: if d.connected { row_conn_st } else { row_st }, w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
                     v.on_click(Msg.ToggleBtDevice { mac: dmac, connected: dconn })
                     v.row("bl", ui.Box { w: .Hug, h: .Hug, gap: theme.CARD_GAP, align: .Center }) { mut v =>
                         v.text("di", "󰂯", dev_ico_st)
@@ -200,7 +200,7 @@ priv fn draw_display_popout(mut v: ui.View<Msg>, s: BarState) {
                     let mn_bl = m.name.clone()
                     let mn_bc = m.name.clone()
                     let mn_br = m.name.clone()
-                    v.row("mp_${j}", ui.Box {
+                    v.row_at("mp_", j, ui.Box {
                         w: .Hug,
                         h: .Hug,
                         pad: ui.Insets { left: rx + theme.SPACE_XXS, top: ry + theme.SPACE_XXS, right: 0.0, bottom: 0.0, specified: true },
@@ -234,7 +234,7 @@ priv fn draw_display_popout(mut v: ui.View<Msg>, s: BarState) {
                                         while wi < wlim {
                                             let wid = m.ws_ids[wi]
                                             let is_act = wid == m.active_ws
-                                            v.row("w_${wi}", ui.Box { style: if is_act { ws_act_st } else { ws_pill_st }, w: .Hug, h: .Hug }) { mut v =>
+                                            v.row_at("w_", wi, ui.Box { style: if is_act { ws_act_st } else { ws_pill_st }, w: .Hug, h: .Hug }) { mut v =>
                                                 v.text("n", "${wid}", if is_act { ws_act_txt } else { ws_txt })
                                             }
                                             wi += 1u64
@@ -287,7 +287,7 @@ priv fn draw_audio_popout(mut v: ui.View<Msg>, s: BarState) {
             theme.action_btn<Msg>(mut v, "v_mt", if s.volume.muted { "Unmute" } else { "Mute" }, Msg.ToggleMute, pal)
         }
         v.row("vol_bar", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center, justify: .SpaceBetween }) { mut v =>
-            theme.slider<Msg>(mut v, "vol_sl", s.volume.percent, 0, 100, slider_w, fill_col, pal, |pct| {
+            theme.slider<Msg>(mut v, "vol_sl", s.volume.percent, 0, 100, slider_w, fill_col, pal, { pct =>
                 Msg.SetVolume { percent: pct }
             })
             v.row("pct_box", ui.Box { w: .Fixed(42.0), h: .Hug, justify: .End, align: .Center }) { mut v =>
@@ -371,7 +371,7 @@ priv fn draw_calendar_popout(mut v: ui.View<Msg>, s: BarState) {
                 }
                 let wi: u64 = 0u64
                 while wi < wds.len() {
-                    v.row("wd_${wi}", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.row_at("wd_", wi, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.text("d", wds[wi].clone(), wd_st)
                     }
                     wi += 1u64
@@ -381,7 +381,7 @@ priv fn draw_calendar_popout(mut v: ui.View<Msg>, s: BarState) {
             let r: u64 = 0u64
             while r < weeks.len() {
                 let wk = weeks[r]
-                v.row("wr_${r}", ui.Box { w: .Fill, h: .Fixed(theme.ICON_BTN_MD), gap: theme.SPACE_XXS, align: .Center }) { mut v =>
+                v.row_at("wr_", r, ui.Box { w: .Fill, h: .Fixed(theme.ICON_BTN_MD), gap: theme.SPACE_XXS, align: .Center }) { mut v =>
                     v.row("wn", ui.Box { w: .Fixed(26.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.text("n", "${wk.iso_week}", wk_st)
                     }
@@ -389,13 +389,13 @@ priv fn draw_calendar_popout(mut v: ui.View<Msg>, s: BarState) {
                     while c < wk.days.len() {
                         let cell = wk.days[c]
                         if cell.is_today {
-                            v.row("cd_${c}", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.row_at("cd_", c, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                 v.row("tp", ui.Box { style: today_pill_st, w: .Fixed(theme.ICON_BTN_MD), h: .Fixed(theme.ICON_BTN_SM), align: .Center, justify: .Center }) { mut v =>
                                     v.text("d", "${cell.day}", today_txt_st)
                                 }
                             }
                         } else {
-                            v.row("cd_${c}", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.row_at("cd_", c, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                 v.text("d", "${cell.day}", if cell.in_month { day_in_st } else { day_out_st })
                             }
                         }
@@ -641,7 +641,7 @@ priv fn draw_wifi_popout(mut v: ui.View<Msg>, s: BarState) {
                     let n_ssid = net.ssid.clone()
                     let sig_ico = wifi_signal_icon(net.signal, secured)
                     let sig_col = if net.signal >= 60 { pal.fg } else { pal.muted }
-                    v.row("wn_${shown}", ui.Box { style: row_st, w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    v.row_at("wn_", shown, ui.Box { style: row_st, w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
                         v.on_click(Msg.WifiSelectNetwork { ssid: n_ssid, needs_pass })
                         v.row("wl", ui.Box { w: .Hug, h: .Hug, gap: theme.CARD_GAP, align: .Center }) { mut v =>
                             v.text("wi", sig_ico, v.style(theme.icon_style(sig_col, theme.ICON_XS)))

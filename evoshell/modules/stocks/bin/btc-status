@@ -131,8 +131,8 @@ kraken_private() {
   [[ -n "$extra_data" ]] && postdata="${postdata}&${extra_data}"
   sig=$(printf '%s\n%s\n%s\n%s\n' "$KRAKEN_SECRET" "$nonce" "$postdata" "$api_path" | /usr/bin/python3 -I "$sign_helper") || return 1
   [[ -n "$sig" ]] || return 1
-  case "$KRAKEN_API_KEY" in *'"'*|*\\*|$'\n'*) return 1 ;; esac
-  case "$sig" in *'"'*|*\\*|$'\n'*) return 1 ;; esac
+  case "$KRAKEN_API_KEY" in *'"'*|*\\*|*$'\n'*|*$'\r'*) return 1 ;; esac
+  case "$sig" in *'"'*|*\\*|*$'\n'*|*$'\r'*) return 1 ;; esac
   resp=$(
     printf '%s\n' \
       "header = \"API-Key: ${KRAKEN_API_KEY}\"" \

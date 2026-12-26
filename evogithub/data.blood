@@ -1,0 +1,1061 @@
+namespace evogithub
+
+// ---- Section Constants & Spinner Frames ----
+
+pub const SECTION_COUNT: u8 = 2u8
+pub const SECTION_ACTIVITY: u8 = 0u8
+pub const SECTION_REPOS: u8 = 1u8
+
+pub const SPINNER_FRAMES: [str; 10] = [
+    "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
+]
+
+pub const COMMIT_START_GRACE_NS: i64 = 3_000_000_000
+pub const GITHUB_STALE_SEC: i64 = 300
+pub const DIRTY_STALE_SEC: i64 = 60
+
+// ---- Messages ----
+
+@derive(Eq)
+pub enum Msg {
+    FocusSection { idx: u8 }
+    FocusNext
+    FocusPrev
+    SelectDay { idx: u64 }
+    StepDay { delta: i32 }
+    SelectRepo { idx: u64 }
+    StepRepo { delta: i32 }
+    ScrollBy { delta: i32 }
+    CommitRepo { path: str }
+    CommitSelected
+    CommitAll
+    PushRepo { path: str }
+    PushSelected
+    PushAll
+    OpenProfile
+    OpenUrl { url: str }
+    OpenRepo { idx: u64 }
+    OpenSelectedRepo
+    OpenRepoWeb { idx: u64 }
+    Refresh
+    ManualRefresh
+    ToggleHelp
+    CloseHelp
+    Quit
+}
+
+// ---- Theme Bridge (Linear ui.Color -> 24-bit TrueColor tui.Color) ----
+
+@derive(Copy, Eq)
+pub struct GhPalette {
+    pub bg: tui.Color,
+    pub mantle: tui.Color,
+    pub surface: tui.Color,
+    pub fg: tui.Color,
+    pub muted: tui.Color,
+    pub accent: tui.Color,
+    pub urgent: tui.Color,
+    pub green: tui.Color,
+    pub blue: tui.Color,
+    pub yellow: tui.Color,
+    pub cyan: tui.Color,
+    pub magenta: tui.Color,
+    pub orange: tui.Color,
+    pub divider: tui.Color,
+    pub is_light: bool,
+}
+
+priv fn linear_to_srgb_u8(lin: f32) -> u8 {
+    let c = if lin <= 0.0 { 0.0 } else if lin >= 1.0 { 1.0 } else { lin }
+    let s = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055
+    }
+    let clamped = if s <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { s }
+    let v = (clamped * 255.0 + 0.5).to_i64()
+    if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
+}
+
+pub fn ui_to_tui_color(c: ui.Color) -> tui.Color {
+    tui.Color.rgb(
+        linear_to_srgb_u8(c.r),
+        linear_to_srgb_u8(c.g),
+        linear_to_srgb_u8(c.b),
+    )
+}
+
+pub fn palette_from_theme(p: theme.Palette) -> GhPalette {
+    GhPalette {
+        bg: ui_to_tui_color(p.bg),
+        mantle: ui_to_tui_color(p.mantle),
+        surface: ui_to_tui_color(p.surface),
+        fg: ui_to_tui_color(p.fg),
+        muted: ui_to_tui_color(p.muted),
+        accent: ui_to_tui_color(p.accent),
+        urgent: ui_to_tui_color(p.urgent),
+        green: ui_to_tui_color(p.green),
+        blue: ui_to_tui_color(p.blue),
+        yellow: ui_to_tui_color(p.yellow),
+        cyan: ui_to_tui_color(p.cyan),
+        magenta: ui_to_tui_color(p.magenta),
+        orange: ui_to_tui_color(p.orange),
+        divider: ui_to_tui_color(p.divider),
+        is_light: theme.color_luma(p.bg) > 0.22,
+    }
+}
+
+pub fn default_gh_palette() -> GhPalette {
+    palette_from_theme(theme.default_palette())
+}
+
+pub fn palette_to_tui_theme(p: GhPalette) -> tui.Theme {
+    let mode = if p.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    tui.Theme {
+        sunken: p.mantle,
+        base: p.bg,
+        raised: p.surface,
+        overlay: p.surface,
+        selected: tui.Color.tint(p.surface, p.accent, 48u8),
+        text: tui.InkPen { foreground: p.fg, attributes: 0u16 },
+        title: tui.InkPen { foreground: p.fg, attributes: terminal.ATTR_BOLD.bits },
+        quiet: tui.InkPen { foreground: p.muted, attributes: 0u16 },
+        faint: tui.InkPen { foreground: p.divider, attributes: 0u16 },
+        accent: tui.InkPen { foreground: p.accent, attributes: terminal.ATTR_BOLD.bits },
+        link: tui.InkPen { foreground: p.blue, attributes: terminal.ATTR_UNDERLINE.bits },
+        ok: tui.InkPen { foreground: p.green, attributes: 0u16 },
+        warn: tui.InkPen { foreground: p.yellow, attributes: 0u16 },
+        danger: tui.InkPen { foreground: p.urgent, attributes: 0u16 },
+        border: p.divider,
+        border_focus: p.accent,
+        depth: terminal.ColorDepth.Truecolor,
+        mode,
+    }
+}
+
+priv fn color_rgb(c: tui.Color) -> (u8, u8, u8) {
+    match c.to_term() {
+        .Rgb { r, g, b } => (r, g, b),
+        _ => (0u8, 0u8, 0u8),
+    }
+}
+
+priv fn clamp_unit(v: f64) -> f64 {
+    if !std.f64.is_finite(v) { return 0.0 }
+    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+}
+
+priv fn clamp_u8_f64(v: f64) -> u8 {
+    if !std.f64.is_finite(v) || v <= 0.0 { return 0u8 }
+    if v >= 255.0 { return 255u8 }
+    (v + 0.5).to_i64().to_u8()
+}
+
+pub fn mix_color(a: tui.Color, b: tui.Color, t: f64) -> tui.Color {
+    let k = clamp_unit(t)
+    let inv = 1.0 - k
+    let (ar, ag, ab) = color_rgb(a)
+    let (br, bg, bb) = color_rgb(b)
+    tui.Color.rgb(
+        clamp_u8_f64(ar.to_f64() * inv + br.to_f64() * k),
+        clamp_u8_f64(ag.to_f64() * inv + bg.to_f64() * k),
+        clamp_u8_f64(ab.to_f64() * inv + bb.to_f64() * k),
+    )
+}
+
+@budget(max_heap_allocs: 0)
+pub fn activity_border_hue(pal: GhPalette) -> tui.Color {
+    pal.magenta
+}
+
+@budget(max_heap_allocs: 0)
+pub fn repos_border_hue(pal: GhPalette) -> tui.Color {
+    pal.blue
+}
+
+/// Refined btop/evodash-style section border color (muted pastel unfocused, bright lifted hue when focused).
+pub fn section_border_color(hue: tui.Color, focused: bool, pal: GhPalette) -> tui.Color {
+    if focused {
+        tui.Color.tint(hue, pal.fg, 44u8)
+    } else {
+        let base_border = tui.Color.tint(pal.bg, pal.fg, 58u8)
+        tui.Color.tint(base_border, hue, 184u8)
+    }
+}
+
+pub fn section_title_color(hue: tui.Color, focused: bool, pal: GhPalette) -> tui.Color {
+    if focused {
+        tui.Color.tint(hue, pal.fg, 48u8)
+    } else {
+        hue
+    }
+}
+
+// ---- Heatmap Level Mapping & Braille Spinner ----
+
+/// Maps daily contribution count to 5 intensity levels (`0..=4`), matching `github-status`.
+@budget(max_heap_allocs: 0)
+pub fn heatmap_level(count: i64) -> u8 {
+    if count >= 30 { return 4u8 }
+    if count >= 18 { return 3u8 }
+    if count >= 10 { return 2u8 }
+    if count >= 1 { return 1u8 }
+    0u8
+}
+
+/// Maps heatmap level (`0..=4`) to live theme colors (zero-flash hot-reload friendly).
+pub fn heatmap_level_color(level: u8, pal: GhPalette) -> tui.Color {
+    match level {
+        0u8 => tui.Color.tint(pal.bg, pal.fg, 40u8),
+        1u8 => pal.blue,
+        2u8 => mix_color(pal.blue, pal.cyan, 0.55),
+        3u8 => pal.cyan,
+        _ => pal.magenta,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn spinner_frame(tick: u64) -> str {
+    SPINNER_FRAMES[tick % 10u64]
+}
+
+// ---- Date & Text Helpers ----
+
+@budget(max_heap_allocs: 0)
+priv fn parse_dec_range(s: str, lo: u64, hi: u64) -> i64 {
+    if lo >= hi || hi > s.len() {
+        return -1
+    }
+    let acc: i64 = 0
+    for i in lo..hi {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return -1
+        }
+        acc = acc * 10 + (b - 48u8).to_i64()
+    }
+    acc
+}
+
+/// Sakamoto's algorithm: `0 = Sun`, `1 = Mon`, ..., `6 = Sat`.
+@budget(max_heap_allocs: 0)
+pub fn weekday_index(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month < 3 { year - 1 } else { year }
+    let t: i64 = match month {
+        1 => 0,
+        2 => 3,
+        3 => 2,
+        4 => 5,
+        5 => 0,
+        6 => 3,
+        7 => 5,
+        8 => 1,
+        9 => 4,
+        10 => 6,
+        11 => 2,
+        _ => 4,
+    }
+    let raw = (y + y / 4 - y / 100 + y / 400 + t + day) % 7
+    if raw < 0 { raw + 7 } else { raw }
+}
+
+/// Formats `"YYYY-MM-DD"` as `"Thu 25 Dec"`.
+pub fn format_cell_date_label(iso: str) -> str {
+    if iso.len() < 10u64 || iso.byte(4u64) != 45u8 || iso.byte(7u64) != 45u8 {
+        return iso.clone()
+    }
+    let year = parse_dec_range(iso, 0u64, 4u64)
+    let mon = parse_dec_range(iso, 5u64, 7u64)
+    let day = parse_dec_range(iso, 8u64, 10u64)
+    if year < 1970 || mon < 1 || mon > 12 || day < 1 || day > 31 {
+        return iso.clone()
+    }
+    let wname = match weekday_index(year, mon, day) {
+        0 => "Sun",
+        1 => "Mon",
+        2 => "Tue",
+        3 => "Wed",
+        4 => "Thu",
+        5 => "Fri",
+        _ => "Sat",
+    }
+    let mname = match mon {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    }
+    "${wname} ${day} ${mname}"
+}
+
+pub fn format_day_readout(cell: HeatmapCell) -> str {
+    let date_lbl = if cell.date.len() > 0u64 {
+        format_cell_date_label(cell.date)
+    } else {
+        "Day"
+    }
+    let count_lbl = if cell.count == 1 {
+        "1 contribution"
+    } else if cell.count <= 0 {
+        "no contributions"
+    } else {
+        "${format_commas(cell.count)} contributions"
+    }
+    "${date_lbl} · ${count_lbl}"
+}
+
+pub fn format_commas(n: i64) -> str {
+    if n == std.i64.MIN {
+        return "-9,223,372,036,854,775,808"
+    }
+    let neg = n < 0
+    let v = if neg { -n } else { n }
+    let digits = "${v}"
+    let len = digits.len()
+    if len <= 3u64 {
+        return if neg { "-${digits}" } else { digits }
+    }
+    let out = if neg { "-" } else { "" }
+    for i in 0u64..len {
+        let rem = len - i
+        if i > 0u64 && rem % 3u64 == 0u64 {
+            out.push_byte(44u8)
+        }
+        let b = digits.byte(i)
+        if b < 128u8 {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+/// UTF-8 and display-width safe truncation with `…`.
+pub fn truncate_width(s: str, max_cols: u64) -> str {
+    if max_cols == 0u64 || s.len() == 0u64 {
+        return ""
+    }
+    if std.text.str_width(s) <= max_cols {
+        return s.clone()
+    }
+    if max_cols == 1u64 {
+        return "…"
+    }
+    let limit = max_cols - 1u64
+    let b = std.text.Builder.with_capacity(s.len())
+    let used: u64 = 0u64
+    for ch in std.text.chars(s) {
+        let cw = std.text.char_width(ch)
+        if used + cw > limit {
+            break
+        }
+        b.push_char(ch)
+        used += cw
+    }
+    b.push_str("…")
+    b.finish()
+}
+
+pub fn shorten_home_path(path: str, home: str) -> str {
+    if home.len() > 0u64 && path.starts_with(home) {
+        let rest_start = home.len()
+        if rest_start == path.len() {
+            return "~"
+        }
+        if path.byte(rest_start) == 47u8 {
+            let tail: view str = path[rest_start..path.len()]
+            return "~${tail}"
+        }
+    }
+    path.clone()
+}
+
+/// Converts a GitHub SSH or HTTPS git remote URL into a safe `https://github.com/...` URL.
+pub fn remote_to_https_url(remote: str) -> str {
+    let trimmed = config.strip_spaces(remote)
+    if trimmed.len() == 0u64 {
+        return ""
+    }
+    let candidate = if trimmed.starts_with("git@github.com:") {
+        let tail: view str = trimmed[15u64..trimmed.len()]
+        "https://github.com/${tail}"
+    } else if trimmed.starts_with("ssh://git@github.com/") {
+        let tail: view str = trimmed[21u64..trimmed.len()]
+        "https://github.com/${tail}"
+    } else if trimmed.starts_with("https://") {
+        trimmed
+    } else {
+        return ""
+    }
+    let clean = config.sanitize_https_url(candidate)
+    if clean.ends_with(".git") && clean.len() > 4u64 {
+        let cut = clean.len() - 4u64
+        let v: view str = clean[0u64..cut]
+        return v.to_owned()
+    }
+    clean
+}
+
+pub fn str_vec_contains(items: Vec<str>, target: str) -> bool {
+    for i in 0u64..items.len() {
+        if items[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+// ---- Data Models ----
+
+pub struct HeatmapCell {
+    pub level: u8,
+    pub count: i64,
+    pub date: str,
+}
+
+pub struct RepoEntry {
+    pub name: str,
+    pub path: str,
+    pub branch: str,
+    pub remote: str,
+    pub last_commit: str,
+    pub dirty_count: i64,
+    pub unpushed: i64,
+    pub behind: i64,
+    pub status: str,
+}
+
+pub struct GithubSnapshot {
+    pub ok: bool,
+    pub error: str,
+    pub username: str,
+    pub profile_url: str,
+    pub today: i64,
+    pub streak: i64,
+    pub best: i64,
+    pub total_30: i64,
+    pub cells: Vec<HeatmapCell>,
+    pub repos: Vec<RepoEntry>,
+    pub unconfigured: bool,
+}
+
+pub struct GhTuiState {
+    pub paths: config.Paths,
+    pub pal: GhPalette,
+    pub gh: GithubSnapshot,
+    pub raw_gh: str,
+    pub raw_dirty: str,
+    pub focused_section: u8,
+    pub selected_day: u64,
+    pub selected_repo: u64,
+    pub scroll_y: u32,
+    pub committing: Vec<str>,
+    pub commit_started_ns: Vec<i64>,
+    pub pushing: Vec<str>,
+    pub push_started_ns: Vec<i64>,
+    pub spinner_tick: u64,
+    pub refreshing: bool,
+    pub help_open: bool,
+    pub now_ns: i64,
+    pub last_refresh_ns: i64,
+}
+
+pub fn total_dirty_count(s: GhTuiState) -> i64 {
+    let acc: i64 = 0
+    for i in 0u64..s.gh.repos.len() {
+        if s.gh.repos[i].dirty_count > 0 {
+            acc += s.gh.repos[i].dirty_count
+        }
+    }
+    acc
+}
+
+pub fn total_ahead_count(s: GhTuiState) -> i64 {
+    let acc: i64 = 0
+    for i in 0u64..s.gh.repos.len() {
+        if s.gh.repos[i].unpushed > 0 {
+            acc += s.gh.repos[i].unpushed
+        }
+    }
+    acc
+}
+
+pub fn has_idle_dirty(s: GhTuiState) -> bool {
+    for i in 0u64..s.gh.repos.len() {
+        let r = s.gh.repos[i]
+        if r.dirty_count > 0 && r.path.len() > 0u64 && !str_vec_contains(s.committing, r.path) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn has_idle_unpushed(s: GhTuiState) -> bool {
+    for i in 0u64..s.gh.repos.len() {
+        let r = s.gh.repos[i]
+        if r.unpushed > 0 && r.path.len() > 0u64 && !str_vec_contains(s.pushing, r.path) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn has_active_ops(s: GhTuiState) -> bool {
+    s.committing.len() > 0u64 || s.pushing.len() > 0u64
+}
+
+pub fn clamp_selections(mut s: GhTuiState) {
+    let cn = s.gh.cells.len()
+    if cn == 0u64 {
+        s.selected_day = 0u64
+    } else if s.selected_day >= cn {
+        s.selected_day = cn - 1u64
+    }
+    let rn = s.gh.repos.len()
+    if rn == 0u64 {
+        s.selected_repo = 0u64
+        s.scroll_y = 0u32
+    } else if s.selected_repo >= rn {
+        s.selected_repo = rn - 1u64
+    }
+}
+
+// ---- Wire Structs & Typed JSON Parsing (`@derive(std.Json)`) ----
+
+@derive(std.Json)
+priv struct CellWire {
+    level: Option<i64> = .None,
+    count: Option<i64> = .None,
+    date: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct RepoWire {
+    name: Option<str> = .None,
+    path: Option<str> = .None,
+    branch: Option<str> = .None,
+    remote: Option<str> = .None,
+    lastCommit: Option<str> = .None,
+    last_commit: Option<str> = .None,
+    dirtyCount: Option<i64> = .None,
+    dirty_count: Option<i64> = .None,
+    unpushed: Option<i64> = .None,
+    ahead: Option<i64> = .None,
+    behind: Option<i64> = .None,
+    status: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct GithubWire {
+    class: Option<str> = .None,
+    tooltip: Option<str> = .None,
+    username: Option<str> = .None,
+    profileUrl: Option<str> = .None,
+    today: Option<i64> = .None,
+    streak: Option<i64> = .None,
+    best: Option<i64> = .None,
+    total30: Option<i64> = .None,
+    cells: Option<Vec<CellWire>> = .None,
+    repos: Option<Vec<RepoWire>> = .None,
+}
+
+@derive(std.Json)
+priv struct RepoDirtyWire {
+    ok: Option<bool> = .None,
+    error: Option<str> = .None,
+    unconfigured: Option<bool> = .None,
+    repos: Option<Vec<RepoWire>> = .None,
+}
+
+priv fn convert_repo_wires(wires: Vec<RepoWire>) -> Vec<RepoEntry> {
+    let out: Vec<RepoEntry> = Vec.with_capacity<RepoEntry>(wires.len())
+    for i in 0u64..wires.len() {
+        let w = wires[i]
+        let name = config.plain_text(w.name ?? "", 48u64)
+        let path = config.plain_text(w.path ?? "", 256u64)
+        if name.len() == 0u64 && path.len() == 0u64 {
+            continue
+        }
+        let branch = config.plain_text(w.branch ?? "", 32u64)
+        let remote = config.plain_text(w.remote ?? "", 200u64)
+        let lc_raw = match w.lastCommit {
+            .Some(s) => s,
+            .None => w.last_commit ?? "",
+        }
+        let last_commit = config.plain_text(lc_raw, 120u64)
+        let dirty_raw = match w.dirtyCount {
+            .Some(n) => n,
+            .None => w.dirty_count ?? 0,
+        }
+        let ahead_raw = match w.unpushed {
+            .Some(n) => n,
+            .None => w.ahead ?? 0,
+        }
+        let behind_raw = w.behind ?? 0
+        out.push(RepoEntry {
+            name: if name.len() > 0u64 { name } else { path.clone() },
+            path,
+            branch,
+            remote,
+            last_commit,
+            dirty_count: if dirty_raw > 0 { dirty_raw } else { 0 },
+            unpushed: if ahead_raw > 0 { ahead_raw } else { 0 },
+            behind: if behind_raw > 0 { behind_raw } else { 0 },
+            status: config.plain_text(w.status ?? "", 48u64),
+        })
+    }
+    out
+}
+
+pub fn empty_snapshot() -> GithubSnapshot {
+    GithubSnapshot {
+        ok: false,
+        error: "",
+        username: "",
+        profile_url: "https://github.com",
+        today: 0,
+        streak: 0,
+        best: 0,
+        total_30: 0,
+        cells: [],
+        repos: [],
+        unconfigured: false,
+    }
+}
+
+/// Parses `github.json` (or combined `status.json`) and `repo-dirty.json` into a clean `GithubSnapshot`.
+pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
+    let snap = empty_snapshot()
+
+    let gh_trim = std.text.trim_view(gh_raw)
+    if gh_trim.len() > 0u64 {
+        let parsed: Option<GithubWire> = try {
+            .Some(std.json.decode<GithubWire>(gh_trim)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match parsed {
+            .Some(gw) => {
+                let cls = gw.class ?? ""
+                if cls == "error" {
+                    snap.error = config.plain_text(gw.tooltip ?? "GitHub status error", 120u64)
+                } else {
+                    let user = config.plain_text(gw.username ?? "", 40u64)
+                    let prof = config.sanitize_https_url(gw.profileUrl ?? "")
+                    let fallback_prof = if user.len() > 0u64 {
+                        "https://github.com/${user}"
+                    } else {
+                        "https://github.com"
+                    }
+                    snap.username = user
+                    snap.profile_url = if prof.len() > 0u64 { prof } else { fallback_prof }
+                    snap.today = gw.today ?? 0
+                    snap.streak = gw.streak ?? 0
+                    snap.best = gw.best ?? 0
+                    snap.total_30 = gw.total30 ?? 0
+
+                    let cells: Vec<HeatmapCell> = []
+                    let sum_30: i64 = 0
+                    let best_calc: i64 = 0
+                    if gw.cells is .Some(cw_list) {
+                        let lim = if cw_list.len() > 30u64 { 30u64 } else { cw_list.len() }
+                        for i in 0u64..lim {
+                            let cw = cw_list[i]
+                            let cnt_raw = cw.count ?? 0
+                            let cnt = if cnt_raw > 0 { cnt_raw } else { 0 }
+                            let lv: u8 = match cw.level {
+                                .Some(l) => if l >= 0 && l <= 4 { l.to_u8() } else { heatmap_level(cnt) },
+                                .None => heatmap_level(cnt),
+                            }
+                            let dt = config.plain_text(cw.date ?? "", 16u64)
+                            cells.push(HeatmapCell { level: lv, count: cnt, date: dt })
+                            sum_30 += cnt
+                            if cnt > best_calc {
+                                best_calc = cnt
+                            }
+                        }
+                    }
+                    if snap.total_30 <= 0 && sum_30 > 0 {
+                        snap.total_30 = sum_30
+                    }
+                    if snap.best <= 0 && best_calc > 0 {
+                        snap.best = best_calc
+                    }
+                    snap.cells = cells
+                    snap.ok = snap.username.len() > 0u64 || snap.cells.len() > 0u64
+
+                    // Support combined status.json with embedded `repos` if dirty_raw is empty.
+                    if std.text.trim_view(dirty_raw).len() == 0u64 {
+                        if gw.repos is .Some(rw_list) {
+                            snap.repos = convert_repo_wires(rw_list)
+                        }
+                    }
+                }
+            },
+            .None => {
+                snap.error = "Invalid GitHub cache JSON"
+            },
+        }
+    }
+
+    let dt_trim = std.text.trim_view(dirty_raw)
+    if dt_trim.len() > 0u64 {
+        let parsed_d: Option<RepoDirtyWire> = try {
+            .Some(std.json.decode<RepoDirtyWire>(dt_trim)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        if parsed_d is .Some(dw) {
+            snap.unconfigured = dw.unconfigured ?? false
+            if dw.repos is .Some(rw_list) {
+                snap.repos = convert_repo_wires(rw_list)
+            }
+        }
+    }
+
+    snap
+}
+
+// ---- Lock Directories (shared with evobar) & Live State ----
+
+pub fn github_commit_lock_dir() -> str needs { std.sys.Env } {
+    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
+    "${rt}/evo-github-committing"
+}
+
+pub fn github_push_lock_dir() -> str needs { std.sys.Env } {
+    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
+    "${rt}/evo-github-pushing"
+}
+
+pub fn lock_file_pid(name: str) -> str {
+    let dash = try { name.find("-")? } catch { std.NotFound { .. } => return "" }
+    if dash == 0u64 { return "" }
+    let out = ""
+    for i in 0u64..dash {
+        let b = name.byte(i)
+        if b < 48u8 || b > 57u8 { return "" }
+        out.push_byte(b)
+    }
+    out
+}
+
+priv fn query_lock_dir_paths(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir.clone())?
+    } catch {
+        _ => return [],
+    }
+    let out: Vec<str> = []
+    for i in 0u64..entries.len() {
+        let name = entries[i].name.clone()
+        if !name.ends_with(".lock") {
+            continue
+        }
+        let full = "${dir}/${name}"
+        let pid = lock_file_pid(name)
+        let alive = if pid.len() > 0u64 {
+            try { std.sys.Fs.exists("/proc/${pid}")? } catch { _ => false }
+        } else {
+            false
+        }
+        if !alive {
+            let _ = try { std.sys.Fs.remove(full)?; true } catch { _ => false }
+            continue
+        }
+        let txt = try { std.sys.Fs.read_text(full)? } catch { _ => "" }
+        for line_v in txt.lines() {
+            let p = line_v.trim_view()
+            if p.len() > 0u64 && !str_vec_contains(out, p) {
+                out.push(p.to_owned())
+            }
+        }
+    }
+    out
+}
+
+priv fn merge_active_lock_list(
+    live: Vec<str>,
+    cur_paths: Vec<str>,
+    cur_starts: Vec<i64>,
+    now_ns: i64,
+) -> (Vec<str>, Vec<i64>, bool) {
+    let next_paths: Vec<str> = []
+    let next_starts: Vec<i64> = []
+    for i in 0u64..live.len() {
+        next_paths.push(live[i].clone())
+        next_starts.push(0)
+    }
+    for j in 0u64..cur_paths.len() {
+        let p = cur_paths[j]
+        let started = if j < cur_starts.len() { cur_starts[j] } else { 0 }
+        if !str_vec_contains(next_paths, p) && started > 0 && (now_ns - started) < COMMIT_START_GRACE_NS {
+            next_paths.push(p.clone())
+            next_starts.push(started)
+        }
+    }
+    let changed = next_paths.len() != cur_paths.len()
+    if !changed {
+        for k in 0u64..next_paths.len() {
+            if !str_vec_contains(cur_paths, next_paths[k]) {
+                changed = true
+                break
+            }
+        }
+    }
+    (next_paths, next_starts, changed)
+}
+
+pub fn sync_active_ops(mut s: GhTuiState) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns
+    s.now_ns = now
+    let live_c = query_lock_dir_paths(github_commit_lock_dir())
+    let live_p = query_lock_dir_paths(github_push_lock_dir())
+    let (nc, ncs, cc) = merge_active_lock_list(live_c, s.committing, s.commit_started_ns, now)
+    let (np, nps, cp) = merge_active_lock_list(live_p, s.pushing, s.push_started_ns, now)
+    s.committing = nc
+    s.commit_started_ns = ncs
+    s.pushing = np
+    s.push_started_ns = nps
+    cc || cp
+}
+
+priv fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
+    if path.len() == 0u64 {
+        return .None
+    }
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn read_github_raw_files(p: config.Paths) -> (str, str) needs { std.sys.Fs } {
+    let gh_raw = read_optional("${p.cache_dir}/github/github.json") ?? ""
+    let dirty_raw = read_optional("${p.cache_dir}/github/repo-dirty.json") ?? ""
+    if gh_raw.len() == 0u64 {
+        let fallback = read_optional("${p.cache_dir}/github/status.json") ?? ""
+        if fallback.len() > 0u64 {
+            return (fallback, dirty_raw)
+        }
+    }
+    (gh_raw, dirty_raw)
+}
+
+pub fn empty_state(pal: GhPalette) -> GhTuiState {
+    GhTuiState {
+        paths: config.Paths {
+            home: "",
+            evoshell_root: "",
+            config_dir: "",
+            state_dir: "",
+            cache_dir: "",
+            theme_dir: "",
+        },
+        pal,
+        gh: empty_snapshot(),
+        raw_gh: "",
+        raw_dirty: "",
+        focused_section: SECTION_REPOS,
+        selected_day: 0u64,
+        selected_repo: 0u64,
+        scroll_y: 0u32,
+        committing: [],
+        commit_started_ns: [],
+        pushing: [],
+        push_started_ns: [],
+        spinner_tick: 0u64,
+        refreshing: false,
+        help_open: false,
+        now_ns: 0,
+        last_refresh_ns: 0,
+    }
+}
+
+pub fn load_cached_state(move p: config.Paths) -> GhTuiState needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let pal = palette_from_theme(theme.load_live_with_looks(p.theme_dir, p.state_dir, p.config_dir))
+    let (gh_raw, dirty_raw) = read_github_raw_files(p)
+    let gh = parse_github_snapshot(gh_raw, dirty_raw)
+    let now_ns = std.sys.Clock.wall().ns
+    let init_day = if gh.cells.len() > 0u64 { gh.cells.len() - 1u64 } else { 0u64 }
+    let init_committing = query_lock_dir_paths(github_commit_lock_dir())
+    let init_pushing = query_lock_dir_paths(github_push_lock_dir())
+    let cs: Vec<i64> = []
+    for _ in 0u64..init_committing.len() { cs.push(0) }
+    let ps: Vec<i64> = []
+    for _ in 0u64..init_pushing.len() { ps.push(0) }
+
+    GhTuiState {
+        paths: move p,
+        pal,
+        gh,
+        raw_gh: gh_raw,
+        raw_dirty: dirty_raw,
+        focused_section: SECTION_REPOS,
+        selected_day: init_day,
+        selected_repo: 0u64,
+        scroll_y: 0u32,
+        committing: init_committing,
+        commit_started_ns: cs,
+        pushing: init_pushing,
+        push_started_ns: ps,
+        spinner_tick: 0u64,
+        refreshing: false,
+        help_open: false,
+        now_ns,
+        last_refresh_ns: 0,
+    }
+}
+
+pub fn reload_theme(mut s: GhTuiState) -> bool needs { std.sys.Fs } {
+    let next = palette_from_theme(theme.load_live_with_looks(s.paths.theme_dir, s.paths.state_dir, s.paths.config_dir))
+    if next != s.pal {
+        s.pal = next
+        return true
+    }
+    false
+}
+
+pub fn reload_caches(mut s: GhTuiState) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let ops_changed = sync_active_ops(mut s)
+    let (gh_raw, dirty_raw) = read_github_raw_files(s.paths)
+    let data_changed = false
+    if gh_raw != s.raw_gh || dirty_raw != s.raw_dirty {
+        let had_cells = s.gh.cells.len()
+        let was_at_today = had_cells == 0u64 || s.selected_day + 1u64 >= had_cells
+        let parsed = parse_github_snapshot(gh_raw, dirty_raw)
+        if parsed.ok || parsed.repos.len() > 0u64 || dirty_raw.len() > 0u64 {
+            s.gh = parsed
+            s.raw_gh = gh_raw
+            s.raw_dirty = dirty_raw
+            if was_at_today && s.gh.cells.len() > 0u64 {
+                s.selected_day = s.gh.cells.len() - 1u64
+            }
+            clamp_selections(mut s)
+            s.refreshing = false
+            data_changed = true
+        }
+    }
+    ops_changed || data_changed
+}
+
+// ---- Detached Background Actions (matching bar/main.blood) ----
+
+pub fn trigger_refresh_scripts(paths: config.Paths, force: bool) needs { std.sys.Process } {
+    if paths.evoshell_root.len() == 0u64 {
+        return
+    }
+    let gh_script = "${paths.evoshell_root}/modules/github/bin/github-status"
+    let dirty_script = "${paths.evoshell_root}/modules/github/bin/repo-dirty-status"
+    let lock_dir = if paths.cache_dir.len() > 0u64 { paths.cache_dir.clone() } else { "/tmp" }
+    let cmd = if force {
+        "mkdir -p \"$3\" 2>/dev/null || true; flock -n \"$3/evogithub-status.lock\" bash \"$1\" --refresh >/dev/null 2>&1 & flock -n \"$3/evogithub-dirty.lock\" bash \"$2\" --refresh >/dev/null 2>&1 &"
+    } else {
+        "mkdir -p \"$3\" 2>/dev/null || true; flock -n \"$3/evogithub-status.lock\" bash \"$1\" >/dev/null 2>&1 & flock -n \"$3/evogithub-dirty.lock\" bash \"$2\" --refresh >/dev/null 2>&1 &"
+    }
+    proc.spawn_detached("/usr/bin/bash", ["-c", cmd, "_", gh_script, dirty_script, lock_dir])
+}
+
+pub fn spawn_commit_repos(evoshell_root: str, paths: Vec<str>) needs { std.sys.Process, std.sys.Env } {
+    if evoshell_root.len() == 0u64 || paths.len() == 0u64 {
+        return
+    }
+    let single_script = "${evoshell_root}/modules/github/bin/repo-agent-commit"
+    let status_script = "${evoshell_root}/modules/github/bin/repo-dirty-status"
+    let lock_dir = github_commit_lock_dir()
+    let msg = if paths.len() == 1u64 {
+        "Committing changes with agent…"
+    } else {
+        "Committing ${paths.len()} repos with agent…"
+    }
+    let args: Vec<str> = [
+        "-c",
+        "s=$$1; st=$$2; msg=$$3; ldir=$$4; shift 4; mkdir -p \"$$ldir\"; locks=(); idx=0; for d in \"$$@\"; do lf=\"$$ldir/$$$$-$$idx.lock\"; printf '%s\\n' \"$$d\" > \"$$lf\"; locks+=(\"$$lf\"); idx=$$((idx + 1)); done; cleanup() { rm -f -- \"$${locks[@]}\" 2>/dev/null || true; }; trap cleanup EXIT; notify-send -a evo.github -t 4000 'GitHub' \"$$msg\" >/dev/null 2>&1 || true; idx=0; for d in \"$$@\"; do bash \"$$s\" \"$$d\" || true; rm -f -- \"$${locks[$$idx]}\" 2>/dev/null || true; bash \"$$st\" --refresh >/dev/null 2>&1 || true; idx=$$((idx + 1)); done",
+        "_",
+        single_script,
+        status_script,
+        msg,
+        lock_dir,
+    ]
+    let added: u64 = 0u64
+    for i in 0u64..paths.len() {
+        if paths[i].len() > 0u64 {
+            args.push(paths[i].clone())
+            added += 1u64
+        }
+    }
+    if added == 0u64 {
+        return
+    }
+    proc.spawn_detached("/usr/bin/bash", args)
+}
+
+pub fn spawn_push_repos(evoshell_root: str, paths: Vec<str>) needs { std.sys.Process, std.sys.Env } {
+    if evoshell_root.len() == 0u64 || paths.len() == 0u64 {
+        return
+    }
+    let push_script = "${evoshell_root}/modules/github/bin/repo-git-push"
+    let status_script = "${evoshell_root}/modules/github/bin/repo-dirty-status"
+    let lock_dir = github_push_lock_dir()
+    let msg = if paths.len() == 1u64 {
+        "Pushing repository…"
+    } else {
+        "Pushing ${paths.len()} repos…"
+    }
+    let args: Vec<str> = [
+        "-c",
+        "s=$$1; st=$$2; msg=$$3; ldir=$$4; shift 4; mkdir -p \"$$ldir\"; locks=(); idx=0; for d in \"$$@\"; do lf=\"$$ldir/$$$$-$$idx.lock\"; printf '%s\\n' \"$$d\" > \"$$lf\"; locks+=(\"$$lf\"); idx=$$((idx + 1)); done; cleanup() { rm -f -- \"$${locks[@]}\" 2>/dev/null || true; }; trap cleanup EXIT; notify-send -a evo.github -t 3000 'GitHub' \"$$msg\" >/dev/null 2>&1 || true; idx=0; for d in \"$$@\"; do bash \"$$s\" \"$$d\" || true; rm -f -- \"$${locks[$$idx]}\" 2>/dev/null || true; bash \"$$st\" --refresh >/dev/null 2>&1 || true; idx=$$((idx + 1)); done",
+        "_",
+        push_script,
+        status_script,
+        msg,
+        lock_dir,
+    ]
+    let added: u64 = 0u64
+    for i in 0u64..paths.len() {
+        if paths[i].len() > 0u64 {
+            args.push(paths[i].clone())
+            added += 1u64
+        }
+    }
+    if added == 0u64 {
+        return
+    }
+    proc.spawn_detached("/usr/bin/bash", args)
+}
+
+pub fn open_url_xdg(url: str) needs { std.sys.Process } {
+    let clean = config.sanitize_https_url(url)
+    if clean.len() == 0u64 {
+        return
+    }
+    proc.spawn_detached("/usr/bin/xdg-open", [clean])
+}
+
+pub fn open_repo_action(repo: RepoEntry) needs { std.sys.Process } {
+    if repo.path.len() > 0u64 {
+        let title = if repo.name.len() > 0u64 { "lazygit · ${repo.name}" } else { "lazygit" }
+        proc.spawn_detached("/usr/bin/ghostty", [
+            "--gtk-single-instance=false",
+            "--title=${title}",
+            "-e",
+            "lazygit",
+            "-p",
+            repo.path.clone(),
+        ])
+        return
+    }
+    let web = remote_to_https_url(repo.remote)
+    if web.len() > 0u64 {
+        open_url_xdg(web)
+    }
+}

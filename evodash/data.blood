@@ -4,7 +4,6 @@ namespace evodash
 
 pub const CANVAS_STORE_0: u32 = 1u32
 pub const CANVAS_STORE_1: u32 = 2u32
-pub const CANVAS_AI_USAGE: u32 = 3u32
 pub const CANVAS_CF_REQUESTS: u32 = 4u32
 
 pub const SECTION_COUNT: u8 = 5u8
@@ -21,8 +20,6 @@ pub const UNFOCUSED_STORE: u8 = 255u8
 pub enum Msg {
     Refresh
     ManualRefresh
-    PollCaches
-    PollTheme
     FocusNext
     FocusPrev
     FocusSection { idx: u8 }
@@ -30,6 +27,8 @@ pub enum Msg {
     StepStorePrev
     ToggleStoreSolo { idx: u8 }
     ScrollBy { delta: i32 }
+    ToggleHelp
+    CloseHelp
     OpenFocused
     OpenUrl { url: str }
     Quit
@@ -56,7 +55,6 @@ pub struct DashPalette {
     pub is_light: bool,
 }
 
-@budget(max_heap_allocs: 0)
 priv fn linear_to_srgb_u8(lin: f32) -> u8 {
     let c = if lin <= 0.0 { 0.0 } else if lin >= 1.0 { 1.0 } else { lin }
     let s = if c <= 0.0031308 {
@@ -69,7 +67,6 @@ priv fn linear_to_srgb_u8(lin: f32) -> u8 {
     if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
 }
 
-@budget(max_heap_allocs: 0)
 pub fn ui_to_tui_color(c: ui.Color) -> tui.Color {
     tui.Color.rgb(
         linear_to_srgb_u8(c.r),
@@ -78,7 +75,6 @@ pub fn ui_to_tui_color(c: ui.Color) -> tui.Color {
     )
 }
 
-@budget(max_heap_allocs: 0)
 pub fn palette_from_theme(p: theme.Palette) -> DashPalette {
     DashPalette {
         bg: ui_to_tui_color(p.bg),
@@ -103,7 +99,6 @@ pub fn default_dash_palette() -> DashPalette {
     palette_from_theme(theme.default_palette())
 }
 
-@budget(max_heap_allocs: 0)
 pub fn palette_to_tui_theme(p: DashPalette) -> tui.Theme {
     let mode = if p.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
     tui.Theme {
@@ -139,7 +134,6 @@ pub fn store_accent(pal: DashPalette, index: u64) -> tui.Color {
 }
 
 /// Refined btop-style per-section border color (muted pastel unfocused, bright lifted hue when focused).
-@budget(max_heap_allocs: 0)
 pub fn section_border_color(hue: tui.Color, focused: bool, pal: DashPalette) -> tui.Color {
     if focused {
         tui.Color.tint(hue, pal.fg, 44u8)
@@ -149,7 +143,6 @@ pub fn section_border_color(hue: tui.Color, focused: bool, pal: DashPalette) -> 
     }
 }
 
-@budget(max_heap_allocs: 0)
 pub fn section_title_color(hue: tui.Color, focused: bool, pal: DashPalette) -> tui.Color {
     if focused {
         tui.Color.tint(hue, pal.fg, 48u8)
@@ -185,28 +178,11 @@ pub fn tone_color(tone: i8, pal: DashPalette) -> tui.Color {
     pal.muted
 }
 
-@budget(max_heap_allocs: 0)
-pub fn on_fill_color(fill: tui.Color, pal: DashPalette) -> tui.Color {
-    let tc = fill.to_term()
-    match tc {
-        .Rgb { r, g, b } => {
-            let luma = (299u32 * r.to_u32() + 587u32 * g.to_u32() + 114u32 * b.to_u32()) / 1000u32
-            if luma > 135u32 { pal.bg } else { pal.fg }
-        },
-        _ => pal.fg,
-    }
-}
-
 // ---- Data Models ----
 
 pub struct ChartPoint {
     pub date: str,
     pub value: f64,
-}
-
-pub struct ComparePoint {
-    pub date: str,
-    pub value: Option<f64>,
 }
 
 pub struct KpiCard {
@@ -226,23 +202,10 @@ pub struct StoreData {
     pub error: str,
     pub symbol: str,
     pub orders_today: i64,
-    pub revenue_today: f64,
-    pub sessions_today: i64,
-    pub cos_today: str,
-    pub spend_today: Option<f64>,
     pub url: str,
     pub cards: Vec<KpiCard>,
     pub extra_cards: Vec<KpiCard> = [],
     pub bars: Vec<ChartPoint>,
-    pub prev_bars: Vec<ChartPoint>,
-    pub aligned_prev: Vec<Option<f64>>,
-    pub chart_top: f64,
-    pub chart_hero: str,
-    pub chart_compare: str,
-    pub chart_delta: str,
-    pub chart_tone: i8,
-    pub range_cur: str,
-    pub range_prev: str,
 }
 
 pub struct ShopifySnapshot {
@@ -263,7 +226,6 @@ pub struct CloudflareSnapshot {
     pub ok: bool,
     pub account_id: str,
     pub zone_requests: i64,
-    pub worker_requests: i64,
     pub r2_bytes: i64,
     pub r2_objects: i64,
     pub d1_reads: i64,
@@ -278,6 +240,7 @@ pub struct CloudflareSnapshot {
     pub queues: i64,
     pub daily_bars: Vec<f64>,
     pub daily_dates: Vec<str>,
+    pub neurons_card: KpiCard,
 }
 
 pub struct UsageSnapshot {
@@ -313,13 +276,14 @@ pub struct DashTuiState {
     pub raw_usage: str,
     pub focused_section: u8,
     pub store_offset: u8,
+    pub prev_store_offset: u8,
     pub solo_store: u8,
     pub scroll_y: u32,
     pub refreshing: bool,
+    pub help_open: bool,
     pub status_text: str,
     pub now_ns: i64,
     pub last_refresh_ns: i64,
-    pub ui_rev: u64,
 }
 
 // ---- Formatting & Date/Chart Helpers ----
@@ -480,7 +444,6 @@ pub fn count_label(n: i64, singular: str, plural: str) -> str {
     "${format_commas(n)} ${word}"
 }
 
-@budget(max_heap_allocs: 0)
 priv fn parse_dec_slice(s: str, lo: u64, hi: u64) -> Option<i64> {
     if lo >= hi || hi > s.len() {
         return .None
@@ -496,7 +459,6 @@ priv fn parse_dec_slice(s: str, lo: u64, hi: u64) -> Option<i64> {
     .Some(acc)
 }
 
-@budget(max_heap_allocs: 0)
 pub fn parse_iso_date(iso: str) -> Option<std.time.Date> {
     if iso.len() != 10u64 {
         return .None
@@ -513,20 +475,6 @@ pub fn parse_iso_date(iso: str) -> Option<std.time.Date> {
         .Some(std.time.date(y.to_i32(), mo, da)?)
     } catch {
         std.Malformed { .. } => .None,
-    }
-}
-
-@budget(max_heap_allocs: 0)
-pub fn iso_weekday_sun0(iso: str) -> Option<i64> {
-    let d = parse_iso_date(iso)?
-    match std.time.weekday(d) {
-        .Sun => .Some(0),
-        .Mon => .Some(1),
-        .Tue => .Some(2),
-        .Wed => .Some(3),
-        .Thu => .Some(4),
-        .Fri => .Some(5),
-        .Sat => .Some(6),
     }
 }
 
@@ -547,62 +495,6 @@ pub fn format_ordinal_day(iso: str) -> str {
     "${day}${suffix}"
 }
 
-pub fn format_short_day(iso: str) -> str {
-    let .Some(d) = parse_iso_date(iso) else { return "" }
-    let mon = match d.month {
-        1u8 => "Jan",
-        2u8 => "Feb",
-        3u8 => "Mar",
-        4u8 => "Apr",
-        5u8 => "May",
-        6u8 => "Jun",
-        7u8 => "Jul",
-        8u8 => "Aug",
-        9u8 => "Sep",
-        10u8 => "Oct",
-        11u8 => "Nov",
-        _ => "Dec",
-    }
-    let day_num = d.day.to_i64()
-    "${mon} ${day_num}"
-}
-
-pub fn weekday_align(current: Vec<ChartPoint>, previous: Vec<ChartPoint>) -> Vec<ComparePoint> {
-    let out: Vec<ComparePoint> = []
-    if current.len() == 0u64 || previous.len() == 0u64 {
-        return out
-    }
-    let .Some(cur_w) = iso_weekday_sun0(current[0].date) else { return out }
-    let .Some(prev_w) = iso_weekday_sun0(previous[0].date) else { return out }
-    let shift = ((cur_w - prev_w + 7) % 7).to_u64()
-    for i in 0u64..current.len() {
-        let src_ix = i + shift
-        let val: Option<f64> = if src_ix < previous.len() {
-            .Some(previous[src_ix].value)
-        } else {
-            .None
-        }
-        out.push(ComparePoint { date: current[i].date.clone(), value: val })
-    }
-    out
-}
-
-@budget(max_heap_allocs: 0)
-pub fn series_sum(series: [ChartPoint]) -> Option<f64> {
-    if series.len() == 0u64 {
-        return .None
-    }
-    let total: f64 = 0.0
-    for i in 0u64..series.len() {
-        let v = series[i].value
-        if std.f64.is_finite(v) {
-            total = total + v
-        }
-    }
-    .Some(total)
-}
-
-@budget(max_heap_allocs: 0)
 pub fn nice_ceil(value: f64, ticks: i64) -> f64 {
     let t = if ticks <= 0 { 4 } else if ticks > 1000 { 1000 } else { ticks }
     let tf = t.to_f64()
@@ -668,7 +560,6 @@ pub fn axis_label_currency(value: f64, symbol: str) -> str {
     "${sign}${sym}${body}"
 }
 
-@budget(max_heap_allocs: 0)
 pub fn days_until_iso(iso: str, now_ns: i64) -> i64 {
     let trimmed = std.text.trim_view(iso)
     if trimmed.len() == 0u64 {
@@ -693,7 +584,6 @@ pub fn days_until_iso(iso: str, now_ns: i64) -> i64 {
     if rem > 0 { whole + 1 } else { whole }
 }
 
-@budget(max_heap_allocs: 0)
 pub fn reset_remain_secs(iso: str, now_ns: i64) -> i64 {
     let trimmed = std.text.trim_view(iso)
     if trimmed.len() == 0u64 {
@@ -740,17 +630,76 @@ pub fn reset_remain_label(iso: str, now_ns: i64) -> str {
     "${s}s"
 }
 
-pub fn days_left_pill(days: i64) -> str {
-    if days < 0 {
-        return ""
-    }
-    if days == 1 {
-        return "1 day"
-    }
-    "${days} days"
+// ---- Wire Structs (`@derive(std.Json)`) ----
+
+@derive(std.Json)
+priv struct EmptyRow {}
+
+@derive(std.Json)
+priv struct ShopifyStoreMetaWire {
+    key: Option<str> = .None,
+    title: Option<str> = .None,
 }
 
-// ---- Wire Structs (`@derive(std.Json)`) ----
+@derive(std.Json)
+priv struct ShopifyBarWire {
+    date: Option<str> = .None,
+    value: Option<f64> = .None,
+}
+
+@derive(std.Json)
+priv struct ShopifyPrevWire {
+    revenue: Option<f64> = .None,
+    cos: Option<f64> = .None,
+    sessions: Option<f64> = .None,
+    spend: Option<f64> = .None,
+    cvr: Option<f64> = .None,
+    aov: Option<f64> = .None,
+    orders: Option<f64> = .None,
+    refunds: Option<f64> = .None,
+    grossMargin: Option<f64> = .None,
+}
+
+@derive(std.Json)
+priv struct ShopifyTodayDetailWire {
+    date: Option<str> = .None,
+    revenue: Option<f64> = .None,
+    orders: Option<f64> = .None,
+    sessions: Option<f64> = .None,
+    cos: Option<str> = .None,
+    spend: Option<f64> = .None,
+    cvr: Option<f64> = .None,
+    aov: Option<f64> = .None,
+    grossMargin: Option<f64> = .None,
+    refunds: Option<f64> = .None,
+    prev: Option<ShopifyPrevWire> = .None,
+}
+
+@derive(std.Json)
+priv struct ShopifyPayloadWire {
+    symbol: Option<str> = .None,
+    text: Option<str> = .None,
+    revenue: Option<f64> = .None,
+    orders: Option<f64> = .None,
+    sessions: Option<f64> = .None,
+    cos: Option<str> = .None,
+    spend: Option<f64> = .None,
+    date: Option<str> = .None,
+    cvr: Option<f64> = .None,
+    aov: Option<f64> = .None,
+    grossMargin: Option<f64> = .None,
+    refunds: Option<f64> = .None,
+    prev: Option<ShopifyPrevWire> = .None,
+    bars: Option<Vec<ShopifyBarWire>> = .None,
+    todayDetail: Option<ShopifyTodayDetailWire> = .None,
+}
+
+@derive(std.Json)
+priv struct ShopifyWire {
+    error: Option<str> = .None,
+    stores: Option<Vec<ShopifyStoreMetaWire>> = .None,
+    payloads: Option<std.Map<str, ShopifyPayloadWire>> = .None,
+}
 
 @derive(std.Json)
 priv struct MonitorAppsWire {
@@ -798,7 +747,6 @@ priv struct CloudflareDayWire {
 priv struct CloudflareAccountWire {
     loaded: Option<bool> = .None,
     id: Option<str> = .None,
-    requests: Option<f64> = .None,
     r2Bytes: Option<f64> = .None,
     r2Objects: Option<f64> = .None,
     d1Reads: Option<f64> = .None,
@@ -806,12 +754,12 @@ priv struct CloudflareAccountWire {
     aiFreeNeurons: Option<f64> = .None,
     spendUsd: Option<f64> = .None,
     dailyRequests: Option<Vec<CloudflareDayWire>> = .None,
-    workerRows: Option<Vec<std.json.Value>> = .None,
-    pageRows: Option<Vec<std.json.Value>> = .None,
-    bucketRows: Option<Vec<std.json.Value>> = .None,
-    databaseRows: Option<Vec<std.json.Value>> = .None,
-    namespaceRows: Option<Vec<std.json.Value>> = .None,
-    queueRows: Option<Vec<std.json.Value>> = .None,
+    workerRows: Option<Vec<EmptyRow>> = .None,
+    pageRows: Option<Vec<EmptyRow>> = .None,
+    bucketRows: Option<Vec<EmptyRow>> = .None,
+    databaseRows: Option<Vec<EmptyRow>> = .None,
+    namespaceRows: Option<Vec<EmptyRow>> = .None,
+    queueRows: Option<Vec<EmptyRow>> = .None,
 }
 
 @derive(std.Json)
@@ -861,81 +809,25 @@ priv struct UsageWire {
 
 // ---- JSON Parsers ----
 
-@budget(max_heap_allocs: 0)
 priv fn round_f64_i64(f: f64) -> i64 {
     if !std.f64.is_finite(f) { return 0 }
     (f + (if f >= 0.0 { 0.5 } else { -0.5 })).to_i64()
 }
 
-@budget(max_heap_allocs: 0)
 priv fn opt_f64_to_i64(v: Option<f64>) -> Option<i64> {
     let .Some(f) = v else { return .None }
     if !std.f64.is_finite(f) { return .None }
     .Some(round_f64_i64(f))
 }
 
-@budget(max_heap_allocs: 0)
 priv fn opt_i64_to_f64(v: Option<i64>) -> Option<f64> {
     let .Some(x) = v else { return .None }
     .Some(x.to_f64())
 }
 
-@budget(max_heap_allocs: 0)
-priv fn opt_vec_len(v: Option<Vec<std.json.Value>>) -> i64 {
+priv fn opt_empty_rows_len(v: Option<Vec<EmptyRow>>) -> i64 {
     let .Some(arr) = v else { return 0 }
     arr.len().to_i64()
-}
-
-priv fn json_f64(v: std.json.Value, key: str) -> Option<f64> {
-    let .Some(x) = v.get_view(key) else { return .None }
-    x.as_f64()
-}
-
-priv fn json_i64(v: std.json.Value, key: str) -> Option<i64> {
-    let .Some(x) = v.get_view(key) else { return .None }
-    if x.as_i64() is .Some(n) {
-        return .Some(n)
-    }
-    if x.as_f64() is .Some(f) && std.f64.is_finite(f) {
-        return .Some(round_f64_i64(f))
-    }
-    .None
-}
-
-priv fn json_str(v: std.json.Value, key: str) -> str {
-    let .Some(x) = v.get_view(key) else { return "" }
-    x.as_str() ?? ""
-}
-
-priv fn parse_bars(v: std.json.Value, key: str) -> Vec<ChartPoint> {
-    let out: Vec<ChartPoint> = []
-    let .Some(arr) = v.get_view(key) else { return out }
-    if !arr.is_array() {
-        return out
-    }
-    let n = arr.len()
-    let limit = if n > 400u64 { 400u64 } else { n }
-    for i in 0u64..limit {
-        if arr.at_view(i) is .Some(item) {
-            let d = config.plain_text(json_str(item, "date"), 16u64)
-            let raw_val = json_f64(item, "value") ?? 0.0
-            let val = if !std.f64.is_finite(raw_val) || raw_val < 0.0 { 0.0 } else { raw_val }
-            out.push(ChartPoint { date: d, value: val })
-        }
-    }
-    out
-}
-
-priv fn range_text(bars: [ChartPoint]) -> str {
-    if bars.len() == 0u64 {
-        return ""
-    }
-    let first = format_short_day(bars[0].date)
-    let last = format_short_day(bars[bars.len() - 1u64].date)
-    if first.len() == 0u64 || last.len() == 0u64 {
-        return ""
-    }
-    if first == last { first } else { "${first} – ${last}" }
 }
 
 priv fn effective_monitor_url(monitor_url: str) -> str {
@@ -943,30 +835,30 @@ priv fn effective_monitor_url(monitor_url: str) -> str {
     if clean.len() > 0u64 { clean } else { config.DEFAULT_MONITOR_URL }
 }
 
-priv fn parse_store_payload(key: str, title: str, p: view std.json.Value, monitor_url: str) -> StoreData {
-    let sym = config.plain_text(json_str(p, "symbol"), 4u64)
+priv fn parse_store_payload(key: str, title: str, p: ShopifyPayloadWire, monitor_url: str) -> StoreData {
+    let sym = config.plain_text(p.symbol ?? "", 4u64)
     let symbol = if sym.len() > 0u64 { sym } else { "£" }
-    let bars = parse_bars(p, "bars")
-    let prev_bars: Vec<ChartPoint> = if p.get_view("prevDaily") is .Some(pd) {
-        parse_bars(pd, "revenue")
-    } else {
-        []
-    }
-    let td = if p.get_view("todayDetail") is .Some(v) { v } else { p }
-    let rev_raw = json_f64(td, "revenue") ?? (json_f64(p, "revenue") ?? 0.0)
-    let rev = if std.f64.is_finite(rev_raw) { rev_raw } else { 0.0 }
-    let orders = json_i64(td, "orders") ?? (json_i64(p, "orders") ?? 0)
-    let sessions = json_i64(td, "sessions") ?? 0
-    let cos_raw = config.plain_text(json_str(td, "cos"), 16u64)
-    let cos = if cos_raw.len() > 0u64 { cos_raw } else { "—" }
-    let spend = json_f64(td, "spend")
-    let date_s = json_str(td, "date")
-    let ok = date_s.len() > 0u64 || bars.len() > 0u64 || rev > 0.0 || orders > 0
-    let err = if ok { "" } else {
-        let t = config.plain_text(json_str(p, "text"), 120u64)
-        if t.len() > 0u64 { t } else { "No data" }
+
+    let bars: Vec<ChartPoint> = []
+    if p.bars is .Some(barr) {
+        let n = barr.len()
+        let limit = if n > 400u64 { 400u64 } else { n }
+        for i in 0u64..limit {
+            let d = config.plain_text(barr[i].date ?? "", 16u64)
+            let raw_val = barr[i].value ?? 0.0
+            let val = if !std.f64.is_finite(raw_val) || raw_val < 0.0 { 0.0 } else { raw_val }
+            bars.push(ChartPoint { date: d, value: val })
+        }
     }
 
+    let rev_opt: Option<f64> = p.revenue
+    let ord_opt: Option<f64> = p.orders
+    let sess_opt: Option<f64> = p.sessions
+    let spend: Option<f64> = p.spend
+    let cvr_opt: Option<f64> = p.cvr
+    let aov_opt: Option<f64> = p.aov
+    let gm_opt: Option<f64> = p.grossMargin
+    let ref_opt: Option<f64> = p.refunds
     let prev_rev: Option<f64> = .None
     let prev_cos: Option<f64> = .None
     let prev_sess: Option<f64> = .None
@@ -976,16 +868,57 @@ priv fn parse_store_payload(key: str, title: str, p: view std.json.Value, monito
     let prev_orders: Option<f64> = .None
     let prev_refunds: Option<f64> = .None
     let prev_margin: Option<f64> = .None
-    if td.get_view("prev") is .Some(pv) && pv.is_object() {
-        prev_rev = json_f64(pv, "revenue")
-        prev_cos = json_f64(pv, "cos")
-        prev_sess = json_f64(pv, "sessions")
-        prev_spend = json_f64(pv, "spend")
-        prev_cvr = json_f64(pv, "cvr")
-        prev_aov = json_f64(pv, "aov")
-        prev_orders = json_f64(pv, "orders")
-        prev_refunds = json_f64(pv, "refunds")
-        prev_margin = json_f64(pv, "grossMargin")
+
+    let cos_raw = match p.todayDetail {
+        .Some(td) => config.plain_text(td.cos ?? "", 16u64),
+        .None => config.plain_text(p.cos ?? "", 16u64),
+    }
+    let has_date = match p.todayDetail {
+        .Some(td) => match td.date { .Some(s) => s.len() > 0u64, .None => false },
+        .None => match p.date { .Some(s) => s.len() > 0u64, .None => false },
+    }
+
+    if p.todayDetail is .Some(td) {
+        if td.revenue is .Some(v) { rev_opt = .Some(v) }
+        if td.orders is .Some(v) { ord_opt = .Some(v) }
+        sess_opt = td.sessions
+        spend = td.spend
+        cvr_opt = td.cvr
+        aov_opt = td.aov
+        gm_opt = td.grossMargin
+        ref_opt = td.refunds
+        if td.prev is .Some(pv) {
+            prev_rev = pv.revenue
+            prev_cos = pv.cos
+            prev_sess = pv.sessions
+            prev_spend = pv.spend
+            prev_cvr = pv.cvr
+            prev_aov = pv.aov
+            prev_orders = pv.orders
+            prev_refunds = pv.refunds
+            prev_margin = pv.grossMargin
+        }
+    } else if p.prev is .Some(pv) {
+        prev_rev = pv.revenue
+        prev_cos = pv.cos
+        prev_sess = pv.sessions
+        prev_spend = pv.spend
+        prev_cvr = pv.cvr
+        prev_aov = pv.aov
+        prev_orders = pv.orders
+        prev_refunds = pv.refunds
+        prev_margin = pv.grossMargin
+    }
+
+    let rev_raw = rev_opt ?? 0.0
+    let rev = if std.f64.is_finite(rev_raw) { rev_raw } else { 0.0 }
+    let orders = opt_f64_to_i64(ord_opt) ?? 0
+    let sessions = opt_f64_to_i64(sess_opt) ?? 0
+    let cos = if cos_raw.len() > 0u64 { cos_raw } else { "—" }
+    let ok = has_date || bars.len() > 0u64 || rev > 0.0 || orders > 0
+    let err = if ok { "" } else {
+        let t = config.plain_text(p.text ?? "", 120u64)
+        if t.len() > 0u64 { t } else { "No data" }
     }
 
     let base_url = effective_monitor_url(monitor_url)
@@ -1016,19 +949,19 @@ priv fn parse_store_payload(key: str, title: str, p: view std.json.Value, monito
 
     let cards: Vec<KpiCard> = [
         KpiCard { id: "revenue", label: "Revenue", value: format_revenue(rev, symbol), delta: rev_d.0, compare: rev_cmp, tone: rev_d.1, url: store_url.clone() },
-        KpiCard { id: "cos", label: "Cost of sales", value: cos.clone(), delta: cos_d.0, compare: cos_cmp, tone: cos_d.1, url: store_url.clone() },
+        KpiCard { id: "cos", label: "Cost of sales", value: cos, delta: cos_d.0, compare: cos_cmp, tone: cos_d.1, url: store_url.clone() },
         KpiCard { id: "sessions", label: "Sessions", value: format_commas(sessions), delta: sess_d.0, compare: sess_cmp, tone: sess_d.1, url: store_url.clone() },
         KpiCard { id: "spend", label: "Ad spend", value: format_money_or_dash(spend, symbol), delta: spend_d.0, compare: spend_cmp, tone: spend_d.1, url: store_url.clone() },
     ]
 
-    let cvr_val = match json_f64(td, "cvr") {
+    let cvr_val = match cvr_opt {
         .Some(v) => if std.f64.is_finite(v) { v } else { 0.0 },
         .None => if sessions > 0 && orders > 0 { orders.to_f64() / sessions.to_f64() } else { 0.0 },
     }
     let cvr_d = compute_delta(cvr_val, prev_cvr, false)
     let cvr_cmp = if prev_cvr is .Some(v) { "vs ${format_pct(v)}" } else { "" }
 
-    let aov_val = match json_f64(td, "aov") {
+    let aov_val = match aov_opt {
         .Some(v) => if std.f64.is_finite(v) { v } else { 0.0 },
         .None => if orders > 0 && rev > 0.0 { rev / orders.to_f64() } else { 0.0 },
     }
@@ -1038,14 +971,13 @@ priv fn parse_store_payload(key: str, title: str, p: view std.json.Value, monito
     let ord_d = compute_delta(orders.to_f64(), prev_orders, false)
     let ord_cmp = if prev_orders is .Some(v) { "vs ${format_commas(round_f64_i64(v))}" } else { "" }
 
-    let fourth_card = match json_f64(td, "grossMargin") {
+    let fourth_card = match gm_opt {
         .Some(gm) => {
             let gm_d = compute_delta(gm, prev_margin, false)
             let gm_cmp = if prev_margin is .Some(v) { "vs ${format_pct(v)}" } else { "" }
             KpiCard { id: "margin", label: "Gross margin", value: format_pct(gm), delta: gm_d.0, compare: gm_cmp, tone: gm_d.1, url: store_url.clone() }
         },
         .None => {
-            let ref_opt = json_f64(td, "refunds")
             let ref_val = match ref_opt {
                 .Some(v) => if std.f64.is_finite(v) { v } else { 0.0 },
                 .None => 0.0,
@@ -1063,31 +995,6 @@ priv fn parse_store_payload(key: str, title: str, p: view std.json.Value, monito
         fourth_card,
     ]
 
-    let max_v: f64 = 0.0
-    for bi in 0u64..bars.len() {
-        if bars[bi].value > max_v { max_v = bars[bi].value }
-    }
-    let aligned = weekday_align(bars.clone(), prev_bars.clone())
-    let aligned_prev: Vec<Option<f64>> = []
-    for ai in 0u64..aligned.len() {
-        if aligned[ai].value is .Some(pv) {
-            aligned_prev.push(.Some(pv))
-            if pv > max_v { max_v = pv }
-        } else {
-            aligned_prev.push(.None)
-        }
-    }
-    let chart_top = nice_ceil(max_v, 4)
-
-    let cur_sum_opt = series_sum(bars.view_of())
-    let cur_sum = cur_sum_opt ?? 0.0
-    let prev_sum = series_sum(prev_bars.view_of())
-    let ch = compute_delta(cur_sum, prev_sum, false)
-    let chart_hero = if cur_sum_opt is .Some(v) { format_revenue(v, symbol) } else { "—" }
-    let chart_compare = if prev_sum is .Some(v) { "vs ${format_revenue(v, symbol)}" } else { "" }
-    let r_cur = range_text(bars.view_of())
-    let r_prev = range_text(prev_bars.view_of())
-
     StoreData {
         key: key.clone(),
         title: title.clone(),
@@ -1095,23 +1002,10 @@ priv fn parse_store_payload(key: str, title: str, p: view std.json.Value, monito
         error: err,
         symbol,
         orders_today: if orders < 0 { 0 } else { orders },
-        revenue_today: rev,
-        sessions_today: if sessions < 0 { 0 } else { sessions },
-        cos_today: cos,
-        spend_today: spend,
         url: store_url,
         cards,
         extra_cards,
         bars,
-        prev_bars,
-        aligned_prev,
-        chart_top,
-        chart_hero,
-        chart_compare,
-        chart_delta: ch.0,
-        chart_tone: ch.1,
-        range_cur: r_cur,
-        range_prev: r_prev,
     }
 }
 
@@ -1121,64 +1015,43 @@ pub fn parse_shopify_snapshot_with_url(raw: str, monitor_url: str) -> ShopifySna
     if trimmed.len() == 0u64 {
         return empty
     }
-    let doc = try {
-        std.json.Value.parse(trimmed)?
+    let wire = try {
+        std.json.decode<ShopifyWire>(trimmed)?
     } catch {
         std.json.Bad { .. } => return ShopifySnapshot { stores: [], error: "Invalid Shopify JSON" },
     }
-    if !doc.is_object() {
-        return empty
-    }
-    let top_err = config.plain_text(json_str(doc, "error"), 180u64)
+    let top_err = config.plain_text(wire.error ?? "", 180u64)
     let stores_out: Vec<StoreData> = []
-    let .Some(arr) = doc.get_view("stores") else {
+    let .Some(arr) = wire.stores else {
         return ShopifySnapshot { stores: [], error: top_err }
     }
-    if !arr.is_array() {
-        return ShopifySnapshot { stores: [], error: top_err }
-    }
-    let payloads = doc.get_view("payloads")
     let n = arr.len()
     let limit = if n > 16u64 { 16u64 } else { n }
     for i in 0u64..limit {
-        if arr.at_view(i) is .Some(entry) {
-            let key = config.plain_text(json_str(entry, "key"), 64u64)
-            if config.store_key_ok(key) {
-                let t = config.plain_text(json_str(entry, "title"), 80u64)
-                let title = if t.len() > 0u64 { t } else { key.clone() }
-                let found_payload: Option<view std.json.Value> = if payloads is .Some(pm) {
-                    pm.get_view(key)
-                } else {
-                    .None
-                }
-                if found_payload is .Some(pv) {
+        let key = config.plain_text(arr[i].key ?? "", 64u64)
+        if config.store_key_ok(key) {
+            let t = config.plain_text(arr[i].title ?? "", 80u64)
+            let title = if t.len() > 0u64 { t } else { key.clone() }
+            let found = false
+            if wire.payloads is .Some(pm) {
+                if pm.get_view_str(key) is .Some(pv) {
                     stores_out.push(parse_store_payload(key, title, pv, monitor_url))
-                } else {
-                    stores_out.push(StoreData {
-                        key,
-                        title,
-                        ok: false,
-                        error: "No data",
-                        symbol: "£",
-                        orders_today: 0,
-                        revenue_today: 0.0,
-                        sessions_today: 0,
-                        cos_today: "—",
-                        spend_today: .None,
-                        url: "",
-                        cards: [],
-                        bars: [],
-                        prev_bars: [],
-                        aligned_prev: [],
-                        chart_top: 4.0,
-                        chart_hero: "—",
-                        chart_compare: "",
-                        chart_delta: "",
-                        chart_tone: 0i8,
-                        range_cur: "",
-                        range_prev: "",
-                    })
+                    found = true
                 }
+            }
+            if !found {
+                stores_out.push(StoreData {
+                    key,
+                    title,
+                    ok: false,
+                    error: "No data",
+                    symbol: "£",
+                    orders_today: 0,
+                    url: "",
+                    cards: [],
+                    extra_cards: [],
+                    bars: [],
+                })
             }
         }
     }
@@ -1300,13 +1173,42 @@ pub fn parse_monitor_snapshot_with_url(raw: str, monitor_url: str) -> MonitorSna
     }
 }
 
+pub fn is_valid_cf_account_id(s: str) -> bool {
+    if s.len() != 32u64 {
+        return false
+    }
+    for i in 0u64..32u64 {
+        let b = s.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 70u8)
+            || (b >= 97u8 && b <= 102u8)
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn make_neurons_card(ok: bool, account_id: str, ai_neurons: i64, ai_free_neurons: i64) -> KpiCard {
+    KpiCard {
+        id: "neurons",
+        label: "Neurons",
+        value: if ok { format_compact_count(ai_neurons) } else { "—" },
+        delta: "",
+        compare: if ok { "of ${format_compact_count(ai_free_neurons)} free" } else { "" },
+        tone: if ok && ai_free_neurons > 0 && ai_neurons >= ai_free_neurons { -1i8 } else { 0i8 },
+        url: cf_dash_url(account_id, "ai/workers-ai"),
+    }
+}
+
 pub fn parse_cloudflare_snapshot(raw: str) -> CloudflareSnapshot {
     let empty = CloudflareSnapshot {
-        ok: false, account_id: "", zone_requests: 0, worker_requests: 0,
+        ok: false, account_id: "", zone_requests: 0,
         r2_bytes: 0, r2_objects: 0, d1_reads: 0, ai_neurons: 0, ai_free_neurons: 10000,
         spend_usd: 0.0, workers: 0, pages: 0, buckets: 0,
         databases: 0, namespaces: 0, queues: 0,
         daily_bars: [], daily_dates: [],
+        neurons_card: make_neurons_card(false, "", 0, 10000),
     }
     let trimmed = std.text.trim_view(raw)
     if trimmed.len() == 0u64 {
@@ -1332,6 +1234,8 @@ pub fn parse_cloudflare_snapshot(raw: str) -> CloudflareSnapshot {
     }
     let raw_neurons = opt_f64_to_i64(acc.aiNeurons) ?? 0
     let raw_free = opt_f64_to_i64(acc.aiFreeNeurons) ?? 10000
+    let clean_neurons = if raw_neurons < 0 { 0 } else { raw_neurons }
+    let clean_free = if raw_free < 0 { 0 } else { raw_free }
     let raw_spend = acc.spendUsd ?? 0.0
     let daily_bars: Vec<f64> = []
     let daily_dates: Vec<str> = []
@@ -1346,25 +1250,28 @@ pub fn parse_cloudflare_snapshot(raw: str) -> CloudflareSnapshot {
             }
         }
     }
+    let raw_acct = config.plain_text(acc.id ?? "", 64u64)
+    let account_id = if is_valid_cf_account_id(raw_acct) { raw_acct } else { "" }
+    let neurons_card = make_neurons_card(true, account_id, clean_neurons, clean_free)
     CloudflareSnapshot {
         ok: true,
-        account_id: config.plain_text(acc.id ?? "", 64u64),
+        account_id,
         zone_requests: z_reqs,
-        worker_requests: opt_f64_to_i64(acc.requests) ?? 0,
         r2_bytes: opt_f64_to_i64(acc.r2Bytes) ?? 0,
         r2_objects: opt_f64_to_i64(acc.r2Objects) ?? 0,
         d1_reads: opt_f64_to_i64(acc.d1Reads) ?? 0,
-        ai_neurons: if raw_neurons < 0 { 0 } else { raw_neurons },
-        ai_free_neurons: if raw_free < 0 { 0 } else { raw_free },
+        ai_neurons: clean_neurons,
+        ai_free_neurons: clean_free,
         spend_usd: if std.f64.is_finite(raw_spend) { raw_spend } else { 0.0 },
-        workers: opt_vec_len(acc.workerRows),
-        pages: opt_vec_len(acc.pageRows),
-        buckets: opt_vec_len(acc.bucketRows),
-        databases: opt_vec_len(acc.databaseRows),
-        namespaces: opt_vec_len(acc.namespaceRows),
-        queues: opt_vec_len(acc.queueRows),
+        workers: opt_empty_rows_len(acc.workerRows),
+        pages: opt_empty_rows_len(acc.pageRows),
+        buckets: opt_empty_rows_len(acc.bucketRows),
+        databases: opt_empty_rows_len(acc.databaseRows),
+        namespaces: opt_empty_rows_len(acc.namespaceRows),
+        queues: opt_empty_rows_len(acc.queueRows),
         daily_bars,
         daily_dates,
+        neurons_card,
     }
 }
 
@@ -1520,7 +1427,8 @@ priv fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
     try {
         .Some(std.sys.Fs.read_text(path)?)
     } catch {
-        _ => .None,
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
     }
 }
 
@@ -1550,7 +1458,6 @@ pub fn empty_state(pal: DashPalette) -> DashTuiState {
             ok: false,
             account_id: "",
             zone_requests: 0,
-            worker_requests: 0,
             r2_bytes: 0,
             r2_objects: 0,
             d1_reads: 0,
@@ -1565,6 +1472,7 @@ pub fn empty_state(pal: DashPalette) -> DashTuiState {
             queues: 0,
             daily_bars: [],
             daily_dates: [],
+            neurons_card: make_neurons_card(false, "", 0, 10000),
         },
         usage: UsageSnapshot {
             ok: false,
@@ -1589,17 +1497,18 @@ pub fn empty_state(pal: DashPalette) -> DashTuiState {
         raw_usage: "",
         focused_section: SECTION_STORE_0,
         store_offset: 0u8,
+        prev_store_offset: 0u8,
         solo_store: UNFOCUSED_STORE,
         scroll_y: 0u32,
         refreshing: false,
+        help_open: false,
         status_text: "cached",
         now_ns: 0,
         last_refresh_ns: 0,
-        ui_rev: 1u64,
     }
 }
 
-pub fn load_cached_state(p: config.Paths, cfg: config.ShopifyConfig) -> DashTuiState needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn load_cached_state(move p: config.Paths, move cfg: config.ShopifyConfig) -> DashTuiState needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let pal = palette_from_theme(theme.load_live_with_looks(p.theme_dir, p.state_dir, p.config_dir))
     let mon_url = config.load_monitor_url()
     let shop_raw = read_optional(shopify_cache_path(p, cfg.api_url)) ?? ""
@@ -1615,8 +1524,8 @@ pub fn load_cached_state(p: config.Paths, cfg: config.ShopifyConfig) -> DashTuiS
     let has_data = shop.stores.len() > 0u64 || mon.ok || cf.ok || usage.ok
 
     DashTuiState {
-        paths: p.clone(),
-        cfg: cfg.clone(),
+        paths: move p,
+        cfg: move cfg,
         monitor_url: mon_url,
         pal,
         shopify: shop,
@@ -1629,13 +1538,14 @@ pub fn load_cached_state(p: config.Paths, cfg: config.ShopifyConfig) -> DashTuiS
         raw_usage: usage_raw,
         focused_section: SECTION_STORE_0,
         store_offset: 0u8,
+        prev_store_offset: 0u8,
         solo_store: UNFOCUSED_STORE,
         scroll_y: 0u32,
         refreshing: false,
+        help_open: false,
         status_text: if has_data { "live" } else { "loading…" },
         now_ns,
         last_refresh_ns: 0,
-        ui_rev: 1u64,
     }
 }
 
@@ -1643,7 +1553,6 @@ pub fn reload_theme(mut s: DashTuiState) -> bool needs { std.sys.Fs } {
     let next = palette_from_theme(theme.load_live_with_looks(s.paths.theme_dir, s.paths.state_dir, s.paths.config_dir))
     if next != s.pal {
         s.pal = next
-        s.ui_rev = s.ui_rev.wrapping_add(1u64)
         return true
     }
     false
@@ -1656,7 +1565,7 @@ pub fn reload_caches(mut s: DashTuiState) -> bool needs { std.sys.Fs, std.sys.Cl
     let shop_raw = read_optional(shopify_cache_path(s.paths, s.cfg.api_url)) ?? ""
     if shop_raw.len() > 0u64 && shop_raw != s.raw_shop {
         let parsed = parse_shopify_snapshot_with_url(shop_raw, s.monitor_url)
-        if parsed.stores.len() > 0u64 || parsed.error.len() > 0u64 {
+        if parsed.stores.len() > 0u64 || (parsed.error.len() > 0u64 && s.shopify.stores.len() == 0u64) {
             s.shopify = parsed
             s.raw_shop = shop_raw
             changed = true
@@ -1696,20 +1605,26 @@ pub fn reload_caches(mut s: DashTuiState) -> bool needs { std.sys.Fs, std.sys.Cl
     let n = s.shopify.stores.len()
     if n == 0u64 {
         s.store_offset = 0u8
+        s.prev_store_offset = 0u8
         s.solo_store = UNFOCUSED_STORE
     } else {
         if s.store_offset.to_u64() >= n {
             s.store_offset = 0u8
         }
+        if s.prev_store_offset.to_u64() >= n {
+            s.prev_store_offset = 0u8
+        }
         if s.solo_store != UNFOCUSED_STORE && s.solo_store.to_u64() >= n {
             s.solo_store = UNFOCUSED_STORE
         }
+    }
+    if s.focused_section == SECTION_STORE_1 && visible_store_indices(s).1.is_none() {
+        s.focused_section = SECTION_STORE_0
     }
 
     if changed {
         s.refreshing = false
         s.status_text = "live"
-        s.ui_rev = s.ui_rev.wrapping_add(1u64)
     }
     changed
 }
@@ -1723,10 +1638,11 @@ pub fn trigger_refresh_scripts(paths: config.Paths, force: bool) needs { std.sys
     let cf_script = "${paths.evoshell_root}/modules/cloudflare/bin/cloudflare-status"
     let usage_script = "${paths.evoshell_root}/modules/grok/bin/cursor-usage"
     let cf_arg = if force { "--fresh" } else { "status" }
+    let lock_dir = if paths.cache_dir.len() > 0u64 { paths.cache_dir.clone() } else { "/tmp" }
     let cmd = if force {
-        "bash \"$1\" refresh >/dev/null 2>&1 & bash \"$2\" refresh >/dev/null 2>&1 & bash \"$3\" \"$5\" >/dev/null 2>&1 & bash \"$4\" --force >/dev/null 2>&1 &"
+        "mkdir -p \"$6\" 2>/dev/null || true; flock -n \"$6/evodash-shopify.lock\" bash \"$1\" refresh >/dev/null 2>&1 & flock -n \"$6/evodash-monitor.lock\" bash \"$2\" refresh >/dev/null 2>&1 & flock -n \"$6/evodash-cloudflare.lock\" bash \"$3\" \"$5\" >/dev/null 2>&1 & flock -n \"$6/evodash-usage.lock\" bash \"$4\" --force >/dev/null 2>&1 &"
     } else {
-        "bash \"$1\" refresh >/dev/null 2>&1 & bash \"$2\" refresh >/dev/null 2>&1 & bash \"$3\" \"$5\" >/dev/null 2>&1 & bash \"$4\" >/dev/null 2>&1 &"
+        "mkdir -p \"$6\" 2>/dev/null || true; flock -n \"$6/evodash-shopify.lock\" bash \"$1\" refresh >/dev/null 2>&1 & flock -n \"$6/evodash-monitor.lock\" bash \"$2\" refresh >/dev/null 2>&1 & flock -n \"$6/evodash-cloudflare.lock\" bash \"$3\" \"$5\" >/dev/null 2>&1 & flock -n \"$6/evodash-usage.lock\" bash \"$4\" >/dev/null 2>&1 &"
     }
     proc.spawn_detached("bash", [
         "-c",
@@ -1737,6 +1653,7 @@ pub fn trigger_refresh_scripts(paths: config.Paths, force: bool) needs { std.sys
         cf_script,
         usage_script,
         cf_arg,
+        lock_dir,
     ])
 }
 
@@ -1751,7 +1668,6 @@ pub fn monitor_base_url(s: DashTuiState) -> str {
     effective_monitor_url(s.monitor_url)
 }
 
-@budget(max_heap_allocs: 0)
 pub fn visible_store_indices(s: DashTuiState) -> (Option<u64>, Option<u64>) {
     let n = s.shopify.stores.len()
     if n == 0u64 {
@@ -1769,7 +1685,7 @@ pub fn visible_store_indices(s: DashTuiState) -> (Option<u64>, Option<u64>) {
 }
 
 pub fn cf_dash_url(account_id: str, path: str) -> str {
-    if account_id.len() > 0u64 {
+    if is_valid_cf_account_id(account_id) {
         if path.len() > 0u64 {
             "https://dash.cloudflare.com/${account_id}/${path}"
         } else {

@@ -1,0 +1,1068 @@
+namespace evogithub
+
+// ---- Visual Helpers (matching evodash & evotop TUI polish) ----
+
+priv fn subtle_divider_color(pal: GhPalette) -> tui.Color {
+    tui.Color.tint(pal.bg, pal.fg, 44u8)
+}
+
+priv fn muted_text_color(pal: GhPalette) -> tui.Color {
+    tui.Color.tint(pal.muted, pal.fg, 32u8)
+}
+
+priv fn faint_sep_color(pal: GhPalette) -> tui.Color {
+    tui.Color.tint(pal.bg, pal.fg, 76u8)
+}
+
+priv fn hover_row_bg(pal: GhPalette) -> tui.Color {
+    tui.Color.tint(pal.bg, pal.fg, 20u8)
+}
+
+priv fn selected_row_bg(pal: GhPalette) -> tui.Color {
+    tui.Color.tint(pal.bg, pal.blue, 28u8)
+}
+
+priv fn chip_bg(pal: GhPalette, hue: tui.Color) -> tui.Color {
+    tui.Color.tint(pal.bg, hue, 36u8)
+}
+
+priv fn chip_hover_bg(pal: GhPalette, hue: tui.Color) -> tui.Color {
+    tui.Color.tint(pal.bg, hue, 72u8)
+}
+
+// ---- Section 1: Header / Activity (`¹@sebday`) ----
+
+priv fn draw_kpi_pair(
+    mut v: tui.View<Msg>,
+    label: str,
+    val: str,
+    val_col: tui.Color,
+    muted: tui.Color,
+    bg: tui.Color,
+) {
+    v.rich(tui.TextOptions { background: bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
+        v.span("${label} ", tui.Style { foreground: muted, background: bg })
+        v.span(val, tui.Style { foreground: val_col, background: bg, bold: true })
+    }
+}
+
+priv fn draw_kpi_strip(mut v: tui.View<Msg>, s: GhTuiState, inner_w: u16) {
+    let pal = s.pal
+    let muted = muted_text_color(pal)
+    let act_hue = activity_border_hue(pal)
+    let arrow_c = section_title_color(act_hue, s.focused_section == SECTION_ACTIVITY, pal)
+    let bg = tui.Color.default()
+
+    let dirty_n = total_dirty_count(s)
+    let ahead_n = total_ahead_count(s)
+    let today_s = format_commas(s.gh.today)
+    let tot30_s = format_commas(s.gh.total_30)
+    let streak_s = "${s.gh.streak}d"
+    let dirty_s = format_commas(dirty_n)
+    let ahead_s = format_commas(ahead_n)
+
+    let dirty_col = if dirty_n > 0 { pal.urgent } else { pal.green }
+    let ahead_col = if ahead_n > 0 { pal.blue } else { muted }
+    let streak_col = if s.gh.streak > 0 { pal.green } else { muted }
+
+    let full_w = 2u64
+        + 6u64 + std.text.str_width(today_s) + 2u64
+        + 4u64 + std.text.str_width(tot30_s) + 2u64
+        + 7u64 + std.text.str_width(streak_s) + 2u64
+        + 6u64 + std.text.str_width(dirty_s) + 2u64
+        + 6u64 + std.text.str_width(ahead_s)
+
+    if inner_w.to_u64() >= full_w {
+        v.row_keyed("kpi_row", tui.Box {
+            background: pal.bg,
+            width: .Fill,
+            height: .Fixed { cells: 1u16 },
+            justify: .SpaceBetween,
+        }) { mut v =>
+            v.rich(tui.TextOptions { background: bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
+                v.span("▸ ", tui.Style { foreground: arrow_c, background: bg, bold: true })
+                v.span("Today ", tui.Style { foreground: muted, background: bg })
+                v.span(today_s, tui.Style { foreground: pal.fg, background: bg, bold: true })
+            }
+            draw_kpi_pair(mut v, "30d", tot30_s, pal.cyan, muted, bg)
+            draw_kpi_pair(mut v, "Streak", streak_s, streak_col, muted, bg)
+            draw_kpi_pair(mut v, "Dirty", dirty_s, dirty_col, muted, bg)
+            draw_kpi_pair(mut v, "Ahead", ahead_s, ahead_col, muted, bg)
+        }
+    } else if inner_w >= 34u16 {
+        // Two crisp compact rows when terminal is very narrow.
+        v.col_keyed("kpi_rows", tui.Box { background: pal.bg, width: .Fill, height: .Hug }) { mut v =>
+            v.row(tui.Box { background: pal.bg, width: .Fill, height: .Fixed { cells: 1u16 }, justify: .SpaceBetween }) { mut v =>
+                v.rich(tui.TextOptions { background: bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
+                    v.span("▸ ", tui.Style { foreground: arrow_c, background: bg, bold: true })
+                    v.span("Today ", tui.Style { foreground: muted, background: bg })
+                    v.span(today_s, tui.Style { foreground: pal.fg, background: bg, bold: true })
+                }
+                draw_kpi_pair(mut v, "30d", tot30_s, pal.cyan, muted, bg)
+                draw_kpi_pair(mut v, "Streak", streak_s, streak_col, muted, bg)
+            }
+            v.row(tui.Box { background: pal.bg, width: .Fill, height: .Fixed { cells: 1u16 }, justify: .SpaceBetween }) { mut v =>
+                draw_kpi_pair(mut v, "Dirty", dirty_s, dirty_col, muted, bg)
+                draw_kpi_pair(mut v, "Ahead", ahead_s, ahead_col, muted, bg)
+            }
+        }
+    } else {
+        v.rich(tui.TextOptions { background: bg, width: .Fill, height: .Fixed { cells: 1u16 } }) { mut v =>
+            v.span("▸ ", tui.Style { foreground: arrow_c, background: bg, bold: true })
+            v.span("${today_s} · ${tot30_s} · ${streak_s}", tui.Style { foreground: pal.fg, background: bg, bold: true })
+        }
+    }
+}
+
+priv fn draw_heatmap_strip(mut v: tui.View<Msg>, s: GhTuiState, inner_w: u16) {
+    let pal = s.pal
+    let muted = muted_text_color(pal)
+    let cn = s.gh.cells.len()
+    if cn == 0u64 {
+        let msg = if s.gh.error.len() > 0u64 {
+            s.gh.error
+        } else if s.refreshing {
+            "Loading 30-day contribution activity…"
+        } else {
+            "No contribution data cached — press r to refresh"
+        }
+        v.text(msg, tui.TextOptions { foreground: muted, background: pal.bg, width: .Fill })
+        return
+    }
+
+    let iw = inner_w.to_u64()
+    let use_2col = iw >= cn * 2u64
+    let cell_w: u16 = if use_2col { 2u16 } else { 1u16 }
+    let use_gap: u8 = if use_2col && iw >= cn * 3u64 { 1u8 } else { 0u8 }
+    let visible_n: u64 = if use_2col {
+        cn
+    } else if iw >= cn {
+        cn
+    } else if iw > 0u64 {
+        iw
+    } else {
+        1u64
+    }
+    let start_i = if cn > visible_n { cn - visible_n } else { 0u64 }
+
+    v.row_keyed("heatmap_row", tui.Box {
+        background: pal.bg,
+        width: .Fill,
+        height: .Fixed { cells: 1u16 },
+        justify: .Center,
+        gap: use_gap,
+    }) { mut v =>
+        let ci = start_i
+        while ci < cn {
+            let cell = s.gh.cells[ci]
+            let is_sel = ci == s.selected_day
+            let fg_col = heatmap_level_color(cell.level, pal)
+            let cell_bg = if is_sel {
+                tui.Color.tint(pal.bg, fg_col, 72u8)
+            } else {
+                pal.bg
+            }
+            let hover_bg = tui.Color.tint(pal.bg, fg_col, 56u8)
+            let glyph = if use_2col {
+                if is_sel { "█ " } else { "■ " }
+            } else {
+                if is_sel { "█" } else { "■" }
+            }
+            let draw_fg = if is_sel {
+                tui.Color.tint(fg_col, pal.fg, 64u8)
+            } else {
+                fg_col
+            }
+            v.box_keyed("hm_${ci}", tui.Box {
+                background: cell_bg,
+                hover_background: hover_bg,
+                width: .Fixed { cells: cell_w },
+                height: .Fixed { cells: 1u16 },
+            }) { mut v =>
+                v.on_hover(Msg.SelectDay { idx: ci })
+                v.on_click(Msg.SelectDay { idx: ci })
+                v.text(glyph, tui.TextOptions {
+                    foreground: draw_fg,
+                    background: tui.Color.default(),
+                    width: .Fixed { cells: cell_w },
+                    bold: is_sel,
+                    underline: is_sel,
+                })
+            }
+            ci += 1u64
+        }
+    }
+}
+
+priv fn draw_day_readout(mut v: tui.View<Msg>, s: GhTuiState, inner_w: u16) {
+    let pal = s.pal
+    let muted = muted_text_color(pal)
+    let bg = tui.Color.default()
+    let cn = s.gh.cells.len()
+    if cn == 0u64 {
+        return
+    }
+    let idx = if s.selected_day < cn { s.selected_day } else { cn - 1u64 }
+    let cell = s.gh.cells[idx]
+    let swatch_col = heatmap_level_color(cell.level, pal)
+    let readout = format_day_readout(cell)
+    let show_legend = inner_w >= 52u16
+    let max_left: u64 = if show_legend {
+        if inner_w > 19u16 { (inner_w - 19u16).to_u64() } else { 16u64 }
+    } else if inner_w > 4u16 {
+        (inner_w - 4u16).to_u64()
+    } else {
+        10u64
+    }
+    let left_txt = truncate_width(readout, max_left)
+
+    v.row_keyed("day_readout", tui.Box {
+        background: pal.bg,
+        width: .Fill,
+        height: .Fixed { cells: 1u16 },
+        justify: .SpaceBetween,
+    }) { mut v =>
+        v.rich(tui.TextOptions { background: bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
+            v.span("▸ ", tui.Style { foreground: swatch_col, background: bg, bold: true })
+            v.span("■ ", tui.Style { foreground: swatch_col, background: bg })
+            v.span(left_txt, tui.Style { foreground: pal.fg, background: bg })
+        }
+        if show_legend {
+            v.rich(tui.TextOptions { background: bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
+                v.span("Less ", tui.Style { foreground: muted, background: bg })
+                v.span("■", tui.Style { foreground: heatmap_level_color(0u8, pal), background: bg })
+                v.span("■", tui.Style { foreground: heatmap_level_color(1u8, pal), background: bg })
+                v.span("■", tui.Style { foreground: heatmap_level_color(2u8, pal), background: bg })
+                v.span("■", tui.Style { foreground: heatmap_level_color(3u8, pal), background: bg })
+                v.span("■", tui.Style { foreground: heatmap_level_color(4u8, pal), background: bg })
+                v.span(" More", tui.Style { foreground: muted, background: bg })
+            }
+        }
+    }
+}
+
+priv fn draw_activity_panel(mut v: tui.View<Msg>, s: GhTuiState, cols: u16) {
+    let pal = s.pal
+    let focused = s.focused_section == SECTION_ACTIVITY
+    let act_hue = activity_border_hue(pal)
+    let inner_w: u16 = if cols > 4u16 { cols - 4u16 } else { 20u16 }
+
+    v.col_keyed("activity_panel", tui.Box {
+        background: pal.bg,
+        border: .Rounded,
+        border_color: section_border_color(act_hue, focused, pal),
+        padding: tui.Insets.x(1u8),
+        width: .Fill,
+        height: .Hug,
+    }) { mut v =>
+        draw_kpi_strip(mut v, s, inner_w)
+        v.divider(tui.DividerOptions { foreground: subtle_divider_color(pal), background: pal.bg })
+        draw_heatmap_strip(mut v, s, inner_w)
+        draw_day_readout(mut v, s, inner_w)
+    }
+}
+
+// ---- Section 2: Repositories (`²Repositories`) ----
+
+priv fn draw_action_chip(
+    mut v: tui.View<Msg>,
+    key: str,
+    label: str,
+    hue: tui.Color,
+    move msg: Msg,
+    pal: GhPalette,
+) {
+    let cbg = chip_bg(pal, hue)
+    let chbg = chip_hover_bg(pal, hue)
+    let w = std.text.str_width(label).to_u16()
+    v.box_keyed(key, tui.Box {
+        background: cbg,
+        hover_background: chbg,
+        width: .Fixed { cells: w },
+        height: .Fixed { cells: 1u16 },
+    }) { mut v =>
+        v.on_click(move msg)
+        v.text(label, tui.TextOptions {
+            foreground: hue,
+            background: tui.Color.default(),
+            width: .Fixed { cells: w },
+            bold: true,
+        })
+    }
+}
+
+priv fn draw_spinner_chip(
+    mut v: tui.View<Msg>,
+    key: str,
+    label: str,
+    tick: u64,
+    hue: tui.Color,
+    pal: GhPalette,
+) {
+    let frame = spinner_frame(tick)
+    let txt = "${frame} ${label}"
+    let w = std.text.str_width(txt).to_u16()
+    let cbg = chip_bg(pal, hue)
+    v.box_keyed(key, tui.Box {
+        background: cbg,
+        width: .Fixed { cells: w },
+        height: .Fixed { cells: 1u16 },
+    }) { mut v =>
+        v.text(txt, tui.TextOptions {
+            foreground: hue,
+            background: tui.Color.default(),
+            width: .Fixed { cells: w },
+            bold: true,
+        })
+    }
+}
+
+priv fn draw_repo_row(
+    mut v: tui.View<Msg>,
+    idx: u64,
+    repo: RepoEntry,
+    s: GhTuiState,
+    inner_w: u16,
+    row_h: u16,
+) {
+    let pal = s.pal
+    let muted = muted_text_color(pal)
+    let is_sel = idx == s.selected_repo
+    let is_committing = repo.path.len() > 0u64 && str_vec_contains(s.committing, repo.path)
+    let is_pushing = repo.path.len() > 0u64 && str_vec_contains(s.pushing, repo.path)
+    let row_bg = if is_sel { selected_row_bg(pal) } else { pal.bg }
+    let hbg = if is_sel { row_bg } else { hover_row_bg(pal) }
+    let cell_bg = tui.Color.default()
+
+    let dirty_txt = if repo.dirty_count > 0 { "●${repo.dirty_count}" } else { "" }
+    let ahead_txt = if repo.unpushed > 0 { "↑${repo.unpushed}" } else { "" }
+    let behind_txt = if repo.behind > 0 { "↓${repo.behind}" } else { "" }
+
+    let badges_w: u64 = (if dirty_txt.len() > 0u64 { std.text.str_width(dirty_txt) + 1u64 } else { 0u64 })
+        + (if ahead_txt.len() > 0u64 { std.text.str_width(ahead_txt) + 1u64 } else { 0u64 })
+        + (if behind_txt.len() > 0u64 { std.text.str_width(behind_txt) + 1u64 } else { 0u64 })
+
+    let iw = inner_w.to_u64()
+    let branch_max: u64 = if iw >= 56u64 { 16u64 } else if iw >= 42u64 { 12u64 } else { 8u64 }
+    let branch_s = if repo.branch.len() > 0u64 { truncate_width(repo.branch, branch_max) } else { "" }
+    let branch_w: u64 = if branch_s.len() > 0u64 { std.text.str_width(branch_s) + 2u64 } else { 0u64 }
+
+    let line1_reserve = 2u64 + branch_w + badges_w + 1u64
+    let name_max: u64 = if iw > line1_reserve + 6u64 { iw - line1_reserve } else { 10u64 }
+    let name_s = truncate_width(repo.name, name_max)
+
+    if row_h <= 1u16 {
+        // Ultra-compact single-row layout for tiny terminals (height < 18).
+        let show_commit = is_committing || repo.dirty_count > 0
+        let show_push = is_pushing || repo.unpushed > 0
+        let chips_w: u64 = (if is_committing { 5u64 } else if show_commit { 3u64 } else { 0u64 })
+            + (if is_pushing { 5u64 } else if show_push { 3u64 } else { 0u64 })
+        let n_lim: u64 = if iw > badges_w + chips_w + 6u64 { iw - badges_w - chips_w - 4u64 } else { 8u64 }
+        let short_name = truncate_width(repo.name, n_lim)
+
+        v.row_keyed("repo_${idx}", tui.Box {
+            background: row_bg,
+            hover_background: hbg,
+            width: .Fill,
+            height: .Fixed { cells: 1u16 },
+            justify: .SpaceBetween,
+            gap: 1u8,
+        }) { mut v =>
+            v.on_click(Msg.SelectRepo { idx })
+            v.rich(tui.TextOptions { background: cell_bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
+                v.span(if is_sel { "▸ " } else { "  " }, tui.Style { foreground: pal.blue, background: cell_bg, bold: true })
+                v.span(short_name, tui.Style { foreground: pal.fg, background: cell_bg, bold: is_sel })
+            }
+            v.row(tui.Box { background: cell_bg, width: .Hug, height: .Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
+                if dirty_txt.len() > 0u64 {
+                    v.text(dirty_txt, tui.TextOptions { foreground: pal.urgent, background: cell_bg, bold: true })
+                }
+                if ahead_txt.len() > 0u64 {
+                    v.text(ahead_txt, tui.TextOptions { foreground: pal.blue, background: cell_bg, bold: true })
+                }
+                if is_committing {
+                    draw_spinner_chip(mut v, "sp_c_${idx}", "c", s.spinner_tick, pal.urgent, pal)
+                } else if repo.dirty_count > 0 && repo.path.len() > 0u64 {
+                    draw_action_chip(mut v, "btn_c_${idx}", "[c]", pal.urgent, Msg.CommitRepo { path: repo.path.clone() }, pal)
+                }
+                if is_pushing {
+                    draw_spinner_chip(mut v, "sp_p_${idx}", "p", s.spinner_tick, pal.blue, pal)
+                } else if repo.unpushed > 0 && repo.path.len() > 0u64 {
+                    draw_action_chip(mut v, "btn_p_${idx}", "[p]", pal.blue, Msg.PushRepo { path: repo.path.clone() }, pal)
+                }
+            }
+        }
+        return
+    }
+
+    // Standard rich 2-row repo item (clean at 64x26 and scales beautifully at wider sizes).
+    let show_commit = is_committing || (repo.dirty_count > 0 && repo.path.len() > 0u64)
+    let show_push = is_pushing || (repo.unpushed > 0 && repo.path.len() > 0u64)
+    let commit_w: u64 = if is_committing { 12u64 } else if show_commit { 8u64 } else { 0u64 }
+    let push_w: u64 = if is_pushing { 9u64 } else if show_push { 6u64 } else { 0u64 }
+    let action_gap: u64 = if show_commit && show_push { 1u64 } else { 0u64 }
+    let actions_w = commit_w + push_w + action_gap
+
+    let sub_base = shorten_home_path(repo.path, s.paths.home)
+    let sub_raw = if iw >= 82u64 && repo.last_commit.len() > 0u64 {
+        "${sub_base} · ${repo.last_commit}"
+    } else if sub_base.len() > 0u64 {
+        sub_base
+    } else {
+        repo.last_commit.clone()
+    }
+    let sub_reserve = 3u64 + actions_w
+    let sub_max: u64 = if iw > sub_reserve + 6u64 { iw - sub_reserve } else { 8u64 }
+    let sub_s = truncate_width(sub_raw, sub_max)
+
+    v.col_keyed("repo_${idx}", tui.Box {
+        background: row_bg,
+        hover_background: hbg,
+        width: .Fill,
+        height: .Fixed { cells: 2u16 },
+    }) { mut v =>
+        v.on_click(Msg.SelectRepo { idx })
+        // Row 1: selector + repo name + branch on left, dirty/ahead/behind counters on right
+        v.row(tui.Box {
+            background: cell_bg,
+            width: .Fill,
+            height: .Fixed { cells: 1u16 },
+            justify: .SpaceBetween,
+            gap: 1u8,
+        }) { mut v =>
+            v.rich(tui.TextOptions { background: cell_bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
+                v.span(if is_sel { "▸ " } else { "  " }, tui.Style { foreground: pal.blue, background: cell_bg, bold: true })
+                v.span(name_s, tui.Style { foreground: pal.fg, background: cell_bg, bold: true })
+                if branch_s.len() > 0u64 {
+                    v.span("  ${branch_s}", tui.Style { foreground: pal.cyan, background: cell_bg })
+                }
+            }
+            v.rich(tui.TextOptions { background: cell_bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
+                let any = false
+                if dirty_txt.len() > 0u64 {
+                    v.span(dirty_txt, tui.Style { foreground: pal.urgent, background: cell_bg, bold: true })
+                    any = true
+                }
+                if ahead_txt.len() > 0u64 {
+                    if any { v.span(" ", tui.Style { foreground: muted, background: cell_bg }) }
+                    v.span(ahead_txt, tui.Style { foreground: pal.blue, background: cell_bg, bold: true })
+                    any = true
+                }
+                if behind_txt.len() > 0u64 {
+                    if any { v.span(" ", tui.Style { foreground: muted, background: cell_bg }) }
+                    v.span(behind_txt, tui.Style { foreground: pal.yellow, background: cell_bg, bold: true })
+                }
+            }
+        }
+
+        // Row 2: shortened path (+ last commit when wide) on left, clickable [commit] / [push] or Braille spinner on right
+        v.row(tui.Box {
+            background: cell_bg,
+            width: .Fill,
+            height: .Fixed { cells: 1u16 },
+            justify: .SpaceBetween,
+            gap: 1u8,
+        }) { mut v =>
+            v.text("  ${sub_s}", tui.TextOptions { foreground: muted, background: cell_bg })
+            v.row(tui.Box { background: cell_bg, width: .Hug, height: .Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
+                if is_committing {
+                    draw_spinner_chip(mut v, "sp_c_${idx}", "committing", s.spinner_tick, pal.urgent, pal)
+                } else if repo.dirty_count > 0 && repo.path.len() > 0u64 {
+                    draw_action_chip(mut v, "btn_c_${idx}", "[commit]", pal.urgent, Msg.CommitRepo { path: repo.path.clone() }, pal)
+                }
+                if is_pushing {
+                    draw_spinner_chip(mut v, "sp_p_${idx}", "pushing", s.spinner_tick, pal.blue, pal)
+                } else if repo.unpushed > 0 && repo.path.len() > 0u64 {
+                    draw_action_chip(mut v, "btn_p_${idx}", "[push]", pal.blue, Msg.PushRepo { path: repo.path.clone() }, pal)
+                }
+            }
+        }
+    }
+}
+
+pub fn repo_row_height(rows: u16) -> u16 {
+    if rows < 18u16 { 1u16 } else { 2u16 }
+}
+
+priv fn draw_repos_panel(mut v: tui.View<Msg>, s: GhTuiState, cols: u16, rows: u16) {
+    let pal = s.pal
+    let muted = muted_text_color(pal)
+    let focused = s.focused_section == SECTION_REPOS
+    let rp_hue = repos_border_hue(pal)
+    // Reserve 2 border + 2 pad + 1 scrollbar inside scroll container.
+    let inner_w: u16 = if cols > 5u16 { cols - 5u16 } else { 20u16 }
+    let row_h = repo_row_height(rows)
+    let show_bulk_bar = s.gh.repos.len() > 0u64 && rows >= 14u16
+
+    v.col_keyed("repos_panel", tui.Box {
+        background: pal.bg,
+        border: .Rounded,
+        border_color: section_border_color(rp_hue, focused, pal),
+        padding: tui.Insets.x(1u8),
+        width: .Fill,
+        height: .Fill,
+    }) { mut v =>
+        if s.gh.repos.len() == 0u64 {
+            v.col(tui.Box {
+                background: pal.bg,
+                width: .Fill,
+                height: .Fill,
+                justify: .Center,
+                align: .Center,
+            }) { mut v =>
+                let (msg, col) = if s.refreshing {
+                    ("Scanning local repositories…", muted)
+                } else if s.gh.unconfigured {
+                    ("No repository roots configured", muted)
+                } else {
+                    ("✓ All local repositories clean", pal.green)
+                }
+                v.text(msg, tui.TextOptions { foreground: col, background: pal.bg, width: .Fill, align: .Center, bold: !s.refreshing && !s.gh.unconfigured })
+            }
+            return
+        }
+
+        if show_bulk_bar {
+            let idle_d = has_idle_dirty(s)
+            let idle_p = has_idle_unpushed(s)
+            let active_c = s.committing.len() > 0u64
+            let active_p = s.pushing.len() > 0u64
+            let sel_commit_preview = if s.selected_repo < s.gh.repos.len() {
+                s.gh.repos[s.selected_repo].last_commit.clone()
+            } else {
+                ""
+            }
+            let right_w: u64 = (if idle_d { 12u64 } else if active_c { 12u64 } else { 0u64 })
+                + (if idle_p { 10u64 } else if active_p { 9u64 } else { 0u64 })
+                + 2u64
+            let left_lim: u64 = if inner_w.to_u64() > right_w + 6u64 { inner_w.to_u64() - right_w } else { 10u64 }
+            let left_lbl = if sel_commit_preview.len() > 0u64 {
+                truncate_width(sel_commit_preview, left_lim)
+            } else {
+                truncate_width("Enter: lazygit · c: commit · p: push", left_lim)
+            }
+
+            v.row_keyed("repos_bulk_bar", tui.Box {
+                background: pal.bg,
+                width: .Fill,
+                height: .Fixed { cells: 1u16 },
+                justify: .SpaceBetween,
+                gap: 1u8,
+            }) { mut v =>
+                v.text(left_lbl, tui.TextOptions { foreground: muted, background: pal.bg })
+                v.row(tui.Box { background: pal.bg, width: .Hug, height: .Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
+                    if idle_d {
+                        draw_action_chip(mut v, "btn_c_all", "[commit all]", pal.urgent, Msg.CommitAll, pal)
+                    } else if active_c {
+                        draw_spinner_chip(mut v, "sp_c_all", "committing", s.spinner_tick, pal.urgent, pal)
+                    }
+                    if idle_p {
+                        draw_action_chip(mut v, "btn_p_all", "[push all]", pal.blue, Msg.PushAll, pal)
+                    } else if active_p {
+                        draw_spinner_chip(mut v, "sp_p_all", "pushing", s.spinner_tick, pal.blue, pal)
+                    }
+                }
+            }
+            v.divider(tui.DividerOptions { foreground: subtle_divider_color(pal), background: pal.bg })
+        }
+
+        v.scroll("repos_scroll", tui.Scroll {
+            background: pal.bg,
+            offset_y: s.scroll_y,
+            width: .Fill,
+            height: .Fill,
+            scrollbar: true,
+        }) { mut v =>
+            v.col_keyed("repos_list", tui.Box {
+                background: pal.bg,
+                width: .Fill,
+                height: .Hug,
+                gap: if row_h >= 2u16 { 1u8 } else { 0u8 },
+            }) { mut v =>
+                for ri in 0u64..s.gh.repos.len() {
+                    draw_repo_row(mut v, ri, s.gh.repos[ri], s, inner_w, row_h)
+                }
+            }
+        }
+    }
+}
+
+// ---- Help Modal Overlay (`?`) ----
+
+priv const HELP_KEYS: [str; 10] = [
+    "1 / 2 / Tab",
+    "h / l / ← →",
+    "j / k / ↑ ↓",
+    "c / C",
+    "p / P",
+    "Enter / g",
+    "G",
+    "o",
+    "r",
+    "? / q / Esc",
+]
+
+priv const HELP_DESCS: [str; 10] = [
+    "Focus Activity or Repositories section",
+    "Step across 30-day contribution heatmap",
+    "Select repository (or mouse click/wheel)",
+    "Agent-commit selected repo / commit all",
+    "Git push selected repo / push all",
+    "Open selected repo in lazygit",
+    "Open selected repo on GitHub in browser",
+    "Open GitHub profile via xdg-open",
+    "Refresh GitHub stats & dirty repos",
+    "Toggle help / Close modal or quit",
+]
+
+priv fn draw_help_modal(mut v: tui.View<Msg>, s: GhTuiState, cols: u16) {
+    let pal = s.pal
+    let w: u16 = if cols >= 60u16 { 56u16 } else if cols > 4u16 { cols - 2u16 } else { cols }
+    let bg = pal.surface
+    let btn_bg = tui.Color.tint(pal.surface, pal.fg, 24u8)
+
+    v.overlay("help_modal", tui.Overlay {
+        background: bg,
+        border: .Rounded,
+        border_color: pal.accent,
+        padding: tui.Insets.xy(2u8, 1u8),
+        width: .Fixed { cells: w },
+        height: .Hug,
+        anchor: .Center,
+        backdrop: true,
+        trap_focus: true,
+    }) { mut v =>
+        v.on_backdrop_click(Msg.CloseHelp)
+        v.text("evogithub — Keyboard & Mouse Shortcuts", tui.TextOptions {
+            foreground: pal.accent,
+            background: bg,
+            width: .Fill,
+            bold: true,
+        })
+        v.divider(tui.DividerOptions { foreground: subtle_divider_color(pal), background: bg })
+
+        for i in 0u64..10u64 {
+            v.row(tui.Box { background: bg, width: .Fill, height: .Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
+                v.text(HELP_KEYS[i], tui.TextOptions {
+                    foreground: pal.yellow,
+                    background: bg,
+                    width: .Fixed { cells: 12u16 },
+                    bold: true,
+                })
+                v.text(HELP_DESCS[i], tui.TextOptions { foreground: pal.fg, background: bg, width: .Fill })
+            }
+        }
+
+        v.divider(tui.DividerOptions { foreground: subtle_divider_color(pal), background: bg })
+        v.row(tui.Box { background: bg, width: .Fill, height: .Fixed { cells: 1u16 }, justify: .End }) { mut v =>
+            v.box_keyed("help_close", tui.Box { background: btn_bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
+                v.on_click(Msg.CloseHelp)
+                v.text(" [Esc / ?] Close ", tui.TextOptions { foreground: pal.accent, background: btn_bg, bold: true })
+            }
+        }
+    }
+}
+
+// ---- Root Responsive View ----
+
+pub fn draw_github(s: GhTuiState, mut v: tui.View<Msg>) {
+    let cols = v.width()
+    let rows = v.height()
+    let pal = s.pal
+
+    v.col_keyed("gh_root", tui.Box {
+        background: pal.bg,
+        width: .Fill,
+        height: .Fill,
+    }) { mut v =>
+        draw_activity_panel(mut v, s, cols)
+        draw_repos_panel(mut v, s, cols, rows)
+
+        if s.help_open {
+            draw_help_modal(mut v, s, cols)
+        }
+    }
+}
+
+// ---- btop/evodash-style Fieldset Notches on Rounded Panel Borders ----
+
+priv fn fieldset_style(fg: tui.Color, bg: tui.Color, bold: bool) -> terminal.Style {
+    tui.to_term_style(fg, bg, if bold { 1u16 } else { 0u16 })
+}
+
+priv fn put_scalar_safe(mut g: terminal.Grid, col: u64, row: u64, cp: u32, st: terminal.Style) {
+    if col >= g.cols || row >= g.rows { return }
+    match std.text.Char.check(cp) {
+        .Some(ch) => terminal.put_char(mut g, col, row, ch, st),
+        .None => {},
+    }
+}
+
+priv fn find_keyed_node(decl: tui.engine.Decl, key: str) -> Option<u64> {
+    let n = decl.len()
+    let root_child = tui.Id.root().child(key)
+    for j in 0u64..n {
+        let nid = decl.id[j]
+        if nid.is_none() {
+            continue
+        }
+        let cur = decl.parent[j]
+        let ancestor_id = tui.Id.none()
+        while cur != tui.engine.NO_NODE && cur.to_u64() < n {
+            let aid = decl.id[cur.to_u64()]
+            if !aid.is_none() {
+                ancestor_id = aid
+                break
+            }
+            cur = decl.parent[cur.to_u64()]
+        }
+        let expected = if ancestor_id.is_none() { root_child } else { ancestor_id.child(key) }
+        if nid == expected {
+            return .Some(j)
+        }
+    }
+    .None
+}
+
+priv fn grid_corner_is(g: terminal.Grid, col: u64, row: u64, glyph: str) -> bool {
+    if col >= g.cols || row >= g.rows {
+        return false
+    }
+    terminal.cell_text(g, col, row) == glyph
+}
+
+priv fn notch_width(hotkey: str, title: str) -> u64 {
+    if hotkey.len() == 0u64 && title.len() == 0u64 {
+        return 0u64
+    }
+    4u64 + std.text.str_width(hotkey) + std.text.str_width(title)
+}
+
+priv fn truncate_ellipsis_opt(s: str, max_cols: u64) -> Option<str> {
+    if max_cols == 0u64 || s.len() == 0u64 {
+        return .Some("")
+    }
+    if std.text.str_width(s) <= max_cols {
+        return .None
+    }
+    .Some(truncate_width(s, max_cols))
+}
+
+priv struct FieldsetLayout {
+    valid: bool,
+    area_x: u64,
+    row: u64,
+    max_right: u64,
+    left_ok: bool,
+    left_x: u64,
+    left_w: u64,
+    trunc_left: Option<str>,
+    right_ok: bool,
+    right_x: u64,
+    right_w: u64,
+}
+
+priv fn empty_fieldset_layout() -> FieldsetLayout {
+    FieldsetLayout {
+        valid: false,
+        area_x: 0u64,
+        row: 0u64,
+        max_right: 0u64,
+        left_ok: false,
+        left_x: 0u64,
+        left_w: 0u64,
+        trunc_left: .None,
+        right_ok: false,
+        right_x: 0u64,
+        right_w: 0u64,
+    }
+}
+
+priv fn compute_border_layout(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    node: u64,
+    bottom: bool,
+    hotkey: str,
+    left: str,
+    right: str,
+) -> FieldsetLayout {
+    let (_ix, iy, area, _vis_inner) = tui.engine.node_bounds(decl, laid, node)
+    if area.w < 8u16 || area.h < 2u16 {
+        return empty_fieldset_layout()
+    }
+    if node >= laid.pos_y.len() || node >= laid.in_y.len() {
+        return empty_fieldset_layout()
+    }
+    if !bottom {
+        let top_y = iy - (laid.in_y[node] - laid.pos_y[node])
+        if top_y != area.y.to_i64() {
+            return empty_fieldset_layout()
+        }
+    }
+    let area_x = area.x.to_u64()
+    let row = if bottom { area.y.to_u64() + area.h.to_u64() - 1u64 } else { area.y.to_u64() }
+    let left_x = area_x + 2u64
+    let max_right = area_x + area.w.to_u64() - 2u64
+    let overhead = 4u64 + std.text.str_width(hotkey)
+    let trunc_left: Option<str> = if left.len() == 0u64 || max_right <= left_x || (max_right - left_x) <= overhead {
+        .Some("")
+    } else {
+        truncate_ellipsis_opt(left, (max_right - left_x) - overhead)
+    }
+    let eff_left_w = match trunc_left {
+        .Some(t) => if t.len() == 0u64 && hotkey.len() == 0u64 { 0u64 } else { notch_width(hotkey, t) },
+        .None => notch_width(hotkey, left),
+    }
+    let left_ok = eff_left_w > 0u64 && left_x + eff_left_w <= max_right
+
+    let right_ok = false
+    let right_x: u64 = 0u64
+    let right_w: u64 = 0u64
+    if right.len() > 0u64 {
+        let rw = notch_width("", right)
+        if rw > 0u64 && rw + 1u64 < area.w.to_u64() && max_right >= rw {
+            let rx = max_right - rw
+            let left_end = if left_ok { left_x + eff_left_w } else { left_x }
+            if rx > left_end + 1u64 {
+                right_ok = true
+                right_x = rx
+                right_w = rw
+            }
+        }
+    }
+
+    FieldsetLayout {
+        valid: true,
+        area_x,
+        row,
+        max_right,
+        left_ok,
+        left_x,
+        left_w: eff_left_w,
+        trunc_left,
+        right_ok,
+        right_x,
+        right_w,
+    }
+}
+
+priv fn paint_notch(
+    mut g: terminal.Grid,
+    col: u64,
+    max_col: u64,
+    row: u64,
+    open_cp: u32,
+    close_cp: u32,
+    hotkey: str,
+    title: str,
+    border_c: tui.Color,
+    title_c: tui.Color,
+    hotkey_c: tui.Color,
+    bg: tui.Color,
+) -> u64 {
+    if (title.len() == 0u64 && hotkey.len() == 0u64) || col + 4u64 > max_col {
+        return col
+    }
+    let border_st = fieldset_style(border_c, bg, false)
+    let title_st = fieldset_style(title_c, bg, true)
+    let key_st = fieldset_style(hotkey_c, bg, true)
+    let space_st = fieldset_style(bg, bg, false)
+    let text_limit = max_col - 2u64
+    put_scalar_safe(mut g, col, row, open_cp, border_st)
+    let x = col + 1u64
+    put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
+    x += 1u64
+    if hotkey.len() > 0u64 && x < text_limit {
+        x = terminal.put_str_clipped(mut g, x, row, text_limit - x, hotkey, key_st)
+    }
+    if title.len() > 0u64 && x < text_limit {
+        x = terminal.put_str_clipped(mut g, x, row, text_limit - x, title, title_st)
+    }
+    if x < max_col {
+        put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
+        x += 1u64
+    }
+    if x < max_col {
+        put_scalar_safe(mut g, x, row, close_cp, border_st)
+        x += 1u64
+    }
+    x
+}
+
+priv fn paint_keyed_fieldset(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut g: terminal.Grid,
+    key: str,
+    bottom: bool,
+    hotkey: str,
+    left: str,
+    right: str,
+    border_c: tui.Color,
+    title_c: tui.Color,
+    hotkey_c: tui.Color,
+    right_c: tui.Color,
+    bg: tui.Color,
+) {
+    let .Some(node) = find_keyed_node(decl, key) else { return }
+    let fl = compute_border_layout(decl, laid, node, bottom, hotkey, left, right)
+    if !fl.valid {
+        return
+    }
+    let corner_glyph = if bottom { "╰" } else { "╭" }
+    if !grid_corner_is(g, fl.area_x, fl.row, corner_glyph) {
+        return
+    }
+    // Top border uses `┐ ... ┌`; bottom border uses `┘ ... └`.
+    let open_cp: u32 = if bottom { 0x2518u32 } else { 0x2510u32 }
+    let close_cp: u32 = if bottom { 0x2514u32 } else { 0x250Cu32 }
+    if fl.left_ok {
+        match fl.trunc_left {
+            .Some(t) => {
+                let _ = paint_notch(mut g, fl.left_x, fl.max_right, fl.row, open_cp, close_cp, hotkey, t, border_c, title_c, hotkey_c, bg)
+            },
+            .None => {
+                let _ = paint_notch(mut g, fl.left_x, fl.max_right, fl.row, open_cp, close_cp, hotkey, left, border_c, title_c, hotkey_c, bg)
+            },
+        }
+    }
+    if fl.right_ok {
+        let _ = paint_notch(mut g, fl.right_x, fl.max_right, fl.row, open_cp, close_cp, "", right, border_c, right_c, hotkey_c, bg)
+    }
+}
+
+pub fn activity_left_title(s: GhTuiState) -> str {
+    if s.gh.username.len() > 0u64 {
+        "@${s.gh.username}"
+    } else {
+        "GitHub"
+    }
+}
+
+pub fn activity_right_summary(s: GhTuiState) -> str {
+    if !s.gh.ok && s.gh.cells.len() == 0u64 {
+        if s.refreshing { "syncing…" } else { "" }
+    } else {
+        "${format_commas(s.gh.today)} today · ${s.gh.streak}d streak"
+    }
+}
+
+pub fn repos_right_summary(s: GhTuiState) -> str {
+    let rn = s.gh.repos.len()
+    if rn == 0u64 {
+        return "clean"
+    }
+    let dirty_n = total_dirty_count(s)
+    let ahead_n = total_ahead_count(s)
+    let repo_lbl = if rn == 1u64 { "1 repo" } else { "${rn} repos" }
+    if dirty_n > 0 && ahead_n > 0 {
+        "${repo_lbl} · ${dirty_n} dirty · ↑${ahead_n}"
+    } else if dirty_n > 0 {
+        "${repo_lbl} · ${dirty_n} dirty"
+    } else if ahead_n > 0 {
+        "${repo_lbl} · ↑${ahead_n}"
+    } else {
+        repo_lbl
+    }
+}
+
+/// Stamps btop/evodash-style top & bottom border notches after layout with full `grid.clip` safety.
+pub fn paint_evogithub_fieldsets(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut grid: terminal.Grid,
+    s: GhTuiState,
+) {
+    let saved_clip = grid.clip
+    let full_w: u16 = if grid.cols > 65535u64 { 65535u16 } else { grid.cols.to_u16() }
+    let full_h: u16 = if grid.rows > 65535u64 { 65535u16 } else { grid.rows.to_u16() }
+    grid.clip = ui.tokens.Area { x: 0u16, y: 0u16, w: full_w, h: full_h }
+
+    let pal = s.pal
+    let muted = muted_text_color(pal)
+
+    let act_focused = s.focused_section == SECTION_ACTIVITY
+    let act_hue = activity_border_hue(pal)
+    paint_keyed_fieldset(
+        decl, laid, mut grid, "activity_panel", false,
+        "¹", activity_left_title(s), activity_right_summary(s),
+        section_border_color(act_hue, act_focused, pal),
+        section_title_color(act_hue, act_focused, pal),
+        pal.urgent,
+        muted,
+        pal.bg,
+    )
+
+    let rp_focused = s.focused_section == SECTION_REPOS
+    let rp_hue = repos_border_hue(pal)
+    let rp_border = section_border_color(rp_hue, rp_focused, pal)
+    let rp_title = section_title_color(rp_hue, rp_focused, pal)
+    let rp_right_col = if s.gh.repos.len() == 0u64 { pal.green } else { muted }
+    paint_keyed_fieldset(
+        decl, laid, mut grid, "repos_panel", false,
+        "²", "Repositories", repos_right_summary(s),
+        rp_border,
+        rp_title,
+        pal.urgent,
+        rp_right_col,
+        pal.bg,
+    )
+
+    // Subtle bottom-border notches on Repositories panel (`? help` + key cues).
+    let bot_right = if grid.cols >= 58u64 {
+        "c commit · p push · o web · r sync"
+    } else if grid.cols >= 40u64 {
+        "c/p/o/r · q quit"
+    } else {
+        ""
+    }
+    paint_keyed_fieldset(
+        decl, laid, mut grid, "repos_panel", true,
+        "?", " help", bot_right,
+        rp_border,
+        muted,
+        pal.yellow,
+        muted,
+        pal.bg,
+    )
+
+    grid.clip = saved_clip
+}
+
+priv fn notch_hit(fl: FieldsetLayout, col: u64, row: u64) -> bool {
+    fl.valid && fl.left_ok && row == fl.row && col >= fl.left_x && col < fl.left_x + fl.left_w
+}
+
+/// Resolves left-clicks on top/bottom fieldset border notches (`¹@sebday`, `²Repositories`, `? help`).
+pub fn hit_fieldset_msg(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    s: GhTuiState,
+    col: i16,
+    row: i16,
+) -> Option<Msg> {
+    if col < 0i16 || row < 0i16 {
+        return .None
+    }
+    let c = col.to_u64()
+    let r = row.to_u64()
+
+    if find_keyed_node(decl, "activity_panel") is .Some(node) {
+        let fl = compute_border_layout(decl, laid, node, false, "¹", activity_left_title(s), activity_right_summary(s))
+        if notch_hit(fl, c, r) {
+            return .Some(Msg.OpenProfile)
+        }
+    }
+    if find_keyed_node(decl, "repos_panel") is .Some(node) {
+        let fl_top = compute_border_layout(decl, laid, node, false, "²", "Repositories", repos_right_summary(s))
+        if notch_hit(fl_top, c, r) {
+            return .Some(Msg.FocusSection { idx: SECTION_REPOS })
+        }
+        let fl_bot = compute_border_layout(decl, laid, node, true, "?", " help", "")
+        if notch_hit(fl_bot, c, r) {
+            return .Some(Msg.ToggleHelp)
+        }
+    }
+    .None
+}

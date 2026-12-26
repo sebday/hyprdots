@@ -83,3 +83,9 @@ test "plain_text caps Unicode scalars, trims before capping, and strips control 
         scalar_count(out) <= 40u64
     }
 }
+
+test "unquote_env_val strips matching outer quotes for environment.d URLs" {
+    assert sanitize_https_url(unquote_env_val("\"https://mon.example.com/\"")) == "https://mon.example.com"
+    assert sanitize_https_url(unquote_env_val("'https://mon.example.com/'")) == "https://mon.example.com"
+    assert sanitize_https_url(unquote_env_val("  https://mon.example.com/  ")) == "https://mon.example.com"
+}

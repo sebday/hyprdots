@@ -1,49 +1,65 @@
 namespace evoctl
 
-priv fn json_esc(s: str) -> str {
-    let bytes: Vec<u8> = Vec.with_capacity<u8>(s.len() + 8u64)
-    let i: u64 = 0u64
-    while i < s.len() {
-        let b = s.byte(i)
-        if b == 34u8 { bytes.push(92u8); bytes.push(34u8) }
-        else if b == 92u8 { bytes.push(92u8); bytes.push(92u8) }
-        else if b == 10u8 { bytes.push(92u8); bytes.push(110u8) }
-        else if b == 13u8 { bytes.push(92u8); bytes.push(114u8) }
-        else if b == 9u8 { bytes.push(92u8); bytes.push(116u8) }
-        else { bytes.push(b) }
-        i += 1u64
-    }
-    try { std.bytes.to_str(bytes.view_of())? } catch { std.Malformed { .. } => "" }
-}
-
 priv fn build_request(cmd: str, arg1: str, arg2: str) -> str {
-    if cmd == "ping" { return "{\"cmd\":\"ping\"}\n" }
-    if cmd == "status" { return "{\"cmd\":\"status\"}\n" }
-    if cmd == "list" { return "{\"cmd\":\"list\"}\n" }
-    if cmd == "summon" {
-        return "{\"cmd\":\"summon\",\"panel\":\"${json_esc(arg1)}\",\"payload\":\"${json_esc(arg2)}\"}\n"
+    let w = std.json.Writer.with_capacity(128u64)
+    if cmd == "ping" || cmd == "status" || cmd == "list" || cmd == "lock" || cmd == "unlock" || cmd == "shutdown" {
+        w.begin_object()
+        w.field_str("cmd", cmd)
+        w.end_object()
+        w.newline()
+        return w.finish()
+    }
+    if cmd == "summon" || cmd == "toggle" {
+        w.begin_object()
+        w.field_str("cmd", cmd)
+        w.field_str("panel", arg1)
+        w.field_str("payload", arg2)
+        w.end_object()
+        w.newline()
+        return w.finish()
     }
     if cmd == "dismiss" || cmd == "hide" {
-        return "{\"cmd\":\"hide\",\"panel\":\"${json_esc(arg1)}\"}\n"
-    }
-    if cmd == "toggle" {
-        return "{\"cmd\":\"toggle\",\"panel\":\"${json_esc(arg1)}\",\"payload\":\"${json_esc(arg2)}\"}\n"
+        w.begin_object()
+        w.field_str("cmd", "hide")
+        w.field_str("panel", arg1)
+        w.end_object()
+        w.newline()
+        return w.finish()
     }
     if cmd == "osd" {
-        return "{\"cmd\":\"osd\",\"payload\":\"${json_esc(arg1)}\"}\n"
+        w.begin_object()
+        w.field_str("cmd", "osd")
+        w.field_str("payload", arg1)
+        w.end_object()
+        w.newline()
+        return w.finish()
     }
     if cmd == "audio" {
-        return "{\"cmd\":\"audio\",\"action\":\"${json_esc(arg1)}\"}\n"
+        w.begin_object()
+        w.field_str("cmd", "audio")
+        w.field_str("action", arg1)
+        w.end_object()
+        w.newline()
+        return w.finish()
     }
     if cmd == "wallpaper" {
-        return "{\"cmd\":\"wallpaper\",\"path\":\"${json_esc(arg1)}\"}\n"
+        w.begin_object()
+        w.field_str("cmd", "wallpaper")
+        w.field_str("path", arg1)
+        w.end_object()
+        w.newline()
+        return w.finish()
     }
     if cmd == "polkit_expect" {
-        return "{\"cmd\":\"polkit_expect\",\"program\":\"${json_esc(arg1)}\",\"label\":\"${json_esc(arg2)}\"}\n"
+        w.begin_object()
+        w.field_str("cmd", "polkit_expect")
+        w.field_str("program", arg1)
+        w.field_str("label", arg2)
+        w.end_object()
+        w.newline()
+        return w.finish()
     }
-    if cmd == "lock" { return "{\"cmd\":\"lock\"}\n" }
-    if cmd == "unlock" { return "{\"cmd\":\"unlock\"}\n" }
-    if cmd == "shutdown" { return "{\"cmd\":\"shutdown\"}\n" }
+    let _ = w.finish()
     ""
 }
 
@@ -78,28 +94,130 @@ pub fn main() -> u8 {
         }
         defer std.sys.Net.close_quiet(move fd)
 
-        let req_bytes: [u8] = req
-        let sent = try {
-            std.sys.Net.send(fd, req_bytes)?
+        let nb_ok = try {
+            std.sys.Net.set_nonblocking(fd, true)?
             true
         } catch {
             std.sys.IoError { .. } => false,
         }
-        if !sent {
+        if !nb_ok {
+            write_err("evoctl: socket setup failed")
+            return 1u8
+        }
+
+        let poller = try {
+            std.sys.Poll.open()?
+        } catch {
+            std.sys.IoError { .. } => {
+                write_err("evoctl: poll open failed")
+                return 1u8
+            },
+        }
+        defer {
+            let _ = try { std.sys.Poll.close(mut poller)?; true } catch { std.sys.IoError { .. } => false }
+        }
+
+        let events: Vec<std.sys.PollEvent> = Vec.with_capacity<std.sys.PollEvent>(4u64)
+        let reg_w = try {
+            std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Writable))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !reg_w {
+            write_err("evoctl: poll register failed")
+            return 1u8
+        }
+
+        let tx = std.bytes.Bytes.with_capacity(req.len())
+        tx.push_str(req)
+        let sent: u64 = 0u64
+        let write_deadline = std.sys.Clock.now() + 2_000_000_000u64
+        while sent < tx.len() {
+            let step: i32 = try {
+                let n = std.sys.Net.send_from(fd, tx, sent)?
+                if n == 0u64 {
+                    0i32
+                } else {
+                    sent += n
+                    1i32
+                }
+            } catch {
+                std.sys.IoError { kind, .. } => match kind {
+                    .WouldBlock => 2i32,
+                    _ => 0i32,
+                },
+            }
+            if step == 0i32 {
+                break
+            }
+            if step == 2i32 {
+                let now = std.sys.Clock.now()
+                if now >= write_deadline {
+                    break
+                }
+                events.clear()
+                let waited = try {
+                    std.sys.Poll.wait(mut poller, mut events, .Some(write_deadline - now))?
+                } catch {
+                    std.sys.IoError { .. } => 0u64,
+                }
+                if waited == 0u64 {
+                    break
+                }
+            }
+        }
+        if sent < tx.len() {
             write_err("evoctl: write failed")
             return 1u8
         }
 
+        let reg_r = try {
+            std.sys.Poll.modify_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !reg_r {
+            write_err("evoctl: poll modify failed")
+            return 1u8
+        }
+
         let out: Vec<u8> = Vec.with_capacity<u8>(512u64)
+        let chunk = std.bytes.Bytes.with_capacity(512u64)
+        let read_deadline = std.sys.Clock.now() + 5_000_000_000u64
+        let timed_out = false
         loop {
-            let chunk = std.bytes.Bytes.with_capacity(512u64)
-            let n = try {
-                std.sys.Net.recv(fd, mut chunk)?
+            chunk.clear()
+            let step: i32 = try {
+                let n = std.sys.Net.recv(fd, mut chunk)?
+                if n == 0u64 { 0i32 } else { 1i32 }
             } catch {
-                std.sys.IoError { .. } => 0u64,
+                std.sys.IoError { kind, .. } => match kind {
+                    .WouldBlock => 2i32,
+                    _ => 0i32,
+                },
             }
-            if n == 0u64 {
+            if step == 0i32 {
                 break
+            }
+            if step == 2i32 {
+                let now = std.sys.Clock.now()
+                if now >= read_deadline {
+                    timed_out = true
+                    break
+                }
+                events.clear()
+                let waited = try {
+                    std.sys.Poll.wait(mut poller, mut events, .Some(read_deadline - now))?
+                } catch {
+                    std.sys.IoError { .. } => 0u64,
+                }
+                if waited == 0u64 {
+                    timed_out = true
+                    break
+                }
+                continue
             }
             let i: u64 = 0u64
             let saw_nl = false
@@ -112,6 +230,10 @@ pub fn main() -> u8 {
             if saw_nl || out.len() >= 16384u64 {
                 break
             }
+        }
+        if timed_out && out.len() == 0u64 {
+            write_err("evoctl: reply timed out")
+            return 1u8
         }
 
         let reply: Option<str> = try {
