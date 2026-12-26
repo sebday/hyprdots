@@ -1,0 +1,712 @@
+namespace evoplayer
+
+pub const CANVAS_WAVE: u32 = 1u32
+
+// ---- Braille & grid primitives (backed by shared `evotui`) ----
+
+@budget(max_heap_allocs: 0)
+priv fn clamp01(v: f64) -> f64 {
+    if v != v || v <= 0.0 { return 0.0 }
+    if v >= 1.0 { return 1.0 }
+    v
+}
+
+/// Resamples `wave` (0..255) and/or live `viz` (0.0..1.0) into `sub_w` normalized amplitudes in `[0.0, 1.0]`.
+pub fn sample_wave_profile(s: Model, sub_w: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity<f64>(sub_w)
+    if sub_w == 0u64 {
+        return out
+    }
+    let wn = s.wave.len()
+    let vn = s.viz.len()
+    let live_viz = s.state == PlayState.Playing && vn > 0u64
+
+    let sx: u64 = 0u64
+    while sx < sub_w {
+        let base_amp: f64 = 0.0
+        if wn > 0u64 {
+            if wn >= sub_w {
+                let s0 = (sx * wn) / sub_w
+                let s1_raw = ((sx + 1u64) * wn) / sub_w
+                let s1 = if s1_raw <= s0 { s0 + 1u64 } else if s1_raw > wn { wn } else { s1_raw }
+                let peak: i64 = 0
+                let j = s0
+                while j < s1 {
+                    if s.wave[j] > peak {
+                        peak = s.wave[j]
+                    }
+                    j += 1u64
+                }
+                base_amp = clamp01(peak.to_f64() / 255.0)
+            } else if wn == 1u64 {
+                base_amp = clamp01(s.wave[0u64].to_f64() / 255.0)
+            } else {
+                let denom = if sub_w > 1u64 { (sub_w - 1u64).to_f64() } else { 1.0 }
+                let pos = (sx.to_f64() / denom) * (wn - 1u64).to_f64()
+                let lo = pos.to_u64()
+                let hi = if lo + 1u64 < wn { lo + 1u64 } else { wn - 1u64 }
+                let frac = pos - lo.to_f64()
+                let v0 = clamp01(s.wave[lo].to_f64() / 255.0)
+                let v1 = clamp01(s.wave[hi].to_f64() / 255.0)
+                base_amp = v0 * (1.0 - frac) + v1 * frac
+            }
+        }
+
+        if live_viz {
+            let v_amp = if vn == 1u64 {
+                clamp01(s.viz[0u64])
+            } else {
+                let denom = if sub_w > 1u64 { (sub_w - 1u64).to_f64() } else { 1.0 }
+                let pos = (sx.to_f64() / denom) * (vn - 1u64).to_f64()
+                let lo = pos.to_u64()
+                let hi = if lo + 1u64 < vn { lo + 1u64 } else { vn - 1u64 }
+                let frac = pos - lo.to_f64()
+                clamp01(s.viz[lo]) * (1.0 - frac) + clamp01(s.viz[hi]) * frac
+            }
+            if wn == 0u64 {
+                base_amp = v_amp
+            } else {
+                let blended = base_amp * 0.78 + v_amp * 0.32
+                base_amp = clamp01(if blended > base_amp { blended } else { base_amp })
+            }
+        }
+
+        if wn == 0u64 && !live_viz {
+            base_amp = 0.08
+        }
+        out.push(base_amp)
+        sx += 1u64
+    }
+    out
+}
+
+/// Paints a high-resolution 2x4 Braille audio waveform / live spectrum canvas onto `pal.bg`.
+/// - Played region (`cx < playhead`) uses a bright `pal.accent` -> `pal.cyan` vertical gradient.
+/// - Unplayed region (`cx > playhead`) uses subtle muted/faint tones.
+/// - Active playhead column (`cx == playhead`) renders a crisp vertical cursor in `pal.yellow`.
+/// - Multi-row areas (`eff_h >= 2`) render a mirrored symmetric audio waveform around center.
+pub fn paint_wave_canvas(mut g: terminal.Grid, area: ui.tokens.Area, s: Model) {
+    let w = area.w.to_u64()
+    let h = area.h.to_u64()
+    if w == 0u64 || h == 0u64 || g.cols == 0u64 || g.rows == 0u64 {
+        return
+    }
+    let ax = area.x.to_u64()
+    let ay = area.y.to_u64()
+    if ax >= g.cols || ay >= g.rows {
+        return
+    }
+    let eff_w = if ax + w > g.cols { g.cols - ax } else { w }
+    let eff_h = if ay + h > g.rows { g.rows - ay } else { h }
+    if eff_w == 0u64 || eff_h == 0u64 {
+        return
+    }
+
+    let pal = s.pal
+    let sub_w = eff_w * 2u64
+    let sub_h = eff_h * 4u64
+    let profile = sample_wave_profile(s, sub_w)
+
+    let has_pos = s.duration_sec > 0.0
+    let prog = if has_pos { clamp01(s.position_sec / s.duration_sec) } else { 0.0 }
+    let playhead_raw = (prog * eff_w.to_f64()).to_u64()
+    let playhead_col = if !has_pos {
+        eff_w + 1u64
+    } else if playhead_raw >= eff_w {
+        eff_w - 1u64
+    } else {
+        playhead_raw
+    }
+
+    let term_bg = pal.bg.to_term()
+    let bg_st = terminal.style_fg_bg(term_bg, term_bg)
+    let dot_col = evotui.mix_color(pal.bg, pal.border, 0.55)
+    let dot_st = terminal.style_fg_bg(dot_col.to_term(), term_bg)
+    let head_st = tui.to_term_style(pal.yellow, pal.bg, 1u16)
+    let unplayed_base = evotui.mix_color(pal.bg, pal.muted, 0.42)
+    let unplayed_peak = pal.faint
+    let mirrored = eff_h >= 2u64
+    let mid_sub = sub_h / 2u64
+    let mid_row = eff_h / 2u64
+
+    let cy: u64 = 0u64
+    while cy < eff_h {
+        let dist_t = if mirrored {
+            let row_center = (cy * 4u64 + 2u64).to_f64()
+            let half = mid_sub.to_f64()
+            let d = if row_center >= half { row_center - half } else { half - row_center }
+            clamp01(d / (if half > 0.0 { half } else { 1.0 }))
+        } else {
+            0.85
+        }
+        let is_lower_half = mirrored && (cy * 4u64 >= mid_sub)
+        let played_col = if is_lower_half {
+            evotui.mix_color(evotui.mix_color(pal.bg, pal.accent, 0.72), pal.cyan, dist_t * 0.65)
+        } else {
+            evotui.mix_color(pal.accent, pal.cyan, dist_t)
+        }
+        let unplayed_col = evotui.mix_color(unplayed_base, unplayed_peak, dist_t)
+        let played_st = terminal.style_fg_bg(played_col.to_term(), term_bg)
+        let unplayed_st = terminal.style_fg_bg(unplayed_col.to_term(), term_bg)
+
+        let cx: u64 = 0u64
+        while cx < eff_w {
+            if has_pos && cx == playhead_col {
+                evotui.put_scalar_safe(mut g, ax + cx, ay + cy, 0x2503u32, head_st)
+                cx += 1u64
+                continue
+            }
+
+            let mask: u8 = 0u8
+            let dx: u64 = 0u64
+            while dx < 2u64 {
+                let amp = profile[cx * 2u64 + dx]
+                let dy: u64 = 0u64
+                while dy < 4u64 {
+                    let gy = cy * 4u64 + dy
+                    let filled = if mirrored {
+                        let reach_f = amp * mid_sub.to_f64() + 0.35
+                        let reach = reach_f.to_u64()
+                        let r_clamped = if reach == 0u64 && amp > 0.02 {
+                            1u64
+                        } else if reach > mid_sub {
+                            mid_sub
+                        } else {
+                            reach
+                        }
+                        if gy < mid_sub {
+                            (mid_sub - 1u64 - gy) < r_clamped
+                        } else {
+                            (gy - mid_sub) < r_clamped
+                        }
+                    } else {
+                        let col_h = (amp * sub_h.to_f64() + 0.35).to_u64()
+                        let h_clamped = if col_h == 0u64 && amp > 0.02 {
+                            1u64
+                        } else if col_h > sub_h {
+                            sub_h
+                        } else {
+                            col_h
+                        }
+                        (sub_h - 1u64 - gy) < h_clamped
+                    }
+                    if filled {
+                        mask = mask | evotui.braille_dot_bit(dx, dy)
+                    }
+                    dy += 1u64
+                }
+                dx += 1u64
+            }
+
+            if mask != 0u8 {
+                let st = if has_pos && cx < playhead_col { played_st } else { unplayed_st }
+                evotui.put_braille_mask(mut g, ax + cx, ay + cy, mask, st)
+            } else if cy == mid_row && (cx % 2u64 == 0u64) {
+                evotui.put_scalar_safe(mut g, ax + cx, ay + cy, 0x00B7u32, dot_st)
+            } else {
+                evotui.put_scalar_safe(mut g, ax + cx, ay + cy, 0x0020u32, bg_st)
+            }
+            cx += 1u64
+        }
+        cy += 1u64
+    }
+}
+
+// ---- Shared `evotui` Fieldset Notches on Rounded Panel Borders ----
+
+pub fn fit_fieldset_title(title: str, hotkey: str, avail: u64) -> str {
+    let overhead = 4u64 + std.text.str_width(hotkey)
+    if title.len() == 0u64 || avail <= overhead {
+        return ""
+    }
+    evotui.truncate_width(title, avail - overhead)
+}
+
+/// Paints `┐ label ┌` at `col` inside an already-widened clip grid (used for track column headers).
+priv fn paint_inline_notch(
+    mut g: terminal.Grid,
+    col: u64,
+    row: u64,
+    open_cp: u32,
+    close_cp: u32,
+    hotkey: str,
+    title: str,
+    border_c: tui.Color,
+    title_c: tui.Color,
+    hotkey_c: tui.Color,
+    bg: tui.Color,
+) -> u64 {
+    if title.len() == 0u64 && hotkey.len() == 0u64 {
+        return col
+    }
+    let border_st = evotui.fieldset_style(border_c, bg, false)
+    let title_st = evotui.fieldset_style(title_c, bg, true)
+    let key_st = evotui.fieldset_style(hotkey_c, bg, true)
+    let space_st = evotui.fieldset_style(bg, bg, false)
+    evotui.put_scalar_safe(mut g, col, row, open_cp, border_st)
+    let x = col + 1u64
+    evotui.put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
+    x += 1u64
+    if hotkey.len() > 0u64 {
+        let _ = terminal.put_str(mut g, x, row, hotkey, key_st)
+        x += std.text.str_width(hotkey)
+    }
+    if title.len() > 0u64 {
+        let _ = terminal.put_str(mut g, x, row, title, title_st)
+        x += std.text.str_width(title)
+    }
+    evotui.put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
+    x += 1u64
+    evotui.put_scalar_safe(mut g, x, row, close_cp, border_st)
+    x + 1u64
+}
+
+priv fn now_panel_icon(s: Model) -> str {
+    match s.state {
+        .Playing => "▶ ",
+        .Paused => "❚❚ ",
+        .Stopped => "■ ",
+    }
+}
+
+priv fn now_panel_title(s: Model) -> str {
+    let t = sanitize_inline(s.title)
+    if t.len() > 0u64 { t } else { "nothing playing" }
+}
+
+priv fn paint_col_notch_if_fits(
+    mut g: terminal.Grid,
+    col_x: u64,
+    row: u64,
+    min_x: u64,
+    max_x: u64,
+    label: str,
+    border_c: tui.Color,
+    label_c: tui.Color,
+    bg: tui.Color,
+) -> u64 {
+    let w = evotui.notch_width("", label)
+    if w == 0u64 || col_x < min_x || col_x + w > max_x {
+        return max_x
+    }
+    let _ = paint_inline_notch(mut g, col_x, row, 0x2510u32, 0x250Cu32, "", label, border_c, label_c, label_c, bg)
+    if col_x > 0u64 { col_x - 1u64 } else { 0u64 }
+}
+
+priv fn paint_list_panel_fieldset(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut g: terminal.Grid,
+    s: Model,
+    border_c: tui.Color,
+    title_c: tui.Color,
+    bg: tui.Color,
+) {
+    let pal = s.pal
+    let saved = evotui.save_and_widen_clip(mut g)
+    match evotui.find_keyed_node(decl, "list_panel") {
+        .Some(node) => {
+            let area = tui.node_visible_rect(decl, laid, node)
+            if area.w >= 8u16 && area.h >= 2u16 {
+                let row = area.y.to_u64()
+                if evotui.grid_corner_is(g, area.x.to_u64(), row, "╭") {
+                    let content_x = area.x.to_u64() + 2u64
+                    let max_right = area.x.to_u64() + area.w.to_u64() - 2u64
+                    let inner_w: u64 = if area.w > 4u16 { area.w.to_u64() - 4u64 } else { 0u64 }
+
+                    // Error or status/toast badge takes top-right precedence when present
+                    let err_txt = if s.error.len() > 0u64 { evotui.truncate_width(sanitize_inline(s.error), 26u64) } else { "" }
+                    let status_txt = if err_txt.len() == 0u64 && s.status_msg.len() > 0u64 {
+                        evotui.truncate_width(sanitize_inline(s.status_msg), 26u64)
+                    } else {
+                        ""
+                    }
+                    let badge_txt = if err_txt.len() > 0u64 { err_txt } else { status_txt }
+                    let badge_c = if s.error.len() > 0u64 { pal.urgent } else { pal.green }
+                    let right_limit = max_right
+                    if badge_txt.len() > 0u64 {
+                        let ew = evotui.notch_width("", badge_txt)
+                        if ew + 1u64 < area.w.to_u64() && max_right >= ew {
+                            let ex = max_right - ew
+                            let _ = paint_inline_notch(mut g, ex, row, 0x2510u32, 0x250Cu32, "", badge_txt, border_c, badge_c, badge_c, bg)
+                            if ex > 1u64 {
+                                right_limit = ex - 1u64
+                            }
+                        }
+                    }
+
+                    // Left title notch
+                    let title = list_panel_title(s)
+                    let left_budget = if right_limit > content_x { right_limit - content_x } else { 0u64 }
+                    let fitted_left = fit_fieldset_title(title, "", left_budget)
+                    let left_w = evotui.notch_width("", fitted_left)
+                    let left_end = if fitted_left.len() > 0u64 && content_x + left_w <= right_limit {
+                        paint_inline_notch(mut g, content_x, row, 0x2510u32, 0x250Cu32, "", fitted_left, border_c, title_c, pal.urgent, bg)
+                    } else {
+                        content_x
+                    }
+                    let min_col_x = left_end + 1u64
+
+                    // Paint column headers directly in the top border above each track column
+                    if !showing_index(s) && list_len(s) > 0 && inner_w >= 20u64 {
+                        let hdr_c = pal.muted
+                        let cur_max = right_limit
+                        let time_x = if max_right >= 10u64 { max_right - 10u64 } else { 0u64 }
+                        cur_max = paint_col_notch_if_fits(mut g, time_x, row, min_col_x, cur_max, "time", border_c, hdr_c, bg)
+                        let show_year = inner_w >= 86u64
+                        if show_year && max_right >= 19u64 {
+                            let year_x = max_right - 19u64
+                            cur_max = paint_col_notch_if_fits(mut g, year_x, row, min_col_x, cur_max, "year", border_c, hdr_c, bg)
+                        }
+                        let show_genre = inner_w >= 108u64
+                        if show_genre && max_right >= 34u64 {
+                            let genre_x = max_right - 34u64
+                            cur_max = paint_col_notch_if_fits(mut g, genre_x, row, min_col_x, cur_max, "genre", border_c, hdr_c, bg)
+                        }
+                        if inner_w >= 62u64 {
+                            let overhead: u64 = 20u64
+                                + (if show_year { 7u64 } else { 0u64 })
+                                + (if show_genre { 15u64 } else { 0u64 })
+                            if inner_w > overhead {
+                                let flex_w = inner_w - overhead
+                                let title_w = (flex_w * 5u64) / 8u64
+                                let artist_x = content_x + 7u64 + title_w
+                                let _ = paint_col_notch_if_fits(mut g, artist_x, row, min_col_x, cur_max, "artist", border_c, hdr_c, bg)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        .None => {},
+    }
+    evotui.restore_clip(mut g, saved)
+
+    // Canonical bottom-left `? help` notch + bottom-right scroll position & track summary
+    let total = list_len(s)
+    let sum_txt = list_panel_summary(s)
+    let footer_right = if total > 0 && sum_txt.len() > 0u64 {
+        "${s.sel + 1}/${total} · ${sum_txt}"
+    } else if total > 0 {
+        "${s.sel + 1}/${total}"
+    } else {
+        sum_txt
+    }
+    let _ = evotui.paint_help_notch(decl, laid, mut g, "list_panel", footer_right, border_c, pal)
+}
+
+priv fn sum_track_seconds(tracks: Vec<TrackRow>) -> f64 {
+    let total = 0.0
+    let i: u64 = 0u64
+    while i < tracks.len() {
+        total += tracks[i].duration_sec
+        i += 1u64
+    }
+    total
+}
+
+priv fn tracks_duration_summary(cnt: i64, secs: f64) -> str {
+    if secs > 0.0 {
+        "${cnt} tracks · ${long_clock(secs)}"
+    } else {
+        "${cnt} tracks"
+    }
+}
+
+priv fn list_panel_title(s: Model) -> str {
+    if is_search_active(s) {
+        let q = sanitize_inline(s.query.trim())
+        return "Search · \"${truncate_utf8(q, 24u64)}\" · ← Esc"
+    }
+    if s.open_name.len() > 0u64 {
+        let nm = sanitize_inline(s.open_name)
+        let pfx = if s.open_kind == OpenKind.Genre { "Genre" } else { "Playlist" }
+        return "${pfx} · ${truncate_utf8(nm, 28u64)} · ← Esc"
+    }
+    match s.view {
+        .Queue => "Queue",
+        .Playlists => "Playlists",
+        .Genres => "Genres",
+        .Mixes => "Mixes",
+    }
+}
+
+priv fn list_panel_summary(s: Model) -> str {
+    if is_search_active(s) || s.open_name.len() > 0u64 {
+        return tracks_duration_summary(s.tracks.len().to_i64(), sum_track_seconds(s.tracks))
+    }
+    match s.view {
+        .Queue => {
+            let cnt = if s.queue_count > 0 { s.queue_count } else { s.tracks.len().to_i64() }
+            let secs = if s.queue_seconds > 0.0 { s.queue_seconds } else { sum_track_seconds(s.tracks) }
+            tracks_duration_summary(cnt, secs)
+        },
+        .Playlists => "${s.index_rows.len()} playlists",
+        .Genres => "${s.index_rows.len()} genres",
+        .Mixes => tracks_duration_summary(s.tracks.len().to_i64(), sum_track_seconds(s.tracks)),
+    }
+}
+
+priv fn nav_card_border(active: bool, hue: tui.Color, pal: evotui.TuiPalette) -> tui.Color {
+    evotui.border_color(pal, hue, active)
+}
+
+/// Stamps canonical `evotui` fieldset labels onto every keyed evoplayer panel after layout.
+pub fn paint_termui_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut grid: terminal.Grid, s: Model) {
+    let pal = s.pal
+    let search_on = s.search_focus || is_search_active(s)
+    let on_queue = !search_on && s.view == ViewTab.Queue
+    let on_lists = !search_on && s.view == ViewTab.Playlists
+    let on_genres = !search_on && s.view == ViewTab.Genres
+    let on_mixes = !search_on && s.view == ViewTab.Mixes
+
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "nav_queue", evotui.superscript_digit(1u64), "Queue", "",
+        nav_card_border(on_queue, pal.blue, pal),
+        evotui.title_color(pal, pal.blue, on_queue),
+        pal.urgent, pal.muted, pal.bg,
+    )
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "nav_playlists", evotui.superscript_digit(2u64), "Playlists", "",
+        nav_card_border(on_lists, pal.magenta, pal),
+        evotui.title_color(pal, pal.magenta, on_lists),
+        pal.urgent, pal.muted, pal.bg,
+    )
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "nav_genres", evotui.superscript_digit(3u64), "Genres", "",
+        nav_card_border(on_genres, pal.cyan, pal),
+        evotui.title_color(pal, pal.cyan, on_genres),
+        pal.urgent, pal.muted, pal.bg,
+    )
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "nav_mixes", evotui.superscript_digit(4u64), "Mixes", "",
+        nav_card_border(on_mixes, pal.orange, pal),
+        evotui.title_color(pal, pal.orange, on_mixes),
+        pal.urgent, pal.muted, pal.bg,
+    )
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "nav_search", evotui.superscript_digit(5u64), "Search", "",
+        evotui.border_color(pal, pal.accent, search_on),
+        evotui.title_color(pal, pal.accent, search_on),
+        pal.urgent, pal.muted, pal.bg,
+    )
+
+    let now_bc = now_panel_border(s.state, pal)
+    let now_ic = now_state_color(s.state, pal)
+    let now_tc = if s.state == PlayState.Stopped { pal.muted } else { pal.fg }
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "now_panel", now_panel_icon(s), now_panel_title(s), "",
+        now_bc, now_tc, now_ic, pal.muted, pal.bg,
+    )
+
+    let list_bc = list_panel_border(s, pal)
+    let list_tc = if search_on { evotui.title_color(pal, pal.accent, true) } else { view_accent(s.view, pal) }
+    paint_list_panel_fieldset(decl, laid, mut grid, s, list_bc, list_tc, pal.bg)
+}
+
+/// Master canvas & fieldset painter invoked via `rt.render_with_canvas`.
+pub fn paint_all_canvases(decl: tui.engine.Decl, laid: tui.engine.Laid, mut grid: terminal.Grid, s: Model) {
+    tui.paint_each_canvas(decl, laid, mut grid) { slot, area, mut g =>
+        if area.w == 0u16 || area.h == 0u16 {
+            return
+        }
+        if slot.tag == CANVAS_WAVE {
+            paint_wave_canvas(mut g, area, s)
+        }
+    }
+    paint_termui_fieldsets(decl, laid, mut grid, s)
+}
+
+// ---- Hit-testing for waveform seek, cover rect, and clickable fieldset notches ----
+
+pub fn keyed_node_rect(decl: tui.engine.Decl, laid: tui.engine.Laid, key: str) -> Option<ui.tokens.Area> {
+    match evotui.find_keyed_node(decl, key) {
+        .Some(node) => {
+            let area = tui.node_visible_rect(decl, laid, node)
+            if area.w > 0u16 && area.h > 0u16 {
+                .Some(area)
+            } else {
+                .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+pub fn cover_node_rect(decl: tui.engine.Decl, laid: tui.engine.Laid) -> Option<ui.tokens.Area> {
+    keyed_node_rect(decl, laid, "cover")
+}
+
+/// Returns `Msg.SetVolume` when a left-click lands inside `vol_bar`.
+pub fn hit_vol_bar(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    col: i16,
+    row: i16,
+) -> Option<Msg> {
+    if col < 0i16 || row < 0i16 {
+        return .None
+    }
+    match evotui.find_keyed_node(decl, "vol_bar") {
+        .Some(node) => {
+            let area = tui.node_visible_rect(decl, laid, node)
+            if area.w == 0u16 || area.h == 0u16 {
+                return .None
+            }
+            let c = col.to_i64()
+            let r = row.to_i64()
+            let x0 = area.x.to_i64()
+            let y0 = area.y.to_i64()
+            let w = area.w.to_i64()
+            let h = area.h.to_i64()
+            if c >= x0 && c < x0 + w && r >= y0 && r < y0 + h {
+                let offset = c - x0
+                let vol = if w <= 1 { 100 } else { (offset * 100) / (w - 1) }
+                let clamped = if vol < 0 { 0 } else if vol > 100 { 100 } else { vol }
+                return .Some(Msg.SetVolume { volume: clamped })
+            }
+            .None
+        },
+        .None => .None,
+    }
+}
+
+/// Returns the track row index when a pointer lands inside any visible track row (`tr_<idx>`).
+pub fn hit_track_row_index(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    s: Model,
+    col: i16,
+    row: i16,
+) -> Option<i64> {
+    if col < 0i16 || row < 0i16 || showing_index(s) {
+        return .None
+    }
+    let c = col.to_i64()
+    let r = row.to_i64()
+    let vis = visible_rows(s)
+    let total = s.tracks.len().to_i64()
+    loop (i: i64 = 0) {
+        if i >= vis {
+            break
+        }
+        let idx = s.scroll + i
+        if idx >= total {
+            break
+        }
+        if idx >= 0 {
+            match keyed_node_rect(decl, laid, "tr_${idx}") {
+                .Some(area) => {
+                    let x0 = area.x.to_i64()
+                    let y0 = area.y.to_i64()
+                    let x1 = x0 + area.w.to_i64()
+                    let y1 = y0 + area.h.to_i64()
+                    if c >= x0 && c < x1 && r >= y0 && r < y1 {
+                        return .Some(idx)
+                    }
+                },
+                .None => {},
+            }
+        }
+        continue(i + 1)
+    }
+    .None
+}
+
+/// Returns `Msg.SeekFraction` when a left-click lands inside `wave_canvas`.
+pub fn hit_wave_seek(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    s: Model,
+    col: i16,
+    row: i16,
+) -> Option<Msg> {
+    if col < 0i16 || row < 0i16 || s.duration_sec <= 0.0 {
+        return .None
+    }
+    match evotui.find_keyed_node(decl, "wave_canvas") {
+        .Some(node) => {
+            let area = tui.node_visible_rect(decl, laid, node)
+            if area.w == 0u16 || area.h == 0u16 {
+                return .None
+            }
+            let c = col.to_i64()
+            let r = row.to_i64()
+            let x0 = area.x.to_i64()
+            let y0 = area.y.to_i64()
+            let w = area.w.to_i64()
+            let h = area.h.to_i64()
+            if c >= x0 && c < x0 + w && r >= y0 && r < y0 + h {
+                let offset = c - x0
+                let permille = (offset * 1000) / w
+                let clamped = if permille < 0 { 0 } else if permille > 1000 { 1000 } else { permille }
+                return .Some(Msg.SeekFraction { permille: clamped })
+            }
+            .None
+        },
+        .None => .None,
+    }
+}
+
+priv fn fieldset_top_notch_hit(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    key: str,
+    col: i16,
+    row: i16,
+) -> bool {
+    if col < 0i16 || row < 0i16 {
+        return false
+    }
+    match evotui.find_keyed_node(decl, key) {
+        .Some(node) => {
+            let area = tui.node_visible_rect(decl, laid, node)
+            if area.w < 8u16 || area.h < 2u16 {
+                return false
+            }
+            if row.to_i64() != area.y.to_i64() {
+                return false
+            }
+            let c = col.to_u64()
+            let x0 = area.x.to_u64() + 1u64
+            let x1 = area.x.to_u64() + area.w.to_u64() - 1u64
+            c >= x0 && c < x1
+        },
+        .None => false,
+    }
+}
+
+/// Returns an action when a left-click lands on a clickable fieldset border notch.
+pub fn hit_fieldset_msg(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    s: Model,
+    col: i16,
+    row: i16,
+) -> Option<Msg> {
+    if fieldset_top_notch_hit(decl, laid, "nav_queue", col, row) {
+        return .Some(Msg.ShowQueue)
+    }
+    if fieldset_top_notch_hit(decl, laid, "nav_playlists", col, row) {
+        return .Some(Msg.ShowPlaylists)
+    }
+    if fieldset_top_notch_hit(decl, laid, "nav_genres", col, row) {
+        return .Some(Msg.ShowGenres)
+    }
+    if fieldset_top_notch_hit(decl, laid, "nav_mixes", col, row) {
+        return .Some(Msg.ShowMixes)
+    }
+    if fieldset_top_notch_hit(decl, laid, "nav_search", col, row) {
+        return .Some(Msg.OpenSearch)
+    }
+    if fieldset_top_notch_hit(decl, laid, "now_panel", col, row) {
+        return .Some(Msg.Toggle)
+    }
+    if (s.open_name.len() > 0u64 || is_search_active(s)) && fieldset_top_notch_hit(decl, laid, "list_panel", col, row) {
+        return .Some(Msg.Back)
+    }
+    if evotui.help_notch_hit(decl, laid, "list_panel").contains_i16(col, row) {
+        return .Some(Msg.ToggleHelp)
+    }
+    .None
+}

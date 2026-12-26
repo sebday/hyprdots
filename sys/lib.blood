@@ -1,10 +1,27 @@
 namespace sys
 
-pub extern service SysHost {
+pub shareable extern service SysHost {
     fn inotify_open() -> i32 = "evo_sys_inotify_open"
     fn inotify_add_dir(fd: i32, path: [u8]) -> i32 = "evo_sys_inotify_add_dir"
+    fn inotify_rm_watch(fd: i32, wd: i32) -> i32 = "evo_sys_inotify_rm_watch"
     fn inotify_drain(fd: i32) -> i32 = "evo_sys_inotify_drain"
     fn inotify_close(fd: i32) = "evo_sys_inotify_close"
+
+    fn eventfd_open() -> i32 = "evo_sys_eventfd_open"
+    fn eventfd_signal(fd: i32) -> i32 = "evo_sys_eventfd_signal"
+    fn eventfd_drain(fd: i32) -> u64 = "evo_sys_eventfd_drain"
+    fn eventfd_close(fd: i32) = "evo_sys_eventfd_close"
+
+    fn statvfs_raw(path: [u8], mut out: [u64]) -> i32 = "evo_sys_statvfs"
+    fn stat_uid_raw(path: [u8]) -> i64 = "evo_sys_stat_uid"
+    fn setpriority_raw(pid: i32, prio: i32) -> i32 = "evo_sys_setpriority"
+    fn clk_tck() -> i64 = "evo_sys_clk_tck"
+    fn page_size() -> i64 = "evo_sys_page_size"
+    fn arch_raw(mut out: [u8]) -> i32 = "evo_sys_arch"
+
+    fn ensure_private_dir_raw(path: [u8]) -> i32 = "evo_sys_ensure_private_dir"
+    fn prepare_unix_socket_raw(path: [u8]) -> i32 = "evo_sys_prepare_unix_socket"
+
     fn https_get(
         url: [u8],
         bearer: [u8],
@@ -15,7 +32,7 @@ pub extern service SysHost {
     fn wl_output_index(name: [u8]) -> i32 = "evo_sys_wl_output_index"
 }
 
-/// Non-blocking Linux `inotify` directory watcher for zero-polling `ui.app.Shell.fd`.
+/// Non-blocking Linux `inotify` directory watcher for zero-polling `ui.app.Shell.fd` and theme reload.
 pub struct DirWatcher {
     fd: i32,
 }
@@ -34,12 +51,20 @@ pub fn DirWatcher.is_open(w: DirWatcher) -> bool {
     w.fd >= 0
 }
 
-pub fn DirWatcher.watch_dir(w: DirWatcher, path: str) -> bool needs { SysHost } {
+/// Adds an inotify watch on `path`. Returns the watch descriptor (`>= 0`) or `-1` on error.
+pub fn DirWatcher.watch_dir(w: DirWatcher, path: str) -> i32 needs { SysHost } {
     if w.fd < 0 || path.len() == 0u64 {
-        return false
+        return -1
     }
     let bytes: [u8] = path
-    SysHost.inotify_add_dir(w.fd, bytes) >= 0
+    SysHost.inotify_add_dir(w.fd, bytes)
+}
+
+/// Removes an existing inotify watch descriptor (`wd >= 0`).
+pub fn DirWatcher.unwatch(w: DirWatcher, wd: i32) needs { SysHost } {
+    if w.fd >= 0 && wd >= 0 {
+        let _ = SysHost.inotify_rm_watch(w.fd, wd)
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -54,6 +79,207 @@ pub fn DirWatcher.close(mut w: DirWatcher) needs { SysHost } {
     if w.fd >= 0 {
         SysHost.inotify_close(w.fd)
         w.fd = -1
+    }
+}
+
+/// Non-owning signal handle for waking an owner's `WakeFd` from worker tasks.
+/// Must only be used while the owning `WakeFd` remains open (workers joined before `WakeFd.close`).
+@derive(Copy)
+pub struct WakeSignal {
+    fd: i32,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn WakeSignal.signal(w: WakeSignal) needs { SysHost } {
+    if w.fd >= 0 {
+        let _ = SysHost.eventfd_signal(w.fd)
+    }
+}
+
+pub linear struct WakeFd {
+    fd: i32,
+}
+
+pub fn WakeFd.open() -> WakeFd needs { SysHost } {
+    WakeFd { fd: SysHost.eventfd_open() }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn WakeFd.raw_fd(w: WakeFd) -> i32 {
+    w.fd
+}
+
+@budget(max_heap_allocs: 0)
+pub fn WakeFd.is_open(w: WakeFd) -> bool {
+    w.fd >= 0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn WakeFd.waker(w: WakeFd) -> WakeSignal {
+    WakeSignal { fd: w.fd }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn WakeFd.signal(w: WakeFd) needs { SysHost } {
+    if w.fd >= 0 {
+        let _ = SysHost.eventfd_signal(w.fd)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn WakeFd.drain(w: WakeFd) -> u64 needs { SysHost } {
+    if w.fd < 0 { return 0u64 }
+    SysHost.eventfd_drain(w.fd)
+}
+
+pub fn WakeFd.close(move w: WakeFd) needs { SysHost } {
+    let WakeFd { fd } = move w
+    if fd >= 0 {
+        SysHost.eventfd_close(fd)
+    }
+}
+
+@derive(Copy)
+pub struct FsStats {
+    pub ok: bool,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub avail_bytes: u64,
+    pub fsid: u64,
+}
+
+pub fn statvfs(path: str) -> FsStats needs { SysHost } {
+    if path.len() == 0u64 {
+        return FsStats { ok: false, total_bytes: 0u64, used_bytes: 0u64, avail_bytes: 0u64, fsid: 0u64 }
+    }
+    let out: Vec<u64> = [0u64, 0u64, 0u64, 0u64]
+    let bytes: [u8] = path
+    let rc = SysHost.statvfs_raw(bytes, mut out)
+    if rc != 0 {
+        return FsStats { ok: false, total_bytes: 0u64, used_bytes: 0u64, avail_bytes: 0u64, fsid: 0u64 }
+    }
+    FsStats {
+        ok: true,
+        total_bytes: out[0],
+        used_bytes: out[1],
+        avail_bytes: out[2],
+        fsid: out[3],
+    }
+}
+
+pub fn stat_uid(path: str) -> Option<u64> needs { SysHost } {
+    if path.len() == 0u64 {
+        return .None
+    }
+    let bytes: [u8] = path
+    let uid = SysHost.stat_uid_raw(bytes)
+    if uid < 0 { .None } else { .Some(uid.to_u64()) }
+}
+
+pub fn arch() -> str needs { SysHost } {
+    let buf: Vec<u8> = Vec.with_capacity<u8>(64u64)
+    let i: u64 = 0u64
+    while i < 64u64 {
+        buf.push(0u8)
+        i += 1u64
+    }
+    let slice = buf.items.slice_mut(0u64, 64u64)
+    let n = SysHost.arch_raw(mut slice)
+    if n <= 0 {
+        return "x86_64"
+    }
+    let got = buf.items.slice(0u64, n.to_u64())
+    try {
+        std.bytes.to_str(got)?
+    } catch {
+        std.Malformed { .. } => "x86_64",
+    }
+}
+
+pub fn errno_label(neg_errno: i32) -> str {
+    let e = if neg_errno < 0 { -neg_errno } else { neg_errno }
+    if e == 1 { return "EPERM (permission denied)" }
+    if e == 3 { return "ESRCH (no such process)" }
+    if e == 13 { return "EACCES (access denied)" }
+    if e == 22 { return "EINVAL (invalid argument)" }
+    "errno ${e}"
+}
+
+pub fn send_signal(pid: i32, sig: i32) -> (bool, str) needs { std.sys.Process } {
+    if pid <= 1 { return (false, errno_label(1)) }
+    if sig < 1 || sig > 64 { return (false, errno_label(22)) }
+    try {
+        std.sys.Process.kill(pid.to_u64(), sig)?
+        (true, "")
+    } catch {
+        std.os.Errno { code } => (false, errno_label(code)),
+    }
+}
+
+pub fn set_nice(pid: i32, prio: i32) -> (bool, str) needs { SysHost } {
+    let rc = SysHost.setpriority_raw(pid, prio)
+    if rc == 0 {
+        (true, "")
+    } else {
+        (false, errno_label(rc))
+    }
+}
+
+pub fn clk_tck() -> i64 needs { SysHost } {
+    SysHost.clk_tck()
+}
+
+pub fn page_size() -> i64 needs { SysHost } {
+    SysHost.page_size()
+}
+
+/// Creates or verifies a user-owned `0700` directory, refusing bare `/tmp` or `/var/tmp`.
+pub fn ensure_private_dir(path: str) -> (bool, str) needs { SysHost } {
+    if path.len() == 0u64 {
+        return (false, "empty path")
+    }
+    let bytes: [u8] = path
+    let rc = SysHost.ensure_private_dir_raw(bytes)
+    if rc == 0 {
+        (true, "")
+    } else {
+        (false, errno_label(rc))
+    }
+}
+
+/// Safely binds a non-blocking `0600` Unix socket after verifying a `0700` parent
+/// and unlinking any existing stale socket only when `S_ISSOCK` and owned by `geteuid()`.
+pub fn listen_unix_0600(path: str, backlog: i32) -> (Option<std.os.Fd>, str) needs { std.sys.Unix, std.sys.Net, SysHost } {
+    if path.len() == 0u64 {
+        return (.None, "empty path")
+    }
+    let bytes: [u8] = path
+    let rc = SysHost.prepare_unix_socket_raw(bytes)
+    if rc != 0 {
+        return (.None, errno_label(rc))
+    }
+    let eff_backlog = if backlog > 0 { backlog } else { 64 }
+    let fd_opt: Option<std.os.Fd> = try {
+        let fd = std.sys.Unix.listen_with_mode(path, eff_backlog, 384u32)?
+        let _ = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
+        Option.Some(move fd)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+    match move fd_opt {
+        .Some(fd) => (.Some(move fd), ""),
+        .None => (.None, "failed to listen on ${path}"),
+    }
+}
+
+/// Verifies `SO_PEERCRED` on an accepted Unix socket matches `geteuid()`.
+pub fn check_peercred(fd: std.os.Fd) -> bool needs { std.sys.Unix } {
+    let .Some(my_uid) = std.os.current_euid() else { return false }
+    try {
+        let peer = std.sys.Unix.peer(fd)?
+        peer.uid() == my_uid
+    } catch {
+        std.sys.IoError { .. } => false,
     }
 }
 

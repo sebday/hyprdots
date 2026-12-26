@@ -3,7 +3,7 @@
 
 set -euo pipefail
 
-ROOT="${EVOTOP_ROOT:-${HOME}/Projects/evotop}"
+ROOT="${EVOSHELL_REPO:-${HOME}/Projects/evoshell}"
 EVOTOP_BIN="${EVOTOP_BIN:-${HOME}/.local/bin/evotop}"
 TUI_BIN="${EVOTOP_TUI_BIN:-${ROOT}/.build/evotop-tui}"
 DAEMON_BIN="${EVOTOP_DAEMON_BIN:-${ROOT}/.build/evotop}"
@@ -15,12 +15,15 @@ DAEMON_LOG="${EVOTOP_DAEMON_LOG:-${STATE_HOME}/evotop/evotop.log}"
 if [[ ! -x "$DAEMON_BIN" ]] && [[ -x "$EVOTOP_BIN" ]]; then
 	DAEMON_BIN="$(readlink -f "$EVOTOP_BIN")"
 fi
+if [[ ! -x "$TUI_BIN" ]] && [[ -x "${HOME}/.local/bin/evotop-tui" ]]; then
+	TUI_BIN="$(readlink -f "${HOME}/.local/bin/evotop-tui")"
+fi
 if [[ ! -x "$TUI_BIN" ]] && [[ -x "$DAEMON_BIN" ]]; then
 	TUI_BIN="$DAEMON_BIN"
 fi
 
 tui_pids() {
-	pgrep -f 'ghostty.*--class=evotop' 2>/dev/null || true
+	pgrep -f '^(/usr/bin/)?ghostty([[:space:]].*)?[[:space:]]--class=(evo\.top|evotop)([[:space:]]|$)' 2>/dev/null || true
 }
 
 daemon_ready() {
@@ -34,6 +37,15 @@ start_daemon() {
 	if [[ ! -x "$DAEMON_BIN" ]]; then
 		echo "evotop: missing ${DAEMON_BIN}" >&2
 		return 1
+	fi
+	# If an older/incompatible daemon is still holding the socket, ask it to stop cleanly first.
+	if [[ -S "$SOCKET" ]]; then
+		EVOTOP_SOCKET="$SOCKET" "$DAEMON_BIN" stop >/dev/null 2>&1 || true
+		local w
+		for w in $(seq 30); do
+			[[ ! -S "$SOCKET" ]] && break
+			sleep 0.1
+		done
 	fi
 	local log_dir
 	log_dir="$(dirname "$DAEMON_LOG")"
@@ -62,7 +74,20 @@ close_panel() {
 		found=1
 		kill "$pid" 2>/dev/null || true
 	done < <(tui_pids)
-	[[ "$found" -eq 1 ]]
+	if [[ "$found" -eq 0 ]]; then
+		return 1
+	fi
+	# Wait for Ghostty to exit so an immediate `evotop close && evotop open` never races.
+	local i
+	for i in $(seq 40); do
+		[[ -z "$(tui_pids)" ]] && return 0
+		sleep 0.05
+	done
+	while IFS= read -r pid; do
+		[[ -n "$pid" ]] || continue
+		kill -KILL "$pid" 2>/dev/null || true
+	done < <(tui_pids)
+	return 0
 }
 
 open_panel() {
@@ -71,12 +96,15 @@ open_panel() {
 		return 1
 	fi
 	start_daemon
-	EVOTOP_SOCKET="$SOCKET" \
-		setsid /usr/bin/ghostty \
-		--gtk-single-instance=false \
-		--class=evotop \
-		--title=Evotop \
-		-e "$TUI_BIN" >/dev/null 2>&1 </dev/null &
+	(
+		cd "$ROOT" 2>/dev/null || true
+		EVOTOP_SOCKET="$SOCKET" \
+			setsid /usr/bin/ghostty \
+			--gtk-single-instance=false \
+			--class=evo.top \
+			--title=Evotop \
+			-e "$TUI_BIN" >/dev/null 2>&1 </dev/null &
+	)
 }
 
 case "${1:-toggle}" in

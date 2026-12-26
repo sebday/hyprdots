@@ -53,6 +53,8 @@ wayland_session_id() {
 cmd_start() {
     systemctl --user start evobar.service evo-overlays.service
     "${BIN}/evotop" open >/dev/null 2>&1 || true
+    "${BIN}/evodash" open >/dev/null 2>&1 || true
+    "${BIN}/evoplayer" open >/dev/null 2>&1 || true
 }
 
 cmd_lock() {
@@ -92,7 +94,11 @@ cmd_restart() {
     for _ in {1..50}; do
         if "$IPC" shell ping >/dev/null 2>&1; then
             "${BIN}/evotop" close >/dev/null 2>&1 || true
+            "${BIN}/evodash" close >/dev/null 2>&1 || true
+            "${BIN}/evoplayer" close >/dev/null 2>&1 || true
             "${BIN}/evotop" open >/dev/null 2>&1 || true
+            "${BIN}/evodash" open >/dev/null 2>&1 || true
+            "${BIN}/evoplayer" open >/dev/null 2>&1 || true
             return 0
         fi
         sleep 0.1

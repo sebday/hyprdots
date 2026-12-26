@@ -1,0 +1,52 @@
+namespace evotop_tui
+
+/// Default palette helper (delegates to shared `evotui.default_palette`).
+pub fn default_palette() -> evotui.TuiPalette {
+    evotui.default_palette()
+}
+
+/// Section border colors backed by canonical `evotui.border_color` (lifted section hue on focus).
+pub fn cpu_border_color(pal: evotui.TuiPalette) -> tui.Color {
+    evotui.border_color(pal, pal.green, false)
+}
+
+pub fn mem_border_color(pal: evotui.TuiPalette) -> tui.Color {
+    evotui.border_color(pal, pal.yellow, false)
+}
+
+pub fn disks_border_color(pal: evotui.TuiPalette) -> tui.Color {
+    evotui.border_color(pal, pal.orange, false)
+}
+
+pub fn net_border_color(pal: evotui.TuiPalette) -> tui.Color {
+    evotui.border_color(pal, pal.urgent, false)
+}
+
+pub fn proc_border_color(pal: evotui.TuiPalette, filter_focused: bool) -> tui.Color {
+    evotui.border_color(pal, pal.magenta, filter_focused)
+}
+
+/// Temperature severity color (delegates to shared `evotui.temp_color`).
+pub fn temp_color(temp_c: f64, pal: evotui.TuiPalette) -> tui.Color {
+    evotui.temp_color(pal, temp_c)
+}
+
+/// Truncates `s` to at most `max_chars` display columns on valid UTF-8 boundaries.
+pub fn truncate_utf8(s: str, max_chars: u64) -> str {
+    evotui.truncate_width(s, max_chars)
+}
+
+/// Computes terminal display column width of `s`.
+pub fn display_width(s: str) -> u64 {
+    std.text.str_width(s)
+}
+
+/// Truncates or right-pads `s` with spaces to exact display width `width`.
+pub fn pad_right(s: str, width: u64) -> str {
+    evotui.pad_right(s, width)
+}
+
+/// Truncates or left-pads `s` with spaces to exact display width `width`.
+pub fn pad_left(s: str, width: u64) -> str {
+    evotui.pad_left(s, width)
+}

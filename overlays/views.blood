@@ -172,36 +172,29 @@ priv fn draw_dismiss_scrim(s: OverlayUiState, mut v: ui.View<Msg>) {
 // ---- 1. Power Overlay (matches Power.qml) ----
 
 priv fn power_window_size() -> (f32, f32) {
-    // 5 cells * 88 + 4 gaps * 8 + 2 * 14 pad + 4 border = 504 x 116
-    (504.0, 118.0)
+    // 5 cells * 88 + 4 gaps * 8 + 2 * PANEL_PAD (14) + 2 * BORDER_PANEL (1.5) = 503 x 119
+    (504.0, 120.0)
 }
 
 priv fn draw_power(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
-    let card_st = v.style(ui.Style {
-        pad: ui.Insets.all(12.0),
-        radius: p.corner_radius,
-        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
-        border_w: 2.0,
-        border: .Some(p.accent),
-        clip_children: true,
-    })
+    let card_st = v.style(theme.overlay_card_style(p, p.accent))
     let actions = power_actions()
-    v.row("power_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+    v.row("power_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: theme.CARD_GAP, align: .Center, justify: .Center }) { mut v =>
         let i: u64 = 0u64
         while i < actions.len() {
             let act = actions[i]
             let hot = (i == s.power_sel)
             let cell_st = v.style(ui.Style {
-                pad: ui.Insets.xy(4.0, 6.0),
+                pad: ui.Insets.xy(theme.SPACE_XS, theme.SPACE_SM),
                 radius: p.corner_radius,
                 bg: if hot { .Some(p.mantle) } else { .None },
                 hover_bg: .Some(p.mantle),
             })
-            let ico_st = v.style(theme.icon_style(if hot { p.accent } else { p.fg }, 30.0))
+            let ico_st = v.style(theme.icon_style(if hot { p.accent } else { p.fg }, theme.HEADER_ICON_PT))
             let lbl_st = v.style(theme.text_style(if hot { p.fg } else { p.muted }, theme.TYPE_BODY, true))
             let idx = i
-            v.col("p_${i}", ui.Box { style: cell_st, w: .Fixed(88.0), h: .Fixed(88.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+            v.col("p_${i}", ui.Box { style: cell_st, w: .Fixed(88.0), h: .Fixed(88.0), gap: theme.ROW_GAP, align: .Center, justify: .Center }) { mut v =>
                 v.on_click(Msg.PowerRun { idx })
                 v.text("ic", act.icon, ico_st)
                 v.text("nm", act.name, lbl_st)
@@ -216,32 +209,25 @@ priv fn draw_power(s: OverlayUiState, mut v: ui.View<Msg>) {
 priv fn dock_window_size(s: OverlayUiState) -> (f32, f32) {
     let shown = filtered_dock_indices(s)
     let count = if shown.len() == 0u64 { 1u64 } else { shown.len() }
-    let w = (count.to_f32() * 98.0) + ((count - 1u64).to_f32() * 8.0) + 36.0
+    let w = (count.to_f32() * 98.0) + ((count - 1u64).to_f32() * theme.CARD_GAP) + 36.0
     let clamped_w = if w < 260.0 { 260.0 } else if w > 1280.0 { 1280.0 } else { w }
-    let h: f32 = if s.dock_filter.len() > 0u64 { 150.0 } else { 122.0 }
+    let h: f32 = if s.dock_filter.len() > 0u64 { 154.0 } else { 126.0 }
     (clamped_w, h)
 }
 
 priv fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
     let shown = filtered_dock_indices(s)
-    let card_st = v.style(ui.Style {
-        pad: ui.Insets.xy(14.0, 12.0),
-        radius: p.corner_radius,
-        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
-        border_w: 1.5,
-        border: .Some(p.accent),
-        clip_children: true,
-    })
-    v.col("dock_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+    let card_st = v.style(theme.overlay_card_style(p, p.accent))
+    v.col("dock_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: theme.CARD_GAP, align: .Center, justify: .Center }) { mut v =>
         if s.dock_filter.len() > 0u64 {
-            let f_st = v.style(theme.pill_style(p, p.accent, 0.16))
+            let f_st = v.style(theme.pill_style(p, p.accent, theme.ALPHA_TRACK))
             let ft = v.style(theme.text_style(p.accent, theme.TYPE_BODY, true))
             v.row("dock_f", ui.Box { style: f_st, w: .Hug, h: .Hug }) { mut v =>
                 v.text("ft", "Filter: ${s.dock_filter}", ft)
             }
         }
-        v.row("dock_icons", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        v.row("dock_icons", ui.Box { w: .Hug, h: .Hug, gap: theme.CARD_GAP, align: .Center, justify: .Center }) { mut v =>
             if shown.len() == 0u64 {
                 let mt = v.style(theme.muted_style(p, theme.TYPE_BODY))
                 v.text("dock_empty", "No matching apps", mt)
@@ -253,24 +239,25 @@ priv fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
                     let hot = (si == s.dock_sel)
                     let dragging = s.dock_drag_id.len() > 0u64 && s.dock_drag_id == app.id
                     let cell_st = v.style(ui.Style {
-                        pad: ui.Insets.xy(4.0, 6.0),
+                        pad: ui.Insets.xy(theme.SPACE_XS, theme.SPACE_SM),
                         radius: theme.RADIUS_MD,
                         bg: if dragging {
-                            .Some(ui.Color.over_srgb(p.bg, p.accent, 0.30))
+                            .Some(theme.pressed_surface(p.bg, p))
                         } else if hot {
-                            .Some(ui.Color.over_srgb(p.bg, p.accent, 0.22))
+                            .Some(theme.active_surface(p.bg, p))
                         } else {
                             .None
                         },
-                        hover_bg: .Some(ui.Color.over_srgb(p.bg, p.fg, 0.10)),
-                        border_w: if dragging { 1.5 } else { 0.0 },
+                        hover_bg: .Some(theme.hover_surface(p.bg, p)),
+                        pressed_bg: .Some(theme.pressed_surface(p.bg, p)),
+                        border_w: if dragging { theme.BORDER_PANEL } else { 0.0 },
                         border: if dragging { .Some(p.accent) } else { .None },
                     })
                     let lbl_st = v.style(theme.text_style(if hot || dragging { p.accent } else { p.fg }, theme.TYPE_UI, hot || dragging))
                     let launch_i = app_idx
                     let drag_id = app.id.clone()
                     let can_drag = s.dock_filter.len() == 0u64
-                    v.col("dk_${app.id}", ui.Box { style: cell_st, w: .Fixed(98.0), h: .Fixed(94.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                    v.col("dk_${app.id}", ui.Box { style: cell_st, w: .Fixed(98.0), h: .Fixed(94.0), gap: theme.ROW_GAP, align: .Center, justify: .Center }) { mut v =>
                         if can_drag {
                             v.on_drag({ ev: ui.DragEvent =>
                                 match ev.kind {
@@ -289,7 +276,7 @@ priv fn draw_dock(s: OverlayUiState, mut v: ui.View<Msg>) {
                                 v.image("im", ui.Size { w: 46.0, h: 46.0 }, img_id)
                             },
                             .None => {
-                                let fb_st = v.style(theme.text_style(if hot || dragging { p.accent } else { p.fg }, 20.0, true))
+                                let fb_st = v.style(theme.text_style(if hot || dragging { p.accent } else { p.fg }, theme.ICON_LG, true))
                                 let letter = first_utf8_char(app.name)
                                 v.text("fb", letter, fb_st)
                             },
@@ -318,31 +305,17 @@ priv fn osd_window_size(s: OverlayUiState) -> (f32, f32) {
 
 priv fn draw_osd(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
-    let card_st = v.style(ui.Style {
-        pad: ui.Insets.xy(16.0, 12.0),
-        radius: p.corner_radius,
-        bg: .Some(ui.Color.with_alpha(p.bg, 0.96)),
-        border_w: 2.0,
-        border: .Some(p.accent),
-        clip_children: true,
-    })
-    let ico_st = v.style(theme.icon_style(p.fg, 24.0))
-    let msg_st = v.style(theme.text_style(p.fg, 13.0, true))
-    v.row("osd_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+    let card_st = v.style(theme.overlay_card_style(p, p.accent))
+    let ico_st = v.style(theme.icon_style(p.fg, theme.ICON_XL))
+    let msg_st = v.style(theme.text_style(p.fg, theme.TYPE_UI, true))
+    v.row("osd_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: theme.SPACE_LG, align: .Center, justify: .Center }) { mut v =>
         v.row("osd_icw", ui.Box { w: .Fixed(30.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.text("ic", s.osd.icon, ico_st)
         }
         if s.osd.has_progress {
             let track_w: f32 = 142.0
             let ratio = if s.osd.max_value > 0 { s.osd.value.to_f32() / s.osd.max_value.to_f32() } else { 0.0 }
-            let fill_w = track_w * (if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio })
-            let tr_st = v.style(ui.Style { radius: 3.0, bg: .Some(ui.Color.over_srgb(p.bg, p.fg, 0.25)), clip_children: true })
-            let fl_st = v.style(ui.Style { radius: 3.0, bg: .Some(p.accent) })
-            v.row("osd_tr", ui.Box { style: tr_st, w: .Fixed(track_w), h: .Fixed(8.0) }) { mut v =>
-                if fill_w > 0.5 {
-                    v.rect("osd_fl", ui.Box { style: fl_st, w: .Fixed(fill_w), h: .Fill })
-                }
-            }
+            theme.progress_bar<Msg>(mut v, "osd_tr", ratio, track_w, theme.CARD_GAP, p.accent, p)
             v.row("osd_vw", ui.Box { w: .Fixed(56.0), h: .Fill, align: .Center, justify: .End }) { mut v =>
                 v.text("val", s.osd.message, msg_st)
             }

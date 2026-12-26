@@ -1,0 +1,319 @@
+namespace ipc
+
+@derive(Copy)
+priv enum IoStep {
+    Bytes(u64),
+    WouldBlock,
+    Interrupted,
+    Failed,
+}
+
+/// Coalesced events drained from a persistent daemon stream in one poll step.
+/// Latest `viz`, `state`, and `job` frames win so the UI stays current with zero backlog.
+pub struct StreamBatch {
+    pub state: Option<std.json.Value>,
+    pub viz: Option<std.json.Value>,
+    pub job: Option<std.json.Value>,
+    pub count: u64,
+    pub disconnected: bool,
+}
+
+pub fn StreamBatch.empty(disconnected: bool) -> StreamBatch {
+    StreamBatch {
+        state: .None,
+        viz: .None,
+        job: .None,
+        count: 0u64,
+        disconnected,
+    }
+}
+
+priv fn parse_event_data(line: str) -> std.json.Value {
+    let parsed: Option<std.json.Value> = try {
+        let c = std.json.Cursor.new(line)
+        match c.opt_field("data")? {
+            .Some(dc) => .Some(std.json.Value.parse_bytes(dc.raw()?)?),
+            .None => .Some(std.json.Value.Null),
+        }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    parsed ?? std.json.Value.Null
+}
+
+/// Pure event coalescer: turns raw newline-stripped JSON lines into a latest-wins batch.
+/// Uses `std.json.Cursor` to inspect `"event"` without DOM-parsing discarded frames.
+pub fn coalesce_events(lines: Vec<str>) -> StreamBatch {
+    let batch = StreamBatch.empty(false)
+    let last_state: Option<u64> = .None
+    let last_viz: Option<u64> = .None
+    let last_job: Option<u64> = .None
+    for i in 0u64..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() {
+            continue
+        }
+        let ev: Option<str> = try {
+            let c = std.json.Cursor.new(line)
+            if !(c.kind()? is .Object) {
+                .None
+            } else {
+                c.opt_str("event")?
+            }
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        if ev is .Some(name) {
+            if name == "state" {
+                last_state = .Some(i)
+                batch.count += 1u64
+            } else if name == "viz" {
+                last_viz = .Some(i)
+                batch.count += 1u64
+            } else if name == "job" {
+                last_job = .Some(i)
+                batch.count += 1u64
+            }
+        }
+    }
+    if last_state is .Some(i) {
+        batch.state = .Some(parse_event_data(lines[i].trim()))
+    }
+    if last_viz is .Some(i) {
+        batch.viz = .Some(parse_event_data(lines[i].trim()))
+    }
+    if last_job is .Some(i) {
+        batch.job = .Some(parse_event_data(lines[i].trim()))
+    }
+    batch
+}
+
+/// Persistent non-blocking Unix socket connection subscribed to daemon push events.
+pub linear struct Stream {
+    priv fd: Option<std.os.Fd>
+    priv buf: std.bytes.Bytes
+    pub viz_sub: bool
+    priv next_id: i64
+}
+
+pub fn Stream.disconnected() -> Stream {
+    Stream {
+        fd: .None,
+        buf: std.bytes.Bytes.new(),
+        viz_sub: false,
+        next_id: 1,
+    }
+}
+
+priv fn stream_for_test(move fd: std.os.Fd, move buf: std.bytes.Bytes) -> Stream {
+    Stream {
+        fd: .Some(fd),
+        buf,
+        viz_sub: false,
+        next_id: 1,
+    }
+}
+
+pub fn Stream.is_connected(s: Stream) -> bool {
+    s.fd is .Some(_)
+}
+
+pub fn Stream.close(move s: Stream) needs { std.sys.Net } {
+    let Stream { fd, buf: _, viz_sub: _, next_id: _ } = move s
+    match fd {
+        .Some(conn) => std.sys.Net.close_quiet(move conn),
+        .None => {},
+    }
+}
+
+priv fn send_line_nb(conn: std.os.Fd, line: str) -> bool needs { std.sys.Net } {
+    let tx = std.bytes.Bytes.with_capacity(line.len() + 1u64)
+    tx.push_str(line)
+    tx.push_byte('\n')
+    let at: u64 = 0u64
+    let retries: u64 = 0u64
+    loop {
+        if at >= tx.len() {
+            return true
+        }
+        let step: IoStep = try {
+            let n = std.sys.Net.send_from(conn, tx, at)?
+            if n == 0u64 { IoStep.Failed } else { IoStep.Bytes(n) }
+        } catch {
+            std.sys.IoError { kind, path: _ } => {
+                if kind.is_interrupted() {
+                    IoStep.Interrupted
+                } else {
+                    match kind {
+                        std.sys.IoKind.WouldBlock => IoStep.WouldBlock,
+                        _ => IoStep.Failed,
+                    }
+                }
+            },
+        }
+        match step {
+            IoStep.Failed => return false,
+            IoStep.Interrupted => continue,
+            IoStep.WouldBlock => {
+                retries += 1u64
+                if retries > 20u64 {
+                    return false
+                }
+                let wait = std.sync.WaitFlag.new()
+                let _ = wait.wait_timeout(5_000_000u64)
+                std.sync.WaitFlag.close(move wait)
+                continue
+            },
+            IoStep.Bytes(n) => {
+                at += n
+                retries = 0u64
+            },
+        }
+    }
+}
+
+priv fn send_req_quiet(conn: std.os.Fd, id: i64, method: str) -> bool needs { std.sys.Net } {
+    send_line_nb(conn, encode_request(id, method, std.json.Value.Null))
+}
+
+/// Opens a persistent non-blocking subscription socket to `path`.
+pub fn Stream.connect(path: str, want_viz: bool) -> Stream needs { std.sys.Unix, std.sys.Net } {
+    let opened: Option<std.os.Fd> = try {
+        .Some(std.sys.Unix.connect(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match opened {
+        .None => Stream.disconnected(),
+        .Some(conn) => {
+            let ok_nb = try {
+                std.sys.Net.set_nonblocking(conn, true)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            if !ok_nb {
+                std.sys.Net.close_quiet(move conn)
+                return Stream.disconnected()
+            }
+            if !send_req_quiet(conn, 1, "state.subscribe") {
+                std.sys.Net.close_quiet(move conn)
+                return Stream.disconnected()
+            }
+            let viz_on = false
+            let next_id: i64 = 2
+            if want_viz {
+                if !send_req_quiet(conn, 2, "viz.subscribe") {
+                    std.sys.Net.close_quiet(move conn)
+                    return Stream.disconnected()
+                }
+                viz_on = true
+                next_id = 3
+            }
+            Stream {
+                fd: .Some(conn),
+                buf: std.bytes.Bytes.with_capacity(8192u64),
+                viz_sub: viz_on,
+                next_id,
+            }
+        },
+    }
+}
+
+/// Reconnects if disconnected; otherwise returns the existing live stream unchanged.
+pub fn Stream.ensure_connected(move s: Stream, path: str, want_viz: bool) -> Stream needs { std.sys.Unix, std.sys.Net } {
+    if Stream.is_connected(s) {
+        return s
+    }
+    Stream.close(move s)
+    Stream.connect(path, want_viz)
+}
+
+/// Updates the `viz.subscribe` / `viz.unsubscribe` state on the live stream without reconnecting.
+pub fn Stream.set_viz(move s: Stream, want: bool) -> Stream needs { std.sys.Net } {
+    let Stream { fd, buf, viz_sub, next_id } = move s
+    match fd {
+        .None => Stream { fd: .None, buf, viz_sub: false, next_id },
+        .Some(conn) => {
+            if viz_sub == want {
+                return Stream { fd: .Some(conn), buf, viz_sub, next_id }
+            }
+            let method = if want { "viz.subscribe" } else { "viz.unsubscribe" }
+            if send_req_quiet(conn, next_id, method) {
+                Stream { fd: .Some(conn), buf, viz_sub: want, next_id: next_id + 1 }
+            } else {
+                std.sys.Net.close_quiet(move conn)
+                Stream.disconnected()
+            }
+        },
+    }
+}
+
+/// Drains all available non-blocking bytes and returns the coalesced latest-wins event batch.
+pub fn Stream.drain(move s: Stream) -> (Stream, StreamBatch) needs { std.sys.Net } {
+    let Stream { fd, buf, viz_sub, next_id } = move s
+    match fd {
+        .None => (Stream { fd: .None, buf, viz_sub: false, next_id }, StreamBatch.empty(true)),
+        .Some(conn) => {
+            let dead = false
+            loop {
+                if buf.len() >= MAX_LINE_BYTES {
+                    break
+                }
+                let step: IoStep = try {
+                    let n = std.sys.Net.recv_upto(conn, mut buf, 8192u64)?
+                    if n == 0u64 { IoStep.Failed } else { IoStep.Bytes(n) }
+                } catch {
+                    std.sys.IoError { kind, path: _ } => {
+                        if kind.is_interrupted() {
+                            IoStep.Interrupted
+                        } else {
+                            match kind {
+                                std.sys.IoKind.WouldBlock => IoStep.WouldBlock,
+                                _ => IoStep.Failed,
+                            }
+                        }
+                    },
+                }
+                match step {
+                    IoStep.Interrupted => continue,
+                    IoStep.Failed => {
+                        dead = true
+                        break
+                    },
+                    IoStep.WouldBlock => break,
+                    IoStep.Bytes(_) => continue,
+                }
+            }
+            let lines: Vec<str> = []
+            loop {
+                let keep_going = try {
+                    match take_line(mut buf)? {
+                        .Some(line) => {
+                            lines.push(line)
+                            true
+                        },
+                        .None => false,
+                    }
+                } catch {
+                    std.Malformed { .. } => true,
+                }
+                if !keep_going {
+                    break
+                }
+            }
+            if buf.len() >= MAX_LINE_BYTES {
+                buf.clear()
+                dead = true
+            }
+            let batch = coalesce_events(lines)
+            if dead {
+                std.sys.Net.close_quiet(move conn)
+                batch.disconnected = true
+                (Stream.disconnected(), batch)
+            } else {
+                (Stream { fd: .Some(conn), buf, viz_sub, next_id }, batch)
+            }
+        },
+    }
+}

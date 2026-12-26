@@ -1,0 +1,146 @@
+namespace evotop_daemon
+
+test "rpc state.get, config.interval, and proc.signal work cleanly" {
+    let cfg = evotop_config.parse_toml("[[hosts]]\nid = \"local\"\nkind = \"local\"\n[[hosts]]\nid = \"node1\"\nkind = \"ssh\"\ntarget = \"node1\"\n")
+    let s = Server.new(cfg)
+
+    let r1 = handle_rpc(mut s, ipc.Request { id: 1, method: "state.get", params: std.json.Value.Null })
+    assert(r1.ok)
+    assert(r1.data.get_view("hosts") is .Some(_))
+
+    let r_ping = handle_rpc(mut s, ipc.Request { id: 10, method: "ping", params: std.json.Value.Null })
+    assert(r_ping.ok)
+    let pv = match r_ping.data.get_view("protocol_version") {
+        .Some(v) => v.as_i64() ?? 0,
+        .None => 0,
+    }
+    assert(pv.to_u64() == ipc.PROTOCOL_VERSION)
+
+    let ip = std.json.object()
+    ip.push("ms", std.json.Value.from_i64(1000))
+    let r2 = handle_rpc(mut s, ipc.Request { id: 2, method: "config.interval", params: ip.finish() })
+    assert(r2.ok)
+    assert(s.interval_ms == 1000u64)
+    assert(s.pending_cmds.len() == 2u64)
+
+    let sp = std.json.object()
+    sp.push("host", std.json.Value.Str("node1"))
+    sp.push("pid", std.json.Value.from_i64(1234))
+    sp.push("sig", std.json.Value.from_i64(15))
+    let r3 = handle_rpc(mut s, ipc.Request { id: 3, method: "proc.signal", params: sp.finish() })
+    assert(r3.ok)
+    assert(r3.deferred_req_id.is_none())
+    assert(s.pending_cmds.len() == 3u64)
+
+    // Synchronous wait mode defers RPC response until ActionDone
+    let spw = std.json.object()
+    spw.push("host", std.json.Value.Str("node1"))
+    spw.push("pid", std.json.Value.from_i64(1234))
+    spw.push("sig", std.json.Value.from_i64(15))
+    spw.push("wait", std.json.Value.Bool(true))
+    let r3w = handle_rpc(mut s, ipc.Request { id: 4, method: "proc.signal", params: spw.finish() })
+    assert(r3w.ok)
+    assert(r3w.deferred_req_id.is_some())
+
+    let bad = handle_rpc(mut s, ipc.Request { id: 5, method: "nope", params: std.json.Value.Null })
+    assert(!bad.ok)
+    assert(bad.code == "unknown_method")
+}
+
+test "rpc validates i64 bounds before narrowing casts" {
+    let cfg = evotop_config.default_config()
+    let s = Server.new(cfg)
+
+    // (1 << 32) + 42 would truncate to pid=42 if cast to i32 before bounds check
+    let sp1 = std.json.object()
+    sp1.push("host", std.json.Value.Str("local"))
+    sp1.push("pid", std.json.Value.from_i64(4294967338))
+    sp1.push("sig", std.json.Value.from_i64(15))
+    let r1 = handle_rpc(mut s, ipc.Request { id: 1, method: "proc.signal", params: sp1.finish() })
+    assert(!r1.ok)
+    assert(r1.code == "bad_args")
+
+    // (1 << 32) + 15 would truncate to sig=15 if cast to i32 before bounds check
+    let sp2 = std.json.object()
+    sp2.push("host", std.json.Value.Str("local"))
+    sp2.push("pid", std.json.Value.from_i64(100))
+    sp2.push("sig", std.json.Value.from_i64(4294967311))
+    let r2 = handle_rpc(mut s, ipc.Request { id: 2, method: "proc.signal", params: sp2.finish() })
+    assert(!r2.ok)
+    assert(r2.code == "bad_args")
+
+    // (1 << 32) + 0 would truncate to prio=0
+    let np = std.json.object()
+    np.push("host", std.json.Value.Str("local"))
+    np.push("pid", std.json.Value.from_i64(100))
+    np.push("prio", std.json.Value.from_i64(4294967296))
+    let r3 = handle_rpc(mut s, ipc.Request { id: 3, method: "proc.nice", params: np.finish() })
+    assert(!r3.ok)
+    assert(r3.code == "bad_args")
+
+    // Negative interval_ms must not wrap to u64::MAX
+    let ip = std.json.object()
+    ip.push("ms", std.json.Value.from_i64(-1))
+    let r4 = handle_rpc(mut s, ipc.Request { id: 4, method: "config.interval", params: ip.finish() })
+    assert(!r4.ok)
+    assert(r4.code == "bad_args")
+    assert(s.pending_cmds.len() == 0u64)
+}
+
+test "on_client disconnects client sending malformed UTF-8 instead of wedging inbox" {
+    provide { std.sys.Host } {
+        let sock = "/tmp/evotop-test-daemon-utf8.sock"
+        let _ = try { std.sys.Fs.remove(sock)?; true } catch { std.sys.IoError { .. } => false }
+        let listener = try { std.sys.Unix.listen(sock, 8)? } catch { std.sys.IoError { .. } => { assert(false); return } }
+        let poll = try { std.sys.Poll.open()? } catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move listener); assert(false); return } }
+        let s = Server.new(evotop_config.default_config())
+        let conns = ConnPool.new()
+
+        let client: Option<std.os.Fd> = try {
+            Option.Some(std.sys.Unix.connect(sock)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        assert(client is .Some(_))
+        let accepted: Option<std.os.Fd> = try {
+            Option.Some(std.sys.Unix.accept(listener)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        let slot_opt: Option<u64> = match move accepted {
+            .Some(af) => {
+                let _ = try { std.sys.Net.set_nonblocking(af, true)?; true } catch { std.sys.IoError { .. } => false }
+                add_client(mut conns, mut poll, move af)
+            },
+            .None => Option.None,
+        }
+        let .Some(slot_idx) = slot_opt else {
+            match move client { .Some(cf) => std.sys.Net.close_quiet(move cf), .None => {} }
+            conns.close_all(mut poll)
+            std.sys.Poll.close(mut poll) ?? ()
+            std.sys.Net.close_quiet(move listener)
+            assert(false)
+            return
+        }
+        assert(conns.len() == 1u64)
+
+        match move client {
+            .Some(cf) => {
+                let bad = std.bytes.Bytes.new()
+                bad.push_byte(255u8)
+                bad.push_byte(254u8)
+                bad.push_byte(10u8)
+                let _ = try { std.sys.Net.send_from(cf, bad, 0u64)?; true } catch { std.sys.IoError { .. } => false }
+                on_client(mut s, mut conns, mut poll, slot_idx, false, false, false)
+                assert(conns.len() == 0u64)
+                std.sys.Net.close_quiet(move cf)
+            },
+            .None => assert(false),
+        }
+
+        conns.close_all(mut poll)
+        std.sys.Poll.close(mut poll) ?? ()
+        std.sys.Net.close_quiet(move listener)
+        let _ = try { std.sys.Fs.remove(sock)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}

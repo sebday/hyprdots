@@ -712,47 +712,30 @@ priv fn emoji_img_lookup(s: OverlayUiState, glyph: str) -> Option<ui.ImageId> {
 
 priv fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
-    let card_st = v.style(ui.Style {
-        pad: ui.Insets.all(14.0),
-        radius: p.corner_radius,
-        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
-        border_w: 2.0,
-        border: .Some(p.accent),
-        clip_children: true,
-    })
+    let card_st = v.style(theme.overlay_card_style(p, p.accent))
     let wrap_both = ui.Insets { left: 0.0, top: theme.SPACE_SM, right: 0.0, bottom: theme.SPACE_SM, specified: true }
-    let wrap_top = ui.Insets { left: 0.0, top: theme.SPACE_SM, right: 0.0, bottom: 0.0, specified: true }
-    let frame_pad = ui.Insets { left: theme.SPACE_MD, top: 12.0, right: theme.SPACE_MD, bottom: 12.0, specified: true }
+    let wrap_top = theme.fieldset_wrap_pad()
+    let frame_pad = theme.fieldset_pad()
     let clr_chip_st = v.style(ui.Style {
-        pad: ui.Insets.xy(5.0, 0.0),
+        pad: ui.Insets.xy(theme.SPACE_XS, 0.0),
         bg: .Some(p.bg),
-        hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.18)),
-        radius: 3.0,
+        hover_bg: .Some(theme.active_surface(p.bg, p)),
+        radius: theme.RADIUS_XS,
     })
     let bl_act_st = v.style(theme.text_style(p.accent, theme.TYPE_BODY, true))
 
-    v.col("clip_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+    v.col("clip_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: theme.CARD_GAP }) { mut v =>
         // Top tab bar
-        v.row("clip_top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-            v.row("clip_tabs", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+        v.row("clip_top", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("clip_tabs", ui.Box { w: .Hug, h: .Hug, gap: theme.ROW_GAP }) { mut v =>
                 theme.tab_btn<Msg>(mut v, "tab_clip", "󰅍 Clipboard", s.clip_tab == 0u8, Msg.ClipSetTab { tab: 0u8 }, p)
                 theme.tab_btn<Msg>(mut v, "tab_emoji", "󰞅 Emoji", s.clip_tab == 1u8, Msg.ClipSetTab { tab: 1u8 }, p)
             }
         }
         // Search box
-        let sb_st = v.style(theme.fieldset_frame_style(p, ui.Insets.xy(10.0, 8.0), false))
-        let q_st = v.style(theme.text_style(p.fg, theme.TYPE_UI, true))
-        let ph_st = v.style(theme.muted_style(p, theme.TYPE_UI))
-        let cur_st = v.style(ui.Style { bg: .Some(p.accent), radius: 1.0 })
-        v.row("clip_sb", ui.Box { style: sb_st, w: .Fill, h: .Fixed(40.0), gap: 8.0, align: .Center }) { mut v =>
-            v.text("si", "", v.style(theme.icon_style(p.muted, theme.TYPE_UI)))
-            if s.clip_query.len() > 0u64 {
-                v.text("sq", theme.truncate_utf8(s.clip_query, 42u64), q_st)
-                v.rect("sc", ui.Box { style: cur_st, w: .Fixed(2.0), h: .Fixed(18.0) })
-            } else {
-                v.text("sph", if s.clip_tab == 1u8 { "Search emoji…" } else { "Search clipboard…" }, ph_st)
-            }
-        }
+        let clip_q = if s.clip_query.len() > 0u64 { theme.truncate_utf8(s.clip_query, 42u64) } else { "" }
+        let clip_ph = if s.clip_tab == 1u8 { "Search emoji…" } else { "Search clipboard…" }
+        theme.text_input_box<Msg>(mut v, "clip_sb", "", clip_q, clip_ph, "", 40.0, p.divider, p)
 
         if s.clip_tab == 0u8 {
             // Clipboard list with rich inline row previews (images + multi-line text) and bottom-right border hint + Clear
@@ -760,7 +743,7 @@ priv fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
             let list_frame_st = v.style(theme.fieldset_frame_style(p, frame_pad, false))
             v.stack("clip_fs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: wrap_both }) { mut v =>
-                    v.col("frame", ui.Box { style: list_frame_st, w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+                    v.col("frame", ui.Box { style: list_frame_st, w: .Fill, h: .Fill, gap: theme.SPACE_XS }) { mut v =>
                         if idxs.len() == 0u64 {
                             v.col("c_emp", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                 v.text("t", "No clipboard entries", v.style(theme.muted_style(p, theme.TYPE_BODY)))
@@ -772,25 +755,17 @@ priv fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
                             while row_i < idxs.len() && shown < 6u64 {
                                 let it = s.clip_items[idxs[row_i]]
                                 let hot = (row_i == s.clip_sel)
-                                let r_st = v.style(ui.Style {
-                                    pad: ui.Insets.xy(10.0, 6.0),
-                                    radius: theme.RADIUS_SM,
-                                    bg: if hot { .Some(ui.Color.over_srgb(p.bg, p.accent, 0.22)) } else { .None },
-                                    hover_bg: .Some(ui.Color.over_srgb(p.bg, p.fg, 0.07)),
-                                    pressed_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.30)),
-                                    border_w: 0.0,
-                                    border: .None,
-                                })
+                                let r_st = v.style(theme.selectable_row_style(p, p.bg, hot))
                                 let txt_st = v.style(theme.text_style(p.fg, theme.TYPE_UI, hot))
                                 let sub_st = v.style(theme.muted_style(p, theme.TYPE_SUB))
                                 let ic_glyph = if it.is_image { "󰋩" } else { "󰅍" }
                                 let ic_col = if hot { p.accent } else { p.muted }
                                 let cid = it.id.clone()
                                 let cid_del = it.id.clone()
-                                v.row("cl_${row_i}", ui.Box { style: r_st, w: .Fill, h: .Fixed(80.0), gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-                                    v.row("cl_main", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                                v.row("cl_${row_i}", ui.Box { style: r_st, w: .Fill, h: .Fixed(80.0), gap: theme.CARD_GAP, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                    v.row("cl_main", ui.Box { w: .Fill, h: .Fill, gap: theme.SPACE_MD, align: .Center }) { mut v =>
                                         v.on_click(Msg.ClipCopy { id: cid })
-                                        v.text("ic", ic_glyph, v.style(theme.icon_style(ic_col, 15.0)))
+                                        v.text("ic", ic_glyph, v.style(theme.icon_style(ic_col, theme.ICON_MD)))
                                         if it.is_image {
                                             let (img_opt, tw, th) = clip_thumb_lookup(s, it.id)
                                             match img_opt {
@@ -806,7 +781,7 @@ priv fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
                                             }
                                         } else {
                                             let lines = wrap_preview_lines(it.raw_text, 44u64, 3u64)
-                                            v.col("pv_col", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                                            v.col("pv_col", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_XXS }) { mut v =>
                                                 if lines.len() == 0u64 {
                                                     v.text("pv0", theme.truncate_utf8(it.preview, 36u64), txt_st)
                                                 } else {
@@ -819,7 +794,7 @@ priv fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
                                             }
                                         }
                                     }
-                                    theme.icon_btn<Msg>(mut v, "del", "󰆴", 22.0, 12.0, p.muted, p.mantle, Msg.ClipDelete { id: cid_del })
+                                    theme.icon_btn<Msg>(mut v, "del", "󰆴", theme.ICON_BTN_SM, theme.ICON_XS, p.muted, p.mantle, Msg.ClipDelete { id: cid_del })
                                 }
                                 row_i += 1u64
                                 shown += 1u64
@@ -845,7 +820,7 @@ priv fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
             let em_frame_st = v.style(theme.fieldset_frame_style(p, frame_pad, false))
             v.stack("emoji_fs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("ewrap", ui.Box { w: .Fill, h: .Fill, pad: wrap_top }) { mut v =>
-                    v.col("eframe", ui.Box { style: em_frame_st, w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+                    v.col("eframe", ui.Box { style: em_frame_st, w: .Fill, h: .Fill, gap: theme.ROW_GAP }) { mut v =>
                         if idxs.len() == 0u64 {
                             v.col("e_emp", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                 v.text("t", "No matching emoji", v.style(theme.muted_style(p, theme.TYPE_BODY)))
@@ -858,7 +833,7 @@ priv fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
                             while r < 8u64 {
                                 let row_start = (start_row + r) * cols
                                 if row_start >= idxs.len() { break }
-                                v.row("er_${r}", ui.Box { w: .Fill, h: .Fixed(50.0), gap: 6.0, align: .Center, justify: .Start }) { mut v =>
+                                v.row("er_${r}", ui.Box { w: .Fill, h: .Fixed(50.0), gap: theme.ROW_GAP, align: .Center, justify: .Start }) { mut v =>
                                     let c: u64 = 0u64
                                     while c < cols && (row_start + c) < idxs.len() {
                                         let flat = row_start + c
@@ -866,9 +841,10 @@ priv fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
                                         let hot = (flat == s.clip_sel)
                                         let cell_st = v.style(ui.Style {
                                             radius: theme.RADIUS_SM,
-                                            bg: if hot { .Some(ui.Color.over_srgb(p.mantle, p.accent, 0.22)) } else { .None },
-                                            hover_bg: .Some(ui.Color.over_srgb(p.mantle, p.fg, 0.10)),
-                                            border_w: if hot { 1.0 } else { 0.0 },
+                                            bg: if hot { .Some(theme.active_surface(p.mantle, p)) } else { .None },
+                                            hover_bg: .Some(theme.hover_surface(p.mantle, p)),
+                                            pressed_bg: .Some(theme.pressed_surface(p.mantle, p)),
+                                            border_w: if hot { theme.BORDER_THIN } else { 0.0 },
                                             border: if hot { .Some(p.accent) } else { .None },
                                         })
                                         let g_copy = em.glyph.clone()
@@ -888,7 +864,7 @@ priv fn draw_clipboard(s: OverlayUiState, mut v: ui.View<Msg>) {
                             }
                             let safe = if s.clip_sel < idxs.len() { s.clip_sel } else { 0u64 }
                             let active_em = s.emoji_items[idxs[safe]]
-                            v.row("e_lbl_r", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.row("e_lbl_r", ui.Box { w: .Fill, h: .Hug, gap: theme.ROW_GAP, align: .Center }) { mut v =>
                                 match emoji_img_lookup(s, active_em.glyph) {
                                     .Some(img_id) => {
                                         v.image("e_ic", ui.Size { w: 17.0, h: 16.0 }, img_id)
@@ -920,39 +896,21 @@ priv fn runner_is_start_menu(window_mode: bool, query: str) -> bool {
 
 priv fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
-    let card_st = v.style(ui.Style {
-        pad: ui.Insets.all(14.0),
-        radius: p.corner_radius,
-        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
-        border_w: 2.0,
-        border: .Some(p.accent),
-        clip_children: true,
-    })
-    v.col("run_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+    let card_st = v.style(theme.overlay_card_style(p, p.accent))
+    v.col("run_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: theme.SECTION_GAP }) { mut v =>
         // Search box
-        let sb_st = v.style(theme.fieldset_frame_style(p, ui.Insets.xy(12.0, 8.0), false))
-        let q_st = v.style(theme.text_style(p.fg, theme.TYPE_UI, true))
-        let ph_st = v.style(theme.muted_style(p, theme.TYPE_UI))
-        let cur_st = v.style(ui.Style { bg: .Some(p.accent), radius: 1.0 })
-        v.row("run_sb", ui.Box { style: sb_st, w: .Fill, h: .Fixed(42.0), gap: 8.0, align: .Center }) { mut v =>
-            v.text("ri", "", v.style(theme.icon_style(p.accent, theme.TYPE_UI)))
-            if s.runner_query.len() > 0u64 {
-                v.text("rq", theme.truncate_utf8(s.runner_query, 42u64), q_st)
-                v.rect("rc", ui.Box { style: cur_st, w: .Fixed(2.0), h: .Fixed(18.0) })
-            } else {
-                v.text("rph", "Search apps, commands, themes, or math…", ph_st)
-            }
-        }
+        let run_q = if s.runner_query.len() > 0u64 { theme.truncate_utf8(s.runner_query, 42u64) } else { "" }
+        theme.text_input_box<Msg>(mut v, "run_sb", "", run_q, "Search apps, commands, themes, or math…", "", 42.0, p.divider, p)
 
-        let wrap_top = ui.Insets { left: 0.0, top: theme.SPACE_SM, right: 0.0, bottom: 0.0, specified: true }
-        let frame_pad = ui.Insets { left: theme.SPACE_MD, top: 12.0, right: theme.SPACE_MD, bottom: 12.0, specified: true }
+        let wrap_top = theme.fieldset_wrap_pad()
+        let frame_pad = theme.fieldset_pad()
         let run_frame_st = v.style(theme.fieldset_frame_style(p, frame_pad, false))
 
         if runner_is_start_menu(s.looks.window_mode, s.runner_query) {
             // Start Menu Pinned Apps grid (4 columns x 3 visible rows)
             v.stack("sm_fs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("sm_wrap", ui.Box { w: .Fill, h: .Fill, pad: wrap_top }) { mut v =>
-                    v.col("sm_frame", ui.Box { style: run_frame_st, w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                    v.col("sm_frame", ui.Box { style: run_frame_st, w: .Fill, h: .Fill, gap: theme.CARD_GAP }) { mut v =>
                         if s.dock_apps.len() == 0u64 {
                             v.col("sm_emp", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                 v.text("t", "No pinned apps", v.style(theme.muted_style(p, theme.TYPE_BODY)))
@@ -965,24 +923,22 @@ priv fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
                             while r < 3u64 {
                                 let row_start = (start_row + r) * cols
                                 if row_start >= s.dock_apps.len() { break }
-                                v.row("smr_${r}", ui.Box { w: .Fill, h: .Fixed(92.0), gap: 8.0, align: .Center, justify: .Start }) { mut v =>
+                                v.row("smr_${r}", ui.Box { w: .Fill, h: .Fixed(92.0), gap: theme.CARD_GAP, align: .Center, justify: .Start }) { mut v =>
                                     let c: u64 = 0u64
                                     while c < cols && (row_start + c) < s.dock_apps.len() {
                                         let app_idx = row_start + c
                                         let app = s.dock_apps[app_idx]
                                         let hot = (app_idx == s.runner_sel)
                                         let cell_st = v.style(ui.Style {
-                                            pad: ui.Insets.xy(6.0, 6.0),
+                                            pad: ui.Insets.all(theme.SPACE_SM),
                                             radius: theme.RADIUS_MD,
-                                            bg: if hot { .Some(ui.Color.over_srgb(p.bg, p.accent, 0.22)) } else { .None },
-                                            hover_bg: .Some(ui.Color.over_srgb(p.bg, p.fg, 0.10)),
-                                            pressed_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.30)),
-                                            border_w: 0.0,
-                                            border: .None,
+                                            bg: if hot { .Some(theme.active_surface(p.bg, p)) } else { .None },
+                                            hover_bg: .Some(theme.hover_surface(p.bg, p)),
+                                            pressed_bg: .Some(theme.pressed_surface(p.bg, p)),
                                         })
                                         let lbl_st = v.style(theme.text_style(if hot { p.accent } else { p.fg }, theme.TYPE_UI, hot))
                                         let launch_i = app_idx
-                                        v.col("sm_${app_idx}", ui.Box { style: cell_st, w: .Fixed(124.0), h: .Fixed(92.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                                        v.col("sm_${app_idx}", ui.Box { style: cell_st, w: .Fixed(124.0), h: .Fixed(92.0), gap: theme.ROW_GAP, align: .Center, justify: .Center }) { mut v =>
                                             v.on_click(Msg.DockLaunch { idx: launch_i })
                                             let img_opt = if app_idx < s.dock_imgs.len() { s.dock_imgs[app_idx] } else { Option<ui.ImageId>.None }
                                             match img_opt {
@@ -990,7 +946,7 @@ priv fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
                                                     v.image("im", ui.Size { w: 44.0, h: 44.0 }, img_id)
                                                 },
                                                 .None => {
-                                                    let fb_st = v.style(theme.text_style(if hot { p.accent } else { p.fg }, 20.0, true))
+                                                    let fb_st = v.style(theme.text_style(if hot { p.accent } else { p.fg }, theme.ICON_LG, true))
                                                     let letter = first_utf8_char(app.name)
                                                     v.text("fb", letter, fb_st)
                                                 },
@@ -1010,14 +966,14 @@ priv fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
 
             // Compact bottom utility bar: Files | Settings | Power
             let util_st = v.style(ui.Style {
-                pad: ui.Insets.xy(8.0, 4.0),
+                pad: ui.Insets.xy(theme.CARD_GAP, theme.SPACE_XS),
                 radius: theme.RADIUS_MD,
                 bg: .Some(p.mantle),
                 border_w: theme.BORDER_THIN,
                 border: .Some(p.divider),
             })
-            v.row("sm_util", ui.Box { style: util_st, w: .Fill, h: .Fixed(38.0), gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.row("sm_ul", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.row("sm_util", ui.Box { style: util_st, w: .Fill, h: .Fixed(38.0), gap: theme.CARD_GAP, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("sm_ul", ui.Box { w: .Hug, h: .Hug, gap: theme.ROW_GAP, align: .Center }) { mut v =>
                     theme.action_btn<Msg>(mut v, "sm_files", "󰉋 Files", Msg.StartAction { action: "files" }, p)
                     theme.action_btn<Msg>(mut v, "sm_set", "󰒠 Settings", Msg.StartAction { action: "settings" }, p)
                 }
@@ -1026,7 +982,7 @@ priv fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
         } else {
             v.stack("run_fs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: wrap_top }) { mut v =>
-                    v.col("frame", ui.Box { style: run_frame_st, w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                    v.col("frame", ui.Box { style: run_frame_st, w: .Fill, h: .Fill, gap: theme.SPACE_XXS }) { mut v =>
                         if s.runner_results.len() == 0u64 {
                             v.col("r_emp", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                 v.text("t", "No matching results", v.style(theme.muted_style(p, theme.TYPE_BODY)))
@@ -1038,37 +994,29 @@ priv fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
                             while ri < s.runner_results.len() && shown < 9u64 {
                                 let it = s.runner_results[ri]
                                 let hot = (ri == s.runner_sel)
-                                let r_st = v.style(ui.Style {
-                                    pad: ui.Insets.xy(10.0, 6.0),
-                                    radius: theme.RADIUS_SM,
-                                    bg: if hot { .Some(ui.Color.over_srgb(p.bg, p.accent, 0.22)) } else { .None },
-                                    hover_bg: .Some(ui.Color.over_srgb(p.bg, p.fg, 0.07)),
-                                    pressed_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.30)),
-                                    border_w: 0.0,
-                                    border: .None,
-                                })
+                                let r_st = v.style(theme.selectable_row_style(p, p.bg, hot))
                                 let nm_st = v.style(theme.text_style(p.fg, theme.TYPE_UI, hot))
                                 let sub_st = v.style(theme.muted_style(p, theme.TYPE_BODY))
                                 let ic_col = if hot { p.accent } else { p.muted }
                                 let img_opt = runner_icon_id(s, it.icon_png_path)
                                 let idx = ri
-                                v.row("rr_${ri}", ui.Box { style: r_st, w: .Fill, h: .Fixed(38.0), gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                v.row("rr_${ri}", ui.Box { style: r_st, w: .Fill, h: .Fixed(38.0), gap: theme.SPACE_MD, align: .Center, justify: .SpaceBetween }) { mut v =>
                                     v.on_click(Msg.RunnerRun { idx })
-                                    v.row("rr_l", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                                        v.row("rr_ic", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center }) { mut v =>
+                                    v.row("rr_l", ui.Box { w: .Fill, h: .Fill, gap: theme.SPACE_MD, align: .Center }) { mut v =>
+                                        v.row("rr_ic", ui.Box { w: .Fixed(theme.ICON_BTN_SM), h: .Fixed(theme.ICON_BTN_SM), align: .Center, justify: .Center }) { mut v =>
                                             match img_opt {
                                                 .Some(img_id) => {
                                                     v.image("im", ui.Size { w: 22.0, h: 22.0 }, img_id)
                                                 },
                                                 .None => {
                                                     let fb_ic = if it.kind == "app" { "󰀻" } else { it.icon }
-                                                    v.text("ic", fb_ic, v.style(theme.icon_style(ic_col, 17.0)))
+                                                    v.text("ic", fb_ic, v.style(theme.icon_style(ic_col, theme.ICON_MD)))
                                                 },
                                             }
                                         }
                                         v.text("nm", theme.truncate_utf8(it.name, 40u64), nm_st)
                                     }
-                                    v.row("rr_r", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                                    v.row("rr_r", ui.Box { w: .Hug, h: .Fill, gap: theme.ROW_GAP, align: .Center }) { mut v =>
                                         if it.pinned {
                                             v.text("pin", "󰐃", v.style(theme.icon_style(p.accent, theme.TYPE_SUB)))
                                         }
@@ -1089,18 +1037,11 @@ priv fn draw_runner(s: OverlayUiState, mut v: ui.View<Msg>) {
 
 priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
-    let card_st = v.style(ui.Style {
-        pad: ui.Insets.all(14.0),
-        radius: p.corner_radius,
-        bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
-        border_w: 2.0,
-        border: .Some(p.accent),
-        clip_children: true,
-    })
-    v.col("menu_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+    let card_st = v.style(theme.overlay_card_style(p, p.accent))
+    v.col("menu_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: theme.SECTION_GAP }) { mut v =>
         // Top zone tabs: Themes | Wallpapers | Looks
-        v.row("menu_tabs", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-            v.row("mt_l", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+        v.row("menu_tabs", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("mt_l", ui.Box { w: .Hug, h: .Hug, gap: theme.ROW_GAP }) { mut v =>
                 theme.tab_btn<Msg>(mut v, "mt_th", "󰸌 Themes", s.menu_tab == 0u8, Msg.MenuSetTab { tab: 0u8 }, p)
                 theme.tab_btn<Msg>(mut v, "mt_wp", "󰏘 Wallpapers", s.menu_tab == 1u8, Msg.MenuSetTab { tab: 1u8 }, p)
                 theme.tab_btn<Msg>(mut v, "mt_lk", "󰒠 Looks", s.menu_tab == 2u8, Msg.MenuSetTab { tab: 2u8 }, p)
@@ -1112,7 +1053,7 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
 
         if s.menu_tab == 0u8 {
             // Themes 3-column picture grid
-            let g = theme.open_fieldset<Msg>(mut v, "th_fs", 10.0, true, p)
+            let g = theme.open_fieldset<Msg>(mut v, "th_fs", theme.SECTION_GAP, true, p)
             let cols: u64 = 3u64
             let sel_row = s.menu_sel / cols
             let start_row: u64 = if sel_row >= 3u64 { sel_row - 2u64 } else { 0u64 }
@@ -1120,7 +1061,7 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
             while r < 3u64 {
                 let row_start = (start_row + r) * cols
                 if row_start >= s.menu_themes.len() { break }
-                v.row("thr_${r}", ui.Box { w: .Fill, h: .Fixed(128.0), gap: 10.0, align: .Start, justify: .Start }) { mut v =>
+                v.row("thr_${r}", ui.Box { w: .Fill, h: .Fixed(128.0), gap: theme.SECTION_GAP, align: .Start, justify: .Start }) { mut v =>
                     let c: u64 = 0u64
                     while c < cols && (row_start + c) < s.menu_themes.len() {
                         let flat = row_start + c
@@ -1129,14 +1070,14 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
                         let tile_st = v.style(ui.Style {
                             radius: theme.RADIUS_MD,
                             bg: .Some(th.bg),
-                            border_w: if hot { 2.5 } else if th.active { 2.0 } else { 1.0 },
+                            border_w: if hot { theme.BORDER_DRAG } else if th.active { theme.BORDER_FOCUS } else { theme.BORDER_THIN },
                             border: .Some(if hot || th.active { p.accent } else { p.divider }),
                             clip_children: true,
                         })
                         let lbl_st = v.style(theme.text_style(if hot || th.active { p.accent } else { p.fg }, theme.TYPE_BODY, hot || th.active))
                         let tname = th.name.clone()
                         let img_opt = menu_thumb_id(s, th.preview_path)
-                        v.col("th_${flat}", ui.Box { w: .Fixed(210.0), h: .Fixed(128.0), gap: 5.0, align: .Center, justify: .Start }) { mut v =>
+                        v.col("th_${flat}", ui.Box { w: .Fixed(210.0), h: .Fixed(128.0), gap: theme.SPACE_XS, align: .Center, justify: .Start }) { mut v =>
                             v.on_click(Msg.MenuApplyTheme { name: tname })
                             v.col("th_im", ui.Box { style: tile_st, w: .Fixed(210.0), h: .Fixed(102.0), align: .Center, justify: .Center }) { mut v =>
                                 match img_opt {
@@ -1144,18 +1085,18 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
                                         v.image("im", ui.Size { w: 210.0, h: 102.0 }, img_id)
                                     },
                                     .None => {
-                                        v.row("sw", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                                            v.rect("s1", ui.Box { style: v.style(ui.Style { bg: .Some(th.accent), radius: 6.0 }), w: .Fixed(18.0), h: .Fixed(18.0) })
-                                            v.rect("s2", ui.Box { style: v.style(ui.Style { bg: .Some(th.green), radius: 6.0 }), w: .Fixed(18.0), h: .Fixed(18.0) })
-                                            v.rect("s3", ui.Box { style: v.style(ui.Style { bg: .Some(th.blue), radius: 6.0 }), w: .Fixed(18.0), h: .Fixed(18.0) })
-                                            v.rect("s4", ui.Box { style: v.style(ui.Style { bg: .Some(th.yellow), radius: 6.0 }), w: .Fixed(18.0), h: .Fixed(18.0) })
+                                        v.row("sw", ui.Box { w: .Hug, h: .Hug, gap: theme.ROW_GAP, align: .Center }) { mut v =>
+                                            v.rect("s1", ui.Box { style: v.style(ui.Style { bg: .Some(th.accent), radius: theme.RADIUS_SM }), w: .Fixed(18.0), h: .Fixed(18.0) })
+                                            v.rect("s2", ui.Box { style: v.style(ui.Style { bg: .Some(th.green), radius: theme.RADIUS_SM }), w: .Fixed(18.0), h: .Fixed(18.0) })
+                                            v.rect("s3", ui.Box { style: v.style(ui.Style { bg: .Some(th.blue), radius: theme.RADIUS_SM }), w: .Fixed(18.0), h: .Fixed(18.0) })
+                                            v.rect("s4", ui.Box { style: v.style(ui.Style { bg: .Some(th.yellow), radius: theme.RADIUS_SM }), w: .Fixed(18.0), h: .Fixed(18.0) })
                                         }
                                     },
                                 }
                             }
-                            v.row("th_lb", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                            v.row("th_lb", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
                                 if th.active {
-                                    v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: 4.0 }), w: .Fixed(7.0), h: .Fixed(7.0) })
+                                    v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: theme.RADIUS_FULL }), w: .Fixed(7.0), h: .Fixed(7.0) })
                                 }
                                 v.text("nm", theme.truncate_utf8(th.name, 22u64), lbl_st)
                             }
@@ -1168,7 +1109,7 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
             theme.close_fieldset<Msg>(mut v, move g, "Themes (${s.menu_themes.len()})", p)
         } else if s.menu_tab == 1u8 {
             // Wallpapers 3-column picture grid
-            let g = theme.open_fieldset<Msg>(mut v, "wp_fs", 10.0, true, p)
+            let g = theme.open_fieldset<Msg>(mut v, "wp_fs", theme.SECTION_GAP, true, p)
             if s.menu_wallpapers.len() == 0u64 {
                 v.col("wp_e", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.text("t", "No wallpapers found", v.style(theme.muted_style(p, theme.TYPE_BODY)))
@@ -1181,7 +1122,7 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
                 while r < 3u64 {
                     let row_start = (start_row + r) * cols
                     if row_start >= s.menu_wallpapers.len() { break }
-                    v.row("wpr_${r}", ui.Box { w: .Fill, h: .Fixed(128.0), gap: 10.0, align: .Start, justify: .Start }) { mut v =>
+                    v.row("wpr_${r}", ui.Box { w: .Fill, h: .Fixed(128.0), gap: theme.SECTION_GAP, align: .Start, justify: .Start }) { mut v =>
                         let c: u64 = 0u64
                         while c < cols && (row_start + c) < s.menu_wallpapers.len() {
                             let flat = row_start + c
@@ -1190,14 +1131,14 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
                             let tile_st = v.style(ui.Style {
                                 radius: theme.RADIUS_MD,
                                 bg: .Some(p.mantle),
-                                border_w: if hot { 2.5 } else if wp.active { 2.0 } else { 1.0 },
+                                border_w: if hot { theme.BORDER_DRAG } else if wp.active { theme.BORDER_FOCUS } else { theme.BORDER_THIN },
                                 border: .Some(if hot || wp.active { p.accent } else { p.divider }),
                                 clip_children: true,
                             })
                             let lbl_st = v.style(theme.text_style(if hot || wp.active { p.accent } else { p.fg }, theme.TYPE_BODY, hot || wp.active))
                             let wpath = wp.path.clone()
                             let img_opt = menu_thumb_id(s, wp.path)
-                            v.col("wp_${flat}", ui.Box { w: .Fixed(210.0), h: .Fixed(128.0), gap: 5.0, align: .Center, justify: .Start }) { mut v =>
+                            v.col("wp_${flat}", ui.Box { w: .Fixed(210.0), h: .Fixed(128.0), gap: theme.SPACE_XS, align: .Center, justify: .Start }) { mut v =>
                                 v.on_click(Msg.MenuApplyWallpaper { path: wpath })
                                 v.col("wp_im", ui.Box { style: tile_st, w: .Fixed(210.0), h: .Fixed(102.0), align: .Center, justify: .Center }) { mut v =>
                                     match img_opt {
@@ -1205,13 +1146,13 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
                                             v.image("im", ui.Size { w: 210.0, h: 102.0 }, img_id)
                                         },
                                         .None => {
-                                            v.text("ic", "󰏘", v.style(theme.icon_style(p.muted, 24.0)))
+                                            v.text("ic", "󰏘", v.style(theme.icon_style(p.muted, theme.ICON_XL)))
                                         },
                                     }
                                 }
-                                v.row("wp_lb", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                                v.row("wp_lb", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
                                     if wp.active {
-                                        v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: 4.0 }), w: .Fixed(7.0), h: .Fixed(7.0) })
+                                        v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: theme.RADIUS_FULL }), w: .Fixed(7.0), h: .Fixed(7.0) })
                                     }
                                     v.text("fn", theme.truncate_utf8(wp.filename, 24u64), lbl_st)
                                 }
@@ -1230,9 +1171,9 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
             let val_st = v.style(theme.text_style(p.accent, theme.TYPE_BODY, true))
             let muted_lbl_st = v.style(theme.muted_style(p, theme.TYPE_BODY))
 
-            v.row("lk_cols", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
-                v.col("lk_left", ui.Box { w: .Fixed(334.0), h: .Fill, gap: 10.0 }) { mut v =>
-                    let g = theme.open_fieldset<Msg>(mut v, "lk_fs", 6.0, false, p)
+            v.row("lk_cols", ui.Box { w: .Fill, h: .Fill, gap: theme.SECTION_GAP }) { mut v =>
+                v.col("lk_left", ui.Box { w: .Fixed(334.0), h: .Fill, gap: theme.SECTION_GAP }) { mut v =>
+                    let g = theme.open_fieldset<Msg>(mut v, "lk_fs", theme.ROW_GAP, false, p)
                     v.row("lk_rnd", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center, justify: .SpaceBetween }) { mut v =>
                         v.text("l", "Rounded corners", lbl_st)
                         theme.toggle_switch<Msg>(mut v, "sw_rnd", lk.rounding_on, Msg.LooksToggle { key: "rounding" }, p)
@@ -1250,7 +1191,7 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
                         theme.toggle_switch<Msg>(mut v, "sw_win", lk.window_mode, Msg.LooksToggle { key: "window-mode" }, p)
                     }
                     theme.divider<Msg>(mut v, "lk_d", p)
-                    v.col("lk_aop", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.col("lk_aop", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_XS }) { mut v =>
                         v.row("lk_ah", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
                             v.text("l", "Active opacity", lbl_st)
                             v.text("va", "${lk.active_opacity}%", val_st)
@@ -1259,7 +1200,7 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
                             Msg.LooksOpacity { which: "active", pct: nv }
                         }
                     }
-                    v.col("lk_iop", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.col("lk_iop", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_XS }) { mut v =>
                         v.row("lk_ih", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
                             v.text("l", "Inactive opacity", lbl_st)
                             v.text("vi", "${lk.inactive_opacity}%", val_st)
@@ -1270,19 +1211,19 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
                     }
                     theme.close_fieldset<Msg>(mut v, move g, "Hyprland Looks", p)
 
-                    let wg = theme.open_fieldset<Msg>(mut v, "bw_fs", 6.0, true, p)
+                    let wg = theme.open_fieldset<Msg>(mut v, "bw_fs", theme.ROW_GAP, true, p)
                     let wr: u64 = 0u64
                     while wr * 2u64 < s.bar_widgets.len() {
-                        v.row("bwr_${wr}", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 12.0, align: .Center }) { mut v =>
+                        v.row("bwr_${wr}", ui.Box { w: .Fill, h: .Fixed(32.0), gap: theme.SPACE_MD, align: .Center }) { mut v =>
                             let wc: u64 = 0u64
                             while wc < 2u64 {
                                 let wi = wr * 2u64 + wc
                                 if wi < s.bar_widgets.len() {
                                     let bw = s.bar_widgets[wi]
-                                    let wico_st = v.style(theme.icon_style(if bw.enabled { p.fg } else { p.muted }, 13.0))
+                                    let wico_st = v.style(theme.icon_style(if bw.enabled { p.fg } else { p.muted }, theme.ICON_SM))
                                     let bw_id = bw.id.clone()
-                                    v.row("bw_${bw.id}", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-                                        v.row("bwl", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                    v.row("bw_${bw.id}", ui.Box { w: .Fill, h: .Fill, gap: theme.ROW_GAP, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                        v.row("bwl", ui.Box { w: .Hug, h: .Hug, gap: theme.ROW_GAP, align: .Center }) { mut v =>
                                             v.text("ic", bw.icon.clone(), wico_st)
                                             v.text("nm", bw.name.clone(), if bw.enabled { lbl_st } else { muted_lbl_st })
                                         }
@@ -1300,25 +1241,25 @@ priv fn draw_menu(s: OverlayUiState, mut v: ui.View<Msg>) {
                 }
 
                 v.col("lk_right", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    let bg = theme.open_fieldset<Msg>(mut v, "bp_fs", 3.0, true, p)
+                    let bg = theme.open_fieldset<Msg>(mut v, "bp_fs", theme.SPACE_3, true, p)
                     let bi: u64 = 0u64
                     while bi < s.bar_panels.len() {
                         let bp = s.bar_panels[bi]
                         let dragging = s.bar_drag_id == bp.id
                         let row_st = v.style(ui.Style {
-                            pad: ui.Insets.xy(8.0, 2.0),
+                            pad: ui.Insets.xy(theme.CARD_GAP, theme.SPACE_XXS),
                             radius: theme.RADIUS_SM,
-                            bg: if dragging { .Some(ui.Color.over_srgb(p.mantle, p.accent, 0.22)) } else { .None },
-                            hover_bg: .Some(ui.Color.over_srgb(p.mantle, p.fg, 0.08)),
-                            border_w: if dragging { 1.0 } else { 0.0 },
+                            bg: if dragging { .Some(theme.active_surface(p.mantle, p)) } else { .None },
+                            hover_bg: .Some(theme.hover_surface(p.mantle, p)),
+                            border_w: if dragging { theme.BORDER_THIN } else { 0.0 },
                             border: if dragging { .Some(p.accent) } else { .None },
                         })
-                        let grip_st = v.style(theme.icon_style(if dragging { p.accent } else { p.muted }, 12.0))
-                        let ico_st = v.style(theme.icon_style(if dragging { p.accent } else if bp.enabled { p.fg } else { p.muted }, 14.0))
+                        let grip_st = v.style(theme.icon_style(if dragging { p.accent } else { p.muted }, theme.ICON_XS))
+                        let ico_st = v.style(theme.icon_style(if dragging { p.accent } else if bp.enabled { p.fg } else { p.muted }, theme.ICON_SM))
                         let bp_id_drag = bp.id.clone()
                         let bp_id_tog = bp.id.clone()
-                        v.row("bp_${bp.id}", ui.Box { style: row_st, w: .Fill, h: .Fixed(30.0), gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-                            v.row("bp_g", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.row("bp_${bp.id}", ui.Box { style: row_st, w: .Fill, h: .Fixed(30.0), gap: theme.CARD_GAP, align: .Center, justify: .SpaceBetween }) { mut v =>
+                            v.row("bp_g", ui.Box { w: .Fill, h: .Fill, gap: theme.CARD_GAP, align: .Center }) { mut v =>
                                 v.on_drag({ ev: ui.DragEvent =>
                                     match ev.kind {
                                         .Start => .Some(Msg.BarPanelDragStart { id: bp_id_drag.clone() }),

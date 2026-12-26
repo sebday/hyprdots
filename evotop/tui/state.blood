@@ -1,0 +1,817 @@
+namespace evotop_tui
+
+pub const CANVAS_CPU: u32 = 1u32
+pub const CANVAS_NET: u32 = 2u32
+pub const CANVAS_FLEET_BASE: u32 = 100u32
+
+pub struct HostCfg {
+    pub id: str,
+    pub label: str,
+    pub is_ssh: bool,
+    pub allow_signals: bool,
+}
+
+pub struct HostSlot {
+    pub cfg: HostCfg,
+    pub status: evotop_model.HostStatus,
+    pub sample: evotop_model.HostSample,
+    pub history: evotop_model.HostHistory,
+    pub net_iface: str,
+    pub sample_count: u64,
+}
+
+pub fn HostSlot.empty(id: str, label: str, is_ssh: bool, history_len: u64) -> HostSlot {
+    HostSlot {
+        cfg: HostCfg { id: id.clone(), label: label.clone(), is_ssh, allow_signals: true },
+        status: evotop_model.HostStatus.Connecting,
+        sample: evotop_model.HostSample.empty(label),
+        history: evotop_model.HostHistory.new(history_len),
+        net_iface: "",
+        sample_count: 0u64,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ModalKind {
+    None
+    Help
+    ConfirmTerm
+    ConfirmKill
+}
+
+pub struct PendingRpc {
+    pub method: str,
+    pub params: std.json.Value,
+}
+
+pub enum Msg {
+    DaemonConnected
+    DaemonDisconnected
+    DaemonLine { line: str }
+    RpcError { message: str }
+    ClockTick { hms: str }
+    ThemeTick
+    SelectHost { idx: u64 }
+    NextHost
+    PrevHost
+    StepInterval { delta: i32 }
+    TypeFilterChar { ch: u32 }
+    BackspaceFilter
+    ClearFilter
+    FocusFilter
+    BlurFilter
+    ClearFilterOrClose
+    SelectProcRow { pid: i32 }
+    StepProc { delta: i64 }
+    ToggleProcDetail
+    CloseProcDetail
+    CycleSort { delta: i32 }
+    SetSort { field: evotop_model.SortField }
+    ToggleReverse
+    ToggleTree
+    TogglePerCore
+    CycleNetIface { delta: i32 }
+    ToggleMemUnits
+    AskTerm
+    AskKill
+    ConfirmSignal
+    CancelModal
+    ToggleHelp
+    ReconnectAll
+    Quit
+}
+
+pub struct AppState {
+    pub home: str,
+    pub socket_path: str,
+    pub pal: evotui.TuiPalette,
+    pub daemon_connected: bool,
+    pub hosts: Vec<HostSlot>,
+    pub active_host: u64,
+    pub interval_ms: u64,
+    pub history_len: u64,
+    pub disk_warn_pct: u64,
+    pub show_gpu: bool,
+    pub filter: str,
+    pub filter_focused: bool,
+    pub sort: evotop_model.SortField,
+    pub reverse: bool,
+    pub tree: bool,
+    pub per_core: bool,
+    pub net_sync: bool,
+    pub net_auto: bool,
+    pub mem_show_bytes: bool,
+    pub selected_pid: i32,
+    pub selected_idx: i64,
+    pub proc_scroll: u64,
+    pub proc_page_size: u64,
+    pub show_proc_detail: bool,
+    pub modal: ModalKind,
+    pub pending_sig_host: u64,
+    pub pending_sig_pid: i32,
+    pub pending_sig_name: str,
+    pub pending_sig_user: str,
+    pub cached_procs: Vec<evotop_model.DisplayProc>,
+    pub procs_dirty: bool,
+    pub toast_text: str,
+    pub toast_ok: bool,
+    pub toast_until_ns: i64,
+    pub clock_hms: str,
+    pub should_quit: bool,
+    pub pending_rpcs: Vec<PendingRpc>,
+}
+
+pub fn new_state(home: str, socket_path: str, pal: evotui.TuiPalette) -> AppState {
+    AppState {
+        home: home.clone(),
+        socket_path: socket_path.clone(),
+        pal,
+        daemon_connected: false,
+        hosts: [],
+        active_host: 0u64,
+        interval_ms: 2000u64,
+        history_len: 180u64,
+        disk_warn_pct: 90u64,
+        show_gpu: true,
+        filter: "",
+        filter_focused: false,
+        sort: evotop_model.SortField.Cpu,
+        reverse: false,
+        tree: false,
+        per_core: false,
+        net_sync: true,
+        net_auto: true,
+        mem_show_bytes: false,
+        selected_pid: 0,
+        selected_idx: 0,
+        proc_scroll: 0u64,
+        proc_page_size: 16u64,
+        show_proc_detail: false,
+        modal: ModalKind.None,
+        pending_sig_host: 0u64,
+        pending_sig_pid: 0,
+        pending_sig_name: "",
+        pending_sig_user: "",
+        cached_procs: [],
+        procs_dirty: true,
+        toast_text: "",
+        toast_ok: true,
+        toast_until_ns: 0,
+        clock_hms: "--:--:--",
+        should_quit: false,
+        pending_rpcs: [],
+    }
+}
+
+priv fn compute_proc_rows(s: AppState) -> Vec<evotop_model.DisplayProc> {
+    if s.active_host >= s.hosts.len() { return [] }
+    let hs = s.hosts[s.active_host]
+    let cores = if hs.sample.cpu.cores.len() > 0u64 { hs.sample.cpu.cores.len().to_u32() } else { 1u32 }
+    let q = evotop_model.ProcQuery {
+        filter: s.filter.clone(),
+        sort: s.sort,
+        reverse: s.reverse,
+        tree: s.tree,
+        per_core: s.per_core,
+        core_count: cores,
+    }
+    evotop_model.build_proc_view(hs.sample.procs, q)
+}
+
+pub fn ensure_proc_cache(mut s: AppState) {
+    if s.procs_dirty {
+        s.cached_procs = compute_proc_rows(s)
+        s.procs_dirty = false
+    }
+}
+
+pub fn active_proc_rows(s: AppState) -> Vec<evotop_model.DisplayProc> {
+    if !s.procs_dirty {
+        return s.cached_procs.clone()
+    }
+    compute_proc_rows(s)
+}
+
+pub fn selected_proc_index(s: AppState, rows: Vec<evotop_model.DisplayProc>) -> u64 {
+    if rows.len() == 0u64 { return 0u64 }
+    if s.selected_pid > 0 {
+        let i: u64 = 0u64
+        while i < rows.len() {
+            if rows[i].row.pid == s.selected_pid {
+                return i
+            }
+            i += 1u64
+        }
+    }
+    if s.selected_idx < 0 { 0u64 }
+    else if s.selected_idx.to_u64() >= rows.len() { rows.len() - 1u64 }
+    else { s.selected_idx.to_u64() }
+}
+
+pub fn resolve_selected_proc(s: AppState, rows: Vec<evotop_model.DisplayProc>) -> Option<evotop_model.DisplayProc> {
+    if rows.len() == 0u64 { return .None }
+    let idx = selected_proc_index(s, rows)
+    .Some(rows[idx].clone())
+}
+
+// ---- Wire JSON decoders via zero-DOM std.json.Cursor + @derive(std.Json) ----
+
+priv fn cursor_ring(c: std.json.Cursor, cap: u64) -> evotop_model.RingBuf {
+    let rb = evotop_model.RingBuf.new(cap)
+    let cur = c
+    loop {
+        let next = try { cur.next_elem()? } catch { std.json.Bad { .. } => break }
+        match next {
+            .Some(el) => {
+                let v = try { el.as_f64()? } catch { std.json.Bad { .. } => 0.0 }
+                rb.push(v)
+            },
+            .None => break,
+        }
+    }
+    rb
+}
+
+priv fn cursor_status(c: std.json.Cursor) -> evotop_model.HostStatus {
+    let st = try { c.str_or("status", "connecting")? } catch { std.json.Bad { .. } => "connecting" }
+    if st == "online" { return evotop_model.HostStatus.Online }
+    if st == "reconnecting" {
+        let att = try { c.u64_or("attempt", 1u64)? } catch { std.json.Bad { .. } => 1u64 }
+        let err = try { c.str_or("error", "")? } catch { std.json.Bad { .. } => "" }
+        return evotop_model.HostStatus.Reconnecting { attempt: att.to_u32(), error: err }
+    }
+    if st == "offline" {
+        let err = try { c.str_or("error", "")? } catch { std.json.Bad { .. } => "" }
+        return evotop_model.HostStatus.Offline { error: err }
+    }
+    evotop_model.HostStatus.Connecting
+}
+
+priv fn opt_field_quiet(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    try { c.opt_field(key)? } catch { std.json.Bad { .. } => Option.None }
+}
+
+priv fn apply_snapshot_cursor(mut s: AppState, data: std.json.Cursor, now_ns: i64) {
+    s.daemon_connected = true
+    let proto_v = try { data.u64_or("protocol_version", 1u64)? } catch { std.json.Bad { .. } => 1u64 }
+    if proto_v != ipc.PROTOCOL_VERSION {
+        s.toast_text = "Daemon protocol mismatch (v${proto_v} != v${ipc.PROTOCOL_VERSION}); run evotop restart"
+        s.toast_ok = false
+        s.toast_until_ns = now_ns + 10000000000
+    }
+    s.interval_ms = try { data.u64_or("interval_ms", s.interval_ms)? } catch { std.json.Bad { .. } => s.interval_ms }
+    s.history_len = try { data.u64_or("history_len", s.history_len)? } catch { std.json.Bad { .. } => s.history_len }
+    s.disk_warn_pct = try { data.u64_or("disk_warn_pct", s.disk_warn_pct)? } catch { std.json.Bad { .. } => s.disk_warn_pct }
+    s.show_gpu = try { data.bool_or("show_gpu", s.show_gpu)? } catch { std.json.Bad { .. } => s.show_gpu }
+
+    let slots: Vec<HostSlot> = []
+    match opt_field_quiet(data, "hosts") {
+        .Some(harr) => {
+            let cur = harr
+            loop {
+                let next = try { cur.next_elem()? } catch { std.json.Bad { .. } => break }
+                let .Some(h) = next else { break }
+                let cfg_opt = opt_field_quiet(h, "cfg")
+                let id = match cfg_opt {
+                    .Some(co) => try { co.str_or("id", "host")? } catch { std.json.Bad { .. } => "host" },
+                    .None => "host",
+                }
+                let label = match cfg_opt {
+                    .Some(co) => try { co.str_or("label", id.clone())? } catch { std.json.Bad { .. } => id.clone() },
+                    .None => id.clone(),
+                }
+                let kind = match cfg_opt {
+                    .Some(co) => try { co.str_or("kind", "ssh")? } catch { std.json.Bad { .. } => "ssh" },
+                    .None => "ssh",
+                }
+                let allow = match cfg_opt {
+                    .Some(co) => try { co.bool_or("allow_signals", true)? } catch { std.json.Bad { .. } => true },
+                    .None => true,
+                }
+                let status = cursor_status(h)
+                let sample = try {
+                    match h.opt_field("sample")? {
+                        .Some(sc) => sc.decode<evotop_model.HostSample>()?,
+                        .None => evotop_model.HostSample.empty(label),
+                    }
+                } catch {
+                    std.json.Bad { .. } => evotop_model.HostSample.empty(label),
+                }
+                let cap = if s.history_len < 16u64 { 180u64 } else { s.history_len }
+                let hist = evotop_model.HostHistory.new(cap)
+                match opt_field_quiet(h, "history") {
+                    .Some(ho) => {
+                        let hcap = try { ho.u64_or("cap", cap)? } catch { std.json.Bad { .. } => cap }
+                        hist.cap = if hcap < 16u64 { cap } else { hcap }
+                        match opt_field_quiet(ho, "cpu_total") {
+                            .Some(rc) => { hist.cpu_total = cursor_ring(rc, hist.cap) },
+                            .None => {},
+                        }
+                        match opt_field_quiet(ho, "cpu_lower") {
+                            .Some(rc) => { hist.cpu_lower = cursor_ring(rc, hist.cap) },
+                            .None => {},
+                        }
+                        match opt_field_quiet(ho, "mem_pct") {
+                            .Some(rc) => { hist.mem_pct = cursor_ring(rc, hist.cap) },
+                            .None => {},
+                        }
+                        match opt_field_quiet(ho, "net_rx") {
+                            .Some(rc) => { hist.net_rx = cursor_ring(rc, hist.cap) },
+                            .None => {},
+                        }
+                        match opt_field_quiet(ho, "net_tx") {
+                            .Some(rc) => { hist.net_tx = cursor_ring(rc, hist.cap) },
+                            .None => {},
+                        }
+                        hist.tracked_iface = try { ho.str_or("tracked_iface", "")? } catch { std.json.Bad { .. } => "" }
+                        match opt_field_quiet(ho, "cores") {
+                            .Some(carr) => {
+                                let ccur = carr
+                                loop {
+                                    let cn = try { ccur.next_elem()? } catch { std.json.Bad { .. } => break }
+                                    match cn {
+                                        .Some(ce) => hist.cores.push(cursor_ring(ce, 48u64)),
+                                        .None => break,
+                                    }
+                                }
+                            },
+                            .None => {},
+                        }
+                    },
+                    .None => {},
+                }
+                let sc = try { h.u64_or("sample_count", 0u64)? } catch { std.json.Bad { .. } => 0u64 }
+                let net_ifc = hist.tracked_iface.clone()
+                slots.push(HostSlot {
+                    cfg: HostCfg { id, label, is_ssh: kind != "local", allow_signals: allow },
+                    status,
+                    sample,
+                    history: hist,
+                    net_iface: net_ifc,
+                    sample_count: sc,
+                })
+            }
+        },
+        .None => {},
+    }
+    if slots.len() > 0u64 {
+        s.hosts = slots
+        if s.active_host >= s.hosts.len() {
+            s.active_host = 0u64
+        }
+        s.procs_dirty = true
+    }
+}
+
+pub fn apply_daemon_line(mut s: AppState, line: str, now_ns: i64) -> bool {
+    let tv = std.text.trim_view(line)
+    if tv.len() == 0u64 || tv.byte(0u64) != 123u8 { return false }
+    let raw_bytes: [u8] = line
+    let root = std.json.Cursor.new(raw_bytes)
+    let ev = try {
+        root.str_or("event", "")?
+    } catch {
+        std.json.Bad { .. } => return false,
+    }
+    if ev.len() == 0u64 { return false }
+    let data = try {
+        root.field("data")?
+    } catch {
+        std.json.Bad { .. } => return false,
+    }
+    if ev == "snapshot" {
+        apply_snapshot_cursor(mut s, data, now_ns)
+        return true
+    }
+    if ev == "sample" {
+        s.daemon_connected = true
+        let hidx = try { data.u64_or("host_idx", 0u64)? } catch { std.json.Bad { .. } => return false }
+        if hidx < s.hosts.len() {
+            let parsed = try {
+                data.field("sample")?.decode<evotop_model.HostSample>()?
+            } catch {
+                std.json.Bad { .. } => return false,
+            }
+            let pref = s.hosts[hidx].net_iface.clone()
+            s.hosts[hidx].history.record(parsed, pref)
+            if s.hosts[hidx].net_iface.len() == 0u64 && s.hosts[hidx].history.tracked_iface.len() > 0u64 {
+                s.hosts[hidx].net_iface = s.hosts[hidx].history.tracked_iface.clone()
+            }
+            s.hosts[hidx].sample = move parsed
+            s.hosts[hidx].status = evotop_model.HostStatus.Online
+            s.hosts[hidx].sample_count += 1u64
+            if hidx == s.active_host {
+                s.procs_dirty = true
+            }
+            return true
+        }
+        return false
+    }
+    if ev == "status" {
+        s.daemon_connected = true
+        let hidx = try { data.u64_or("host_idx", 0u64)? } catch { std.json.Bad { .. } => return false }
+        if hidx < s.hosts.len() {
+            s.hosts[hidx].status = cursor_status(data)
+            return true
+        }
+        return false
+    }
+    if ev == "action" {
+        let ok = try { data.bool_or("ok", false)? } catch { std.json.Bad { .. } => false }
+        let msg = try { data.str_or("message", "")? } catch { std.json.Bad { .. } => "" }
+        s.toast_text = msg
+        s.toast_ok = ok
+        s.toast_until_ns = now_ns + 4500000000
+        return true
+    }
+    if ev == "config" {
+        let ms = try { data.u64_or("interval_ms", 2000u64)? } catch { std.json.Bad { .. } => 2000u64 }
+        s.interval_ms = ms
+        return true
+    }
+    false
+}
+
+priv fn step_interval_ms(cur: u64, delta: i32) -> u64 {
+    let presets: Vec<u64> = [500u64, 1000u64, 2000u64, 3000u64, 5000u64]
+    let idx: i64 = 2
+    let i: u64 = 0u64
+    while i < presets.len() {
+        if presets[i] >= cur { idx = i.to_i64(); break }
+        i += 1u64
+    }
+    let next = idx + delta.to_i64()
+    let cl = if next < 0 { 0u64 } else if next.to_u64() >= presets.len() { presets.len() - 1u64 } else { next.to_u64() }
+    presets[cl]
+}
+
+priv fn clear_pending_sig(mut s: AppState) {
+    s.pending_sig_host = 0u64
+    s.pending_sig_pid = 0
+    s.pending_sig_name = ""
+    s.pending_sig_user = ""
+}
+
+priv fn pin_selected_proc(mut s: AppState) -> bool {
+    ensure_proc_cache(mut s)
+    match resolve_selected_proc(s, s.cached_procs) {
+        .Some(dp) => {
+            s.pending_sig_host = s.active_host
+            s.pending_sig_pid = dp.row.pid
+            s.pending_sig_name = dp.row.name.clone()
+            s.pending_sig_user = dp.row.user.clone()
+            true
+        },
+        .None => false,
+    }
+}
+
+priv fn queue_signal_rpc(mut s: AppState, sig: i32, now_ns: i64) {
+    if s.pending_sig_pid <= 0 {
+        return
+    }
+    let target_host = s.pending_sig_host
+    let target_pid = s.pending_sig_pid
+    let target_name = s.pending_sig_name.clone()
+    clear_pending_sig(mut s)
+
+    let p = std.json.object()
+    p.push("host_idx", std.json.Value.from_u64(target_host))
+    p.push("pid", std.json.Value.from_i64(target_pid.to_i64()))
+    p.push("sig", std.json.Value.from_i64(sig.to_i64()))
+    s.pending_rpcs.push(PendingRpc { method: "proc.signal", params: p.finish() })
+    let hlbl = if target_host < s.hosts.len() { s.hosts[target_host].cfg.label.clone() } else { "host" }
+    s.toast_text = "Sending sig ${sig} to ${target_name} (${target_pid}) on ${hlbl}…"
+    s.toast_ok = true
+    s.toast_until_ns = now_ns + 3500000000
+}
+
+priv fn append_ascii_char(s: str, ch: u32) -> str {
+    if ch < 32u32 || ch > 126u32 { return s.clone() }
+    let b = std.bytes.Bytes.with_capacity(s.len() + 1u64)
+    b.push_str(s)
+    b.push_byte(ch.to_u8())
+    try { std.bytes.to_str(b.view_of())? } catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn pop_last_char(s: str) -> str {
+    let n = s.len()
+    if n <= 1u64 { return "" }
+    let end = s.floor_char_boundary(n - 1u64)
+    if end == 0u64 { "" } else { s[0..end].clone() }
+}
+
+priv fn clamp_proc_scroll(mut s: AppState, total_rows: u64, sel_idx: u64) {
+    let page = if s.proc_page_size < 1u64 { 1u64 } else { s.proc_page_size }
+    if total_rows == 0u64 {
+        s.proc_scroll = 0u64
+        return
+    }
+    if sel_idx < s.proc_scroll {
+        s.proc_scroll = sel_idx
+    } else if sel_idx >= s.proc_scroll + page {
+        s.proc_scroll = sel_idx + 1u64 - page
+    }
+    let max_scroll = if total_rows > page { total_rows - page } else { 0u64 }
+    if s.proc_scroll > max_scroll {
+        s.proc_scroll = max_scroll
+    }
+}
+
+pub fn apply_msg(mut s: AppState, move msg: Msg, now_ns: i64) -> bool {
+    let expired = false
+    if s.toast_until_ns > 0 && now_ns > s.toast_until_ns {
+        s.toast_text = ""
+        s.toast_until_ns = 0
+        expired = true
+    }
+    match move msg {
+        .DaemonConnected => {
+            if !s.daemon_connected {
+                s.daemon_connected = true
+                return true
+            }
+            expired
+        },
+        .DaemonDisconnected => {
+            if s.daemon_connected {
+                s.daemon_connected = false
+                return true
+            }
+            expired
+        },
+        .DaemonLine { line } => {
+            let changed = apply_daemon_line(mut s, line, now_ns)
+            changed || expired
+        },
+        .RpcError { message } => {
+            s.toast_text = if message.len() > 0u64 { message } else { "RPC failed" }
+            s.toast_ok = false
+            s.toast_until_ns = now_ns + 4000000000
+            true
+        },
+        .ClockTick { hms } => {
+            if s.clock_hms != hms {
+                s.clock_hms = hms
+                return true
+            }
+            expired
+        },
+        .ThemeTick => true,
+        .SelectHost { idx } => {
+            if idx < s.hosts.len() {
+                s.active_host = idx
+                s.selected_pid = 0
+                s.selected_idx = 0
+                s.proc_scroll = 0u64
+                s.modal = ModalKind.None
+                clear_pending_sig(mut s)
+                s.procs_dirty = true
+                return true
+            }
+            expired
+        },
+        .NextHost => {
+            if s.hosts.len() > 0u64 {
+                s.active_host = (s.active_host + 1u64) % s.hosts.len()
+                s.selected_pid = 0
+                s.selected_idx = 0
+                s.proc_scroll = 0u64
+                s.modal = ModalKind.None
+                clear_pending_sig(mut s)
+                s.procs_dirty = true
+                return true
+            }
+            expired
+        },
+        .PrevHost => {
+            if s.hosts.len() > 0u64 {
+                s.active_host = (s.active_host + s.hosts.len() - 1u64) % s.hosts.len()
+                s.selected_pid = 0
+                s.selected_idx = 0
+                s.proc_scroll = 0u64
+                s.modal = ModalKind.None
+                clear_pending_sig(mut s)
+                s.procs_dirty = true
+                return true
+            }
+            expired
+        },
+        .StepInterval { delta } => {
+            let next = step_interval_ms(s.interval_ms, delta)
+            if next != s.interval_ms {
+                s.interval_ms = next
+                let p = std.json.object()
+                p.push("ms", std.json.Value.from_u64(next))
+                s.pending_rpcs.push(PendingRpc { method: "config.interval", params: p.finish() })
+                s.toast_text = "Update interval: ${next}ms"
+                s.toast_ok = true
+                s.toast_until_ns = now_ns + 2000000000
+                return true
+            }
+            expired
+        },
+        .TypeFilterChar { ch } => {
+            if s.filter.len() < 48u64 {
+                s.filter = append_ascii_char(s.filter, ch)
+                s.selected_idx = 0
+                s.selected_pid = 0
+                s.proc_scroll = 0u64
+                s.procs_dirty = true
+                return true
+            }
+            expired
+        },
+        .BackspaceFilter => {
+            if s.filter.len() > 0u64 {
+                s.filter = pop_last_char(s.filter)
+                s.selected_idx = 0
+                s.selected_pid = 0
+                s.proc_scroll = 0u64
+                s.procs_dirty = true
+                return true
+            }
+            expired
+        },
+        .ClearFilter => {
+            if s.filter.len() > 0u64 {
+                s.filter = ""
+                s.selected_idx = 0
+                s.selected_pid = 0
+                s.proc_scroll = 0u64
+                s.procs_dirty = true
+                return true
+            }
+            expired
+        },
+        .FocusFilter => {
+            s.filter_focused = true
+            s.modal = ModalKind.None
+            clear_pending_sig(mut s)
+            true
+        },
+        .BlurFilter => {
+            s.filter_focused = false
+            true
+        },
+        .ClearFilterOrClose => {
+            if s.modal != ModalKind.None {
+                s.modal = ModalKind.None
+                clear_pending_sig(mut s)
+            } else if s.filter_focused {
+                s.filter_focused = false
+            } else if s.filter.len() > 0u64 {
+                s.filter = ""
+                s.selected_idx = 0
+                s.selected_pid = 0
+                s.proc_scroll = 0u64
+                s.procs_dirty = true
+            } else if s.show_proc_detail {
+                s.show_proc_detail = false
+            }
+            true
+        },
+        .SelectProcRow { pid } => {
+            ensure_proc_cache(mut s)
+            let i: u64 = 0u64
+            while i < s.cached_procs.len() {
+                if s.cached_procs[i].row.pid == pid {
+                    if s.selected_pid == pid {
+                        s.show_proc_detail = !s.show_proc_detail
+                    } else {
+                        s.selected_idx = i.to_i64()
+                        s.selected_pid = pid
+                        clamp_proc_scroll(mut s, s.cached_procs.len(), i)
+                    }
+                    return true
+                }
+                i += 1u64
+            }
+            expired
+        },
+        .StepProc { delta } => {
+            ensure_proc_cache(mut s)
+            let n = s.cached_procs.len().to_i64()
+            if n > 0 {
+                let cur = selected_proc_index(s, s.cached_procs).to_i64()
+                let next = cur + delta
+                let cl = if next < 0 { 0 } else if next >= n { n - 1 } else { next }
+                s.selected_idx = cl
+                s.selected_pid = s.cached_procs[cl.to_u64()].row.pid
+                clamp_proc_scroll(mut s, s.cached_procs.len(), cl.to_u64())
+                return true
+            }
+            expired
+        },
+        .ToggleProcDetail => {
+            s.show_proc_detail = !s.show_proc_detail
+            true
+        },
+        .CloseProcDetail => {
+            if s.show_proc_detail {
+                s.show_proc_detail = false
+                return true
+            }
+            expired
+        },
+        .CycleSort { delta } => {
+            s.sort = if delta >= 0 { evotop_model.next_sort_field(s.sort) } else { evotop_model.prev_sort_field(s.sort) }
+            s.procs_dirty = true
+            true
+        },
+        .SetSort { field } => {
+            if s.sort == field { s.reverse = !s.reverse } else { s.sort = field; s.reverse = false }
+            s.procs_dirty = true
+            true
+        },
+        .ToggleReverse => {
+            s.reverse = !s.reverse
+            s.procs_dirty = true
+            true
+        },
+        .ToggleTree => {
+            s.tree = !s.tree
+            s.procs_dirty = true
+            true
+        },
+        .TogglePerCore => {
+            s.per_core = !s.per_core
+            s.procs_dirty = true
+            true
+        },
+        .CycleNetIface { delta } => {
+            if s.active_host < s.hosts.len() {
+                let nets = s.hosts[s.active_host].sample.nets
+                let n = nets.len()
+                if n > 1u64 {
+                    let cur = evotop_model.select_net_index(nets.view_of(), s.hosts[s.active_host].net_iface)
+                    let next = if delta >= 0 { (cur + 1u64) % n } else { (cur + n - 1u64) % n }
+                    s.hosts[s.active_host].net_iface = nets[next].iface.clone()
+                    s.hosts[s.active_host].history.net_rx.clear()
+                    s.hosts[s.active_host].history.net_tx.clear()
+                    return true
+                }
+            }
+            expired
+        },
+        .ToggleMemUnits => {
+            s.mem_show_bytes = !s.mem_show_bytes
+            true
+        },
+        .AskTerm => {
+            if pin_selected_proc(mut s) {
+                s.modal = ModalKind.ConfirmTerm
+                return true
+            }
+            expired
+        },
+        .AskKill => {
+            if pin_selected_proc(mut s) {
+                s.modal = ModalKind.ConfirmKill
+                return true
+            }
+            expired
+        },
+        .ConfirmSignal => {
+            if s.modal == ModalKind.ConfirmTerm {
+                s.modal = ModalKind.None
+                queue_signal_rpc(mut s, 15, now_ns)
+                return true
+            }
+            if s.modal == ModalKind.ConfirmKill {
+                s.modal = ModalKind.None
+                queue_signal_rpc(mut s, 9, now_ns)
+                return true
+            }
+            expired
+        },
+        .CancelModal => {
+            if s.modal != ModalKind.None {
+                s.modal = ModalKind.None
+                clear_pending_sig(mut s)
+                return true
+            }
+            expired
+        },
+        .ToggleHelp => {
+            if s.modal == ModalKind.Help {
+                s.modal = ModalKind.None
+            } else {
+                s.modal = ModalKind.Help
+                clear_pending_sig(mut s)
+            }
+            true
+        },
+        .ReconnectAll => {
+            s.pending_rpcs.push(PendingRpc { method: "host.reconnect", params: std.json.Value.Null })
+            s.toast_text = "Reconnecting remote SSH hosts…"
+            s.toast_ok = true
+            s.toast_until_ns = now_ns + 2500000000
+            true
+        },
+        .Quit => {
+            s.should_quit = true
+            true
+        },
+    }
+}

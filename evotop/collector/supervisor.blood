@@ -1,0 +1,126 @@
+namespace evotop_collector
+
+/// Long-running worker for the local machine.
+pub fn run_local_worker(
+    host_idx: u64,
+    host: evotop_config.HostConfig,
+    initial_interval_ms: u64,
+    cmd_queues: std.sync.Mutex<Vec<Vec<HostCmd>>>,
+    stop_flag: std.sync.Atomic<bool>,
+    evt_ch: std.sync.Channel<CollectorEvent>,
+    wake: sys.WakeSignal,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks, sys.SysHost } {
+    let interval_ms = initial_interval_ms
+    let lc = LocalCollector.new(host.label)
+    let _ = evt_ch.try_send(CollectorEvent.Status {
+        host_idx,
+        status: evotop_model.HostStatus.Online,
+    })
+    wake.signal()
+
+    let _ = try { std.tasks.sleep(std.time.millis(200))?; true } catch { std.tasks.Cancelled { .. } => false }
+
+    let running = true
+    while running && !stop_flag.load(std.sync.Ordering.Acquire) {
+        let sample = lc.sample()
+        let _ = evt_ch.try_send(CollectorEvent.Sample { host_idx, sample })
+        wake.signal()
+
+        let waited: u64 = 0u64
+        while running && waited < interval_ms && !stop_flag.load(std.sync.Ordering.Acquire) {
+            let batch = drain_host_cmds(cmd_queues, host_idx)
+            let refresh_now = false
+            let bi: u64 = 0u64
+            while bi < batch.len() {
+                match batch[bi] {
+                    .Shutdown => { running = false; break },
+                    .Reconnect => { refresh_now = true; break },
+                    .SetInterval { ms } => { interval_ms = evotop_config.clamp_interval(ms) },
+                    .SendSignal { req_id, pid, sig } => {
+                        if !host.allow_signals {
+                            let _ = evt_ch.try_send(CollectorEvent.ActionDone {
+                                req_id,
+                                host_idx,
+                                ok: false,
+                                message: "signals disabled for ${host.label}",
+                            })
+                            wake.signal()
+                        } else {
+                            let (ok, err) = sys.send_signal(pid, sig)
+                            let msg = if ok { "signal ${sig} sent to pid ${pid} on ${host.label}" } else { "${host.label}: ${err}" }
+                            let _ = evt_ch.try_send(CollectorEvent.ActionDone {
+                                req_id,
+                                host_idx,
+                                ok,
+                                message: msg,
+                            })
+                            wake.signal()
+                            if ok { refresh_now = true }
+                        }
+                    },
+                    .SetNice { req_id, pid, prio } => {
+                        if !host.allow_signals {
+                            let _ = evt_ch.try_send(CollectorEvent.ActionDone {
+                                req_id,
+                                host_idx,
+                                ok: false,
+                                message: "signals disabled for ${host.label}",
+                            })
+                            wake.signal()
+                        } else {
+                            let (ok, err) = sys.set_nice(pid, prio)
+                            let msg = if ok { "nice=${prio} set on pid ${pid} (${host.label})" } else { "${host.label}: ${err}" }
+                            let _ = evt_ch.try_send(CollectorEvent.ActionDone {
+                                req_id,
+                                host_idx,
+                                ok,
+                                message: msg,
+                            })
+                            wake.signal()
+                            if ok { refresh_now = true }
+                        }
+                    },
+                }
+                bi += 1u64
+            }
+            if !running || refresh_now { break }
+            let step: u64 = if interval_ms - waited < 100u64 { interval_ms - waited } else { 100u64 }
+            let _ = try {
+                std.tasks.sleep(std.time.millis(step.to_i64()))?
+                true
+            } catch {
+                std.tasks.Cancelled { .. } => { running = false; false },
+            }
+            waited += step
+        }
+    }
+}
+
+/// Entry point for any forked collector worker: receives its `WorkerBoot` from `boot_ch`
+/// and runs either the local or SSH worker loop.
+pub fn run_worker_from_boot(
+    boot_ch: std.sync.Channel<WorkerBoot>,
+    cmd_queues: std.sync.Mutex<Vec<Vec<HostCmd>>>,
+    stop_flag: std.sync.Atomic<bool>,
+    evt_ch: std.sync.Channel<CollectorEvent>,
+    wake: sys.WakeSignal,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, sys.SysHost } {
+    let boot_opt: Option<WorkerBoot> = try {
+        Option.Some(boot_ch.recv()?)
+    } catch {
+        std.sync.ChannelClosed { .. } => Option.None,
+    }
+    match move boot_opt {
+        .Some(b) => {
+            std.sys.Stdio.eprintln("evotop: worker started for ${b.host.label} (idx=${b.host_idx})")
+            if b.host.kind == evotop_config.HostKind.Local {
+                run_local_worker(b.host_idx, b.host, b.interval_ms, cmd_queues, stop_flag, evt_ch, wake)
+            } else {
+                run_ssh_worker(b.host_idx, b.host, b.interval_ms, cmd_queues, stop_flag, evt_ch, wake)
+            }
+        },
+        .None => {
+            std.sys.Stdio.eprintln("evotop: worker boot_ch closed")
+        },
+    }
+}

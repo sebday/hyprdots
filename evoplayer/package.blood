@@ -1,0 +1,15 @@
+Package {
+    name: "evoplayer"
+    version: "0.1.0"
+    entry: "evoplayer.main"
+    ffi: .Some { value: Ffi {} }
+    deps: [
+        Dep { name: "ipc", source: .Path { path: "../ipc" } }
+        Dep { name: "sys", source: .Path { path: "../sys" }, allow_ffi: true }
+        Dep { name: "evotui", source: .Path { path: "../evotui" }, allow_ffi: true, caps: [.Env] }
+        Dep { name: "tui", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio, .Tty], allow_ffi: true }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

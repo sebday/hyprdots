@@ -1,0 +1,18 @@
+Package {
+    name: "evotop"
+    version: "0.1.0"
+    entry: "evotop.main"
+    deps: [
+        Dep { name: "evotop_paths", source: .Path { path: "../paths" } }
+        Dep { name: "evotop_config", source: .Path { path: "../config" } }
+        Dep { name: "evotop_model", source: .Path { path: "../model" } }
+        Dep { name: "sys", source: .Path { path: "../../sys" }, allow_ffi: true }
+        Dep { name: "evotop_collector", source: .Path { path: "../collector" }, allow_ffi: true }
+        Dep { name: "ipc", source: .Path { path: "../../ipc" } }
+        Dep { name: "evotop_daemon", source: .Path { path: "../daemon" }, allow_ffi: true }
+        Dep { name: "evotop_tui", source: .Path { path: "../tui" }, allow_ffi: true, caps: [.Env] }
+        Dep { name: "terminal", source: .Blood, allow_ffi: true, caps: [.Env] }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: .Some { value: Ffi {} }
+}

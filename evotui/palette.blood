@@ -1,0 +1,542 @@
+namespace evotui
+
+@derive(Copy, Eq)
+pub struct TuiPalette {
+    pub bg: tui.Color,
+    pub mantle: tui.Color,
+    pub surface: tui.Color,
+    pub surface_hi: tui.Color,
+    pub fg: tui.Color,
+    pub muted: tui.Color,
+    pub faint: tui.Color,
+    pub divider: tui.Color,
+    pub accent: tui.Color,
+    pub urgent: tui.Color,
+    pub green: tui.Color,
+    pub blue: tui.Color,
+    pub yellow: tui.Color,
+    pub cyan: tui.Color,
+    pub magenta: tui.Color,
+    pub orange: tui.Color,
+    pub border: tui.Color,
+    pub border_focus: tui.Color,
+    pub selection_bg: tui.Color,
+    pub selection_fg: tui.Color,
+    pub is_light: bool,
+}
+
+pub fn default_palette() -> TuiPalette {
+    let bg = tui.Color.rgb(0x1eu8, 0x1eu8, 0x2eu8)
+    let mantle = tui.Color.rgb(0x18u8, 0x18u8, 0x25u8)
+    let surface = tui.Color.rgb(0x2cu8, 0x2du8, 0x3eu8)
+    let fg = tui.Color.rgb(0xcdu8, 0xd6u8, 0xf4u8)
+    let muted = tui.Color.rgb(0x7fu8, 0x84u8, 0x9cu8)
+    let accent = tui.Color.rgb(0x89u8, 0xb4u8, 0xfau8)
+    let urgent = tui.Color.rgb(0xf3u8, 0x8bu8, 0xa8u8)
+    let green = tui.Color.rgb(0xa6u8, 0xe3u8, 0xa1u8)
+    let blue = tui.Color.rgb(0x89u8, 0xb4u8, 0xfau8)
+    let yellow = tui.Color.rgb(0xf9u8, 0xe2u8, 0xafu8)
+    let cyan = tui.Color.rgb(0x94u8, 0xe2u8, 0xd5u8)
+    let magenta = tui.Color.rgb(0xf5u8, 0xc2u8, 0xe7u8)
+    let orange = tui.Color.rgb(0xfau8, 0xb3u8, 0x87u8)
+    let p = TuiPalette {
+        bg,
+        mantle,
+        surface,
+        surface_hi: tui.Color.rgb(0x31u8, 0x32u8, 0x44u8),
+        fg,
+        muted,
+        faint: tui.Color.rgb(0x58u8, 0x5bu8, 0x70u8),
+        divider: mix_color(bg, fg, 0.14),
+        accent,
+        urgent,
+        green,
+        blue,
+        yellow,
+        cyan,
+        magenta,
+        orange,
+        border: mix_color(bg, fg, 0.22),
+        border_focus: accent,
+        selection_bg: mix_color(bg, accent, 0.24),
+        selection_fg: fg,
+        is_light: false,
+    }
+    finalize_derived(mut p, true)
+    p
+}
+
+@budget(max_heap_allocs: 0)
+pub fn color_rgb(c: tui.Color) -> (u8, u8, u8) {
+    match c.to_term() {
+        .Rgb { r, g, b } => (r, g, b),
+        _ => (0u8, 0u8, 0u8),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn srgb_u8_to_linear(v: u8) -> f64 {
+    let s = v.to_f32() / 255.0
+    if s <= 0.04045 {
+        (s / 12.92).to_f64()
+    } else {
+        std.f32.pow((s + 0.055) / 1.055, 2.4).to_f64()
+    }
+}
+
+/// WCAG 2.1 relative luminance in `[0.0, 1.0]` for an sRGB `tui.Color`.
+@budget(max_heap_allocs: 0)
+pub fn color_luma(c: tui.Color) -> f64 {
+    let (r, g, b) = color_rgb(c)
+    0.2126 * srgb_u8_to_linear(r) + 0.7152 * srgb_u8_to_linear(g) + 0.0722 * srgb_u8_to_linear(b)
+}
+
+/// WCAG 2.1 contrast ratio in `[1.0, 21.0]`.
+@budget(max_heap_allocs: 0)
+pub fn contrast_ratio(a: tui.Color, b: tui.Color) -> f64 {
+    let la = color_luma(a)
+    let lb = color_luma(b)
+    let hi = if la > lb { la } else { lb }
+    let lo = if la > lb { lb } else { la }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_unit(v: f64) -> f64 {
+    if v != v { return 0.0 }
+    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_u8(v: f64) -> u8 {
+    if v <= 0.0 { return 0u8 }
+    if v >= 255.0 { return 255u8 }
+    (v + 0.5).to_i64().to_u8()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn mix_color(a: tui.Color, b: tui.Color, t: f64) -> tui.Color {
+    let k = clamp_unit(t)
+    let inv = 1.0 - k
+    let (ar, ag, ab) = color_rgb(a)
+    let (br, bg, bb) = color_rgb(b)
+    tui.Color.rgb(
+        clamp_u8(ar.to_f64() * inv + br.to_f64() * k),
+        clamp_u8(ag.to_f64() * inv + bg.to_f64() * k),
+        clamp_u8(ab.to_f64() * inv + bb.to_f64() * k),
+    )
+}
+
+priv fn lift_muted_contrast(ink: tui.Color, toward: tui.Color, bg1: tui.Color, bg2: tui.Color, min_ratio: f64) -> tui.Color {
+    let c1 = contrast_ratio(ink, bg1)
+    let c2 = contrast_ratio(ink, bg2)
+    let cur = if c1 < c2 { c1 } else { c2 }
+    if cur >= min_ratio {
+        return ink
+    }
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    let best = toward
+    let step: u64 = 0u64
+    while step < 12u64 {
+        let mid = (lo + hi) * 0.5
+        let cand = mix_color(ink, toward, mid)
+        let r1 = contrast_ratio(cand, bg1)
+        let r2 = contrast_ratio(cand, bg2)
+        let r = if r1 < r2 { r1 } else { r2 }
+        if r >= min_ratio {
+            best = cand
+            hi = mid
+        } else {
+            lo = mid
+        }
+        step += 1u64
+    }
+    best
+}
+
+// ---- Semantic Palette Helpers ----
+
+/// Canonical section border color: lifted section hue when focused, softly blended hue when unfocused.
+@budget(max_heap_allocs: 0)
+pub fn border_color(pal: TuiPalette, hue: tui.Color, focused: bool) -> tui.Color {
+    if focused {
+        tui.Color.tint(hue, pal.fg, 44u8)
+    } else {
+        tui.Color.tint(tui.Color.tint(pal.bg, pal.fg, 58u8), hue, 184u8)
+    }
+}
+
+/// Canonical section title ink paired with `border_color`.
+@budget(max_heap_allocs: 0)
+pub fn title_color(pal: TuiPalette, hue: tui.Color, focused: bool) -> tui.Color {
+    if focused {
+        tui.Color.tint(hue, pal.fg, 48u8)
+    } else {
+        hue
+    }
+}
+
+/// Canonical row hover background tint (`tint(bg, fg, 20)`).
+@budget(max_heap_allocs: 0)
+pub fn hover_bg(pal: TuiPalette) -> tui.Color {
+    tui.Color.tint(pal.bg, pal.fg, 20u8)
+}
+
+/// Canonical contrast-safe muted ink (already auto-lifted to `>= 3.5:1` vs `bg`/`mantle`).
+@budget(max_heap_allocs: 0)
+pub fn muted_text(pal: TuiPalette) -> tui.Color {
+    pal.muted
+}
+
+/// Subtle horizontal divider color.
+@budget(max_heap_allocs: 0)
+pub fn subtle_divider(pal: TuiPalette) -> tui.Color {
+    pal.divider
+}
+
+/// Picks higher-WCAG-contrast ink (`pal.bg` or `pal.fg`) on `fill` across dark and light themes.
+@budget(max_heap_allocs: 0)
+pub fn on_fill(pal: TuiPalette, fill: tui.Color) -> tui.Color {
+    if contrast_ratio(fill, pal.bg) >= contrast_ratio(fill, pal.fg) {
+        pal.bg
+    } else {
+        pal.fg
+    }
+}
+
+/// Semantic heat color for `0..100%` gauges and sparklines (`green -> yellow -> orange -> urgent`).
+@budget(max_heap_allocs: 0)
+pub fn pct_color(pal: TuiPalette, pct: f64) -> tui.Color {
+    let p = if pct != pct || pct < 0.0 { 0.0 } else if pct > 100.0 { 100.0 } else { pct }
+    if p <= 50.0 {
+        return mix_color(pal.green, pal.yellow, p / 50.0)
+    }
+    if p <= 75.0 {
+        return mix_color(pal.yellow, pal.orange, (p - 50.0) / 25.0)
+    }
+    mix_color(pal.orange, pal.urgent, (p - 75.0) / 25.0)
+}
+
+/// Semantic thermal color for Celsius readings (`< 55 green -> 70 yellow -> 85 orange -> urgent`).
+@budget(max_heap_allocs: 0)
+pub fn temp_color(pal: TuiPalette, temp_c: f64) -> tui.Color {
+    if temp_c != temp_c || temp_c < 55.0 {
+        return pal.green
+    }
+    if temp_c < 70.0 {
+        return mix_color(pal.green, pal.yellow, (temp_c - 55.0) / 15.0)
+    }
+    if temp_c < 85.0 {
+        return mix_color(pal.yellow, pal.orange, (temp_c - 70.0) / 15.0)
+    }
+    pal.urgent
+}
+
+/// Deterministic 5-hue store/series accent rotation.
+@budget(max_heap_allocs: 0)
+pub fn store_accent(pal: TuiPalette, index: u64) -> tui.Color {
+    let slot = index % 5u64
+    if slot == 0u64 { return pal.blue }
+    if slot == 1u64 { return pal.green }
+    if slot == 2u64 { return pal.cyan }
+    if slot == 3u64 { return pal.yellow }
+    pal.magenta
+}
+
+// ---- Hex & Theme File Parsing ----
+
+@budget(max_heap_allocs: 0)
+priv fn hex_digit(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 65u8 + 10u8).to_i32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 97u8 + 10u8).to_i32() }
+    -1
+}
+
+@budget(max_heap_allocs: 0)
+pub fn parse_hex_rgb(raw: str) -> Option<u32> {
+    let s = raw.trim_view()
+    if s.len() != 7u64 {
+        return .None
+    }
+    if s.byte(0u64) != 35u8 {
+        return .None
+    }
+    let val: u32 = 0u32
+    let i: u64 = 1u64
+    while i < 7u64 {
+        let d = hex_digit(s.byte(i))
+        if d < 0 {
+            return .None
+        }
+        val = (val << 4u32) | d.to_u32()
+        i += 1u64
+    }
+    .Some(val)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn rgb_from_u32(rgb: u32) -> tui.Color {
+    let r = ((rgb >> 16u32) & 0xffu32).to_u8()
+    let g = ((rgb >> 8u32) & 0xffu32).to_u8()
+    let b = (rgb & 0xffu32).to_u8()
+    tui.Color.rgb(r, g, b)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn pick_color(raw: str, fallback: tui.Color) -> tui.Color {
+    match parse_hex_rgb(raw) {
+        .Some(rgb) => rgb_from_u32(rgb),
+        .None => fallback,
+    }
+}
+
+priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
+    let n = s.len()
+    let a = std.text.floor_char_boundary(s, if lo > n { n } else { lo })
+    let b = std.text.floor_char_boundary(s, if hi > n { n } else { hi })
+    if b <= a {
+        ""
+    } else {
+        let v: view str = s[a..b]
+        v.to_owned()
+    }
+}
+
+/// Strips inline `#` comments outside single/double quotes from a TOML line.
+pub fn strip_toml_comment(line: str) -> str {
+    let in_str = false
+    let quote: u8 = 0u8
+    let i: u64 = 0u64
+    while i < line.len() {
+        let b = line.byte(i)
+        if !in_str && (b == 34u8 || b == 39u8) {
+            in_str = true
+            quote = b
+        } else if in_str && b == quote {
+            in_str = false
+        } else if !in_str && b == 35u8 {
+            return sub_str(line, 0u64, i).trim()
+        }
+        i += 1u64
+    }
+    line.trim()
+}
+
+priv fn unquote_toml_val(raw: str) -> str {
+    let s = raw.trim()
+    if s.len() >= 2u64 {
+        let first = s.byte(0u64)
+        let last = s.byte(s.len() - 1u64)
+        if (first == 34u8 && last == 34u8) || (first == 39u8 && last == 39u8) {
+            return sub_str(s, 1u64, s.len() - 1u64)
+        }
+    }
+    s
+}
+
+pub fn finalize_derived(mut p: TuiPalette, has_surface: bool) {
+    let dl = color_luma(p.surface) - color_luma(p.bg)
+    if !has_surface || dl * dl < 0.000001 {
+        p.surface = mix_color(p.bg, p.fg, 0.09)
+    }
+    p.surface_hi = mix_color(p.surface, p.fg, 0.08)
+    p.faint = mix_color(p.bg, p.fg, 0.32)
+    p.divider = mix_color(p.bg, p.fg, 0.14)
+    p.orange = mix_color(p.urgent, p.yellow, 0.5)
+    p.border = mix_color(p.bg, p.fg, 0.22)
+    p.border_focus = p.accent
+    p.selection_bg = mix_color(p.bg, p.accent, 0.24)
+    p.selection_fg = p.fg
+    p.is_light = color_luma(p.bg) > 0.22
+    p.muted = lift_muted_contrast(p.muted, p.fg, p.bg, p.mantle, 3.5)
+}
+
+/// Parses `colors.toml` preferring base ANSI `color2..color6` over bright `color10..color14`.
+pub fn parse_colors_toml(text: str, base: TuiPalette) -> TuiPalette {
+    let p = base
+    let has_surface = false
+    let has_green = false
+    let has_yellow = false
+    let has_blue = false
+    let has_magenta = false
+    let has_cyan = false
+    for line_v in text.lines() {
+        let line = strip_toml_comment(line_v)
+        if line.len() == 0u64 {
+            continue
+        }
+        let eq_pos = try {
+            line.find("=")?
+        } catch {
+            std.NotFound { .. } => continue,
+        }
+        let key = sub_str(line, 0u64, eq_pos).trim()
+        let val = unquote_toml_val(sub_str(line, eq_pos + 1u64, line.len()))
+        if key == "background" { p.bg = pick_color(val, p.bg) }
+        else if key == "mantle" { p.mantle = pick_color(val, p.mantle) }
+        else if key == "color0" {
+            p.surface = pick_color(val, p.surface)
+            has_surface = true
+        }
+        else if key == "foreground" { p.fg = pick_color(val, p.fg) }
+        else if key == "accent" { p.accent = pick_color(val, p.accent) }
+        else if key == "color1" { p.urgent = pick_color(val, p.urgent) }
+        else if key == "color2" {
+            p.green = pick_color(val, p.green)
+            has_green = true
+        }
+        else if key == "color10" {
+            if !has_green { p.green = pick_color(val, p.green) }
+        }
+        else if key == "color3" {
+            p.yellow = pick_color(val, p.yellow)
+            has_yellow = true
+        }
+        else if key == "color11" {
+            if !has_yellow { p.yellow = pick_color(val, p.yellow) }
+        }
+        else if key == "color4" {
+            p.blue = pick_color(val, p.blue)
+            has_blue = true
+        }
+        else if key == "color12" {
+            if !has_blue { p.blue = pick_color(val, p.blue) }
+        }
+        else if key == "color5" {
+            p.magenta = pick_color(val, p.magenta)
+            has_magenta = true
+        }
+        else if key == "color13" {
+            if !has_magenta { p.magenta = pick_color(val, p.magenta) }
+        }
+        else if key == "color6" {
+            p.cyan = pick_color(val, p.cyan)
+            has_cyan = true
+        }
+        else if key == "color14" {
+            if !has_cyan { p.cyan = pick_color(val, p.cyan) }
+        }
+        else if key == "color8" { p.muted = pick_color(val, p.muted) }
+    }
+    finalize_derived(mut p, has_surface)
+    p
+}
+
+pub fn parse_theme_json(text: str, base: TuiPalette) -> TuiPalette {
+    let p = base
+    let parsed = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => return p,
+    }
+    match parsed.get_view("background") {
+        .Some(v) => { p.bg = pick_color(v.as_str() ?? "", p.bg) },
+        .None => {},
+    }
+    match parsed.get_view("mantle") {
+        .Some(v) => { p.mantle = pick_color(v.as_str() ?? "", p.mantle) },
+        .None => {},
+    }
+    match parsed.get_view("foreground") {
+        .Some(v) => { p.fg = pick_color(v.as_str() ?? "", p.fg) },
+        .None => {},
+    }
+    match parsed.get_view("accent") {
+        .Some(v) => { p.accent = pick_color(v.as_str() ?? "", p.accent) },
+        .None => {},
+    }
+    match parsed.get_view("urgent") {
+        .Some(v) => { p.urgent = pick_color(v.as_str() ?? "", p.urgent) },
+        .None => {},
+    }
+    finalize_derived(mut p, true)
+    p
+}
+
+priv fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Loads the live desktop theme from explicit `(theme_dir, state_dir)` directories.
+pub fn load_live_palette_dirs(theme_dir: str, state_dir: str) -> TuiPalette needs { std.sys.Fs } {
+    let p = default_palette()
+    if theme_dir.len() > 0u64 {
+        match read_optional("${theme_dir}/colors.toml") {
+            .Some(toml_txt) => {
+                if toml_txt.len() > 0u64 {
+                    p = parse_colors_toml(toml_txt, p)
+                }
+            },
+            .None => {},
+        }
+    }
+    if state_dir.len() > 0u64 {
+        match read_optional("${state_dir}/theme.json") {
+            .Some(json_txt) => {
+                if json_txt.len() > 0u64 {
+                    p = parse_theme_json(json_txt, p)
+                }
+            },
+            .None => {},
+        }
+    }
+    p
+}
+
+/// Resolves the evoshell state dir respecting `EVOSHELL_STATE` -> `XDG_STATE_HOME/evoshell` -> `${home}/.local/state/evoshell`.
+pub fn resolve_state_dir(home: str) -> str needs { std.sys.Env } {
+    let env_st = std.sys.Env.var("EVOSHELL_STATE") ?? ""
+    if env_st.len() > 0u64 {
+        return env_st
+    }
+    let xdg_st = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+    if xdg_st.len() > 0u64 {
+        return "${xdg_st}/evoshell"
+    }
+    if home.len() > 0u64 {
+        "${home}/.local/state/evoshell"
+    } else {
+        ""
+    }
+}
+
+/// Loads the live desktop theme from `${home}/.themes/current` + resolved evoshell state dir.
+pub fn load_live_palette(home: str) -> TuiPalette needs { std.sys.Fs, std.sys.Env } {
+    if home.len() == 0u64 {
+        return default_palette()
+    }
+    let state_dir = resolve_state_dir(home)
+    load_live_palette_dirs("${home}/.themes/current", state_dir)
+}
+
+/// Converts a canonical `TuiPalette` into a `tui.Theme` honoring `depth` (`caps.color`).
+pub fn to_tui_theme(pal: TuiPalette, depth: terminal.ColorDepth) -> tui.Theme {
+    let mode = if pal.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    tui.Theme {
+        sunken: pal.mantle,
+        base: pal.bg,
+        raised: pal.surface,
+        overlay: pal.surface_hi,
+        selected: pal.selection_bg,
+        text: tui.InkPen { foreground: pal.fg, attributes: 0u16 },
+        title: tui.InkPen { foreground: pal.fg, attributes: ui.tokens.ATTR_BOLD },
+        quiet: tui.InkPen { foreground: pal.muted, attributes: 0u16 },
+        faint: tui.InkPen { foreground: pal.faint, attributes: 0u16 },
+        accent: tui.InkPen { foreground: pal.accent, attributes: 0u16 },
+        link: tui.InkPen { foreground: pal.blue, attributes: ui.tokens.ATTR_UNDERLINE },
+        ok: tui.InkPen { foreground: pal.green, attributes: 0u16 },
+        warn: tui.InkPen { foreground: pal.yellow, attributes: 0u16 },
+        danger: tui.InkPen { foreground: pal.urgent, attributes: 0u16 },
+        border: pal.border,
+        border_focus: pal.border_focus,
+        depth,
+        mode,
+    }
+}

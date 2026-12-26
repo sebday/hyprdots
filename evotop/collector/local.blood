@@ -1,0 +1,985 @@
+namespace evotop_collector
+
+@derive(Copy)
+priv struct CpuTimes {
+    total: u64,
+    user: u64,
+    sys: u64,
+    iowait: u64,
+    idle: u64,
+}
+
+@derive(Copy)
+priv struct DiskPrev {
+    read_bytes: u64,
+    write_bytes: u64,
+    io_ms: u64,
+}
+
+@derive(Copy)
+priv struct NetPrev {
+    rx_bytes: u64,
+    tx_bytes: u64,
+}
+
+@derive(Copy)
+priv struct ProcPrev {
+    ticks: u64,
+    io_bytes: u64,
+}
+
+pub struct LocalCollector {
+    hostname: str,
+    arch: str,
+    cpu_model: str,
+    clk_tck: f64,
+    page_size: u64,
+    uid_map: Map<u64, str>,
+    cpufreq_paths: Vec<str>,
+    cpu_core_ids: Vec<Option<u32>>,
+    pkg_temp_path: str,
+    core_temp_paths: Map<u32, str>,
+    gpu_dev_dir: str,
+    gpu_temp_path: str,
+    gpu_power_path: str,
+    scratch: std.bytes.Bytes,
+    prev_total: Option<CpuTimes>,
+    prev_cores: Vec<CpuTimes>,
+    prev_disks: Map<str, DiskPrev>,
+    prev_nets: Map<str, NetPrev>,
+    prev_procs: Map<i32, ProcPrev>,
+    prev_rapl_uj: Option<u64>,
+    prev_ns: i64,
+}
+
+priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        Option.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+        std.Malformed { .. } => Option.None,
+    }
+}
+
+priv fn read_opt(path: str) -> str needs { std.sys.Fs } {
+    read_text_opt(path) ?? ""
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+priv fn read_into_str_opt(path: str, mut scratch: std.bytes.Bytes) -> Option<str> needs { std.sys.Fs } {
+    scratch.clear()
+    let ok = try {
+        std.sys.Fs.read_into(path, mut scratch)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !ok || scratch.len() == 0u64 {
+        return .None
+    }
+    try {
+        Option.Some(std.bytes.to_str(scratch.view_of())?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+}
+
+priv fn parse_u64_clean(s: str) -> u64 {
+    try {
+        std.num.parse_u64(s.trim())?
+    } catch {
+        std.Malformed { .. } => 0u64,
+        std.Overflow { .. } => 0u64,
+    }
+}
+
+priv fn parse_i64_clean(s: str) -> i64 {
+    try {
+        std.num.parse_i64(s.trim())?
+    } catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+}
+
+priv fn parse_f64_clean(s: str) -> f64 {
+    try {
+        std.num.parse_f64(s.trim())?
+    } catch {
+        std.Malformed { .. } => 0.0,
+    }
+}
+
+priv fn split_ws(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = line.len()
+    let i: u64 = 0u64
+    let start: u64 = 0u64
+    let in_tok = false
+    while i < n {
+        let b = line.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            if in_tok {
+                out.push(line[start..i].clone())
+                in_tok = false
+            }
+        } else if !in_tok {
+            start = i
+            in_tok = true
+        }
+        i += 1u64
+    }
+    if in_tok {
+        out.push(line[start..n].clone())
+    }
+    out
+}
+
+priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
+    let n = s.len()
+    let a = s.floor_char_boundary(if lo > n { n } else { lo })
+    let b = s.floor_char_boundary(if hi > n { n } else { hi })
+    if b <= a { "" } else { s[a..b].clone() }
+}
+
+priv fn parse_uid_map() -> Map<u64, str> needs { std.sys.Fs } {
+    let m = Map.new<u64, str>()
+    let raw = read_opt("/etc/passwd")
+    for line in raw.lines() {
+        let parts = line.split(":")
+        if parts.len() >= 3u64 {
+            let uid = parse_u64_clean(parts[2])
+            if parts[0].len() > 0u64 {
+                m.insert(uid, parts[0].clone())
+            }
+        }
+    }
+    m
+}
+
+priv fn short_cpu_model(raw: str) -> str {
+    let s = raw.replace("Intel(R) ", "").replace("Xeon(R) ", "").replace("Core(TM) ", "").replace("CPU ", "").replace("AMD ", "")
+    let at = try {
+        s.find(" @")?
+    } catch {
+        std.NotFound { .. } => s.len(),
+    }
+    sub_str(s, 0u64, at).trim()
+}
+
+priv fn detect_cpu_model() -> str needs { std.sys.Fs } {
+    let raw = read_opt("/proc/cpuinfo")
+    for line in raw.lines() {
+        if line.starts_with("model name") || line.starts_with("Model") {
+            let colon = try { line.find(":")? } catch { std.NotFound { .. } => continue }
+            let val = sub_str(line, colon + 1u64, line.len()).trim()
+            if val.len() > 0u64 {
+                return short_cpu_model(val)
+            }
+        }
+    }
+    "CPU"
+}
+
+priv fn is_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn discover_cpu_paths() -> (Vec<str>, Vec<Option<u32>>) needs { std.sys.Fs } {
+    let freq_paths: Vec<str> = []
+    let core_ids_map = Map.new<u64, u32>()
+    let max_cpu: u64 = 0u64
+    let saw_any = false
+    let entries = std.sys.Fs.list("/sys/devices/system/cpu") ?? []
+    for e in entries {
+        if e.name.starts_with("cpu") && e.name.len() > 3u64 {
+            let suffix = sub_str(e.name, 3u64, e.name.len())
+            if !is_digits(suffix) { continue }
+            let cpu_idx = parse_u64_clean(suffix)
+            if !saw_any || cpu_idx > max_cpu {
+                max_cpu = cpu_idx
+                saw_any = true
+            }
+            let fp = "/sys/devices/system/cpu/${e.name}/cpufreq/scaling_cur_freq"
+            if path_exists(fp) {
+                freq_paths.push(fp)
+            }
+            let cid_raw = read_opt("/sys/devices/system/cpu/${e.name}/topology/core_id").trim()
+            if cid_raw.len() > 0u64 && is_digits(cid_raw) {
+                core_ids_map.insert(cpu_idx, parse_u64_clean(cid_raw).to_u32())
+            }
+        }
+    }
+    let core_ids: Vec<Option<u32>> = []
+    if saw_any {
+        let i: u64 = 0u64
+        while i <= max_cpu {
+            core_ids.push(core_ids_map.lookup(i))
+            i += 1u64
+        }
+    }
+    (freq_paths, core_ids)
+}
+
+priv fn discover_cpu_hwmon() -> (str, Map<u32, str>) needs { std.sys.Fs } {
+    let pkg_path = ""
+    let core_paths = Map.new<u32, str>()
+    let hws = std.sys.Fs.list("/sys/class/hwmon") ?? []
+    for hw in hws {
+        let dir = "/sys/class/hwmon/${hw.name}"
+        let nm = read_opt("${dir}/name").trim()
+        if nm == "coretemp" || nm == "k10temp" || nm == "zenpower" || nm == "cpu_thermal" || nm == "acpitz" {
+            let files = std.sys.Fs.list(dir) ?? []
+            for f in files {
+                if f.name.starts_with("temp") && f.name.ends_with("_input") {
+                    let full = "${dir}/${f.name}"
+                    let raw = read_opt(full).trim()
+                    if raw.len() == 0u64 { continue }
+                    let lbl_name = f.name.replace("_input", "_label")
+                    let lbl = read_opt("${dir}/${lbl_name}").trim()
+                    if lbl.starts_with("Package") || lbl.starts_with("Tctl") || lbl.starts_with("Tdie") {
+                        pkg_path = full
+                    } else if lbl.starts_with("Core ") {
+                        let cid = parse_u64_clean(sub_str(lbl, 5u64, lbl.len())).to_u32()
+                        core_paths.insert(cid, full)
+                    } else if pkg_path.len() == 0u64 {
+                        pkg_path = full
+                    }
+                }
+            }
+        }
+    }
+    (pkg_path, core_paths)
+}
+
+priv fn discover_gpu() -> (str, str, str) needs { std.sys.Fs } {
+    let cards = std.sys.Fs.list("/sys/class/drm") ?? []
+    for c in cards {
+        if !c.name.starts_with("card") || c.name.contains("-") { continue }
+        let dev = "/sys/class/drm/${c.name}/device"
+        let busy_raw = read_opt("${dev}/gpu_busy_percent").trim()
+        if busy_raw.len() == 0u64 { continue }
+
+        // Link GPU hwmon directly from this specific DRM card's device/hwmon directory
+        let temp_p = ""
+        let power_p = ""
+        let hws = std.sys.Fs.list("${dev}/hwmon") ?? []
+        for hw in hws {
+            if !hw.name.starts_with("hwmon") { continue }
+            let hdir = "${dev}/hwmon/${hw.name}"
+            let t1 = "${hdir}/temp1_input"
+            if temp_p.len() == 0u64 && path_exists(t1) {
+                temp_p = t1
+            }
+            let p_avg = "${hdir}/power1_average"
+            let p_in = "${hdir}/power1_input"
+            if power_p.len() == 0u64 {
+                if path_exists(p_avg) {
+                    power_p = p_avg
+                } else if path_exists(p_in) {
+                    power_p = p_in
+                }
+            }
+        }
+        return (dev, temp_p, power_p)
+    }
+    ("", "", "")
+}
+
+pub fn LocalCollector.new(fallback_host: str) -> LocalCollector needs { std.sys.Fs, std.sys.Clock, sys.SysHost } {
+    let hn = read_opt("/etc/hostname").trim()
+    let host = if hn.len() > 0u64 { hn } else { fallback_host }
+    let tck = sys.clk_tck()
+    let pg = sys.page_size()
+    let (cpufreq_paths, cpu_core_ids) = discover_cpu_paths()
+    let (pkg_temp_path, core_temp_paths) = discover_cpu_hwmon()
+    let (gpu_dev_dir, gpu_temp_path, gpu_power_path) = discover_gpu()
+    let lc = LocalCollector {
+        hostname: host,
+        arch: sys.arch(),
+        cpu_model: detect_cpu_model(),
+        clk_tck: if tck > 0 { tck.to_f64() } else { 100.0 },
+        page_size: if pg > 0 { pg.to_u64() } else { 4096u64 },
+        uid_map: parse_uid_map(),
+        cpufreq_paths,
+        cpu_core_ids,
+        pkg_temp_path,
+        core_temp_paths,
+        gpu_dev_dir,
+        gpu_temp_path,
+        gpu_power_path,
+        scratch: std.bytes.Bytes.with_capacity(4096u64),
+        prev_total: .None,
+        prev_cores: [],
+        prev_disks: Map.new<str, DiskPrev>(),
+        prev_nets: Map.new<str, NetPrev>(),
+        prev_procs: Map.new<i32, ProcPrev>(),
+        prev_rapl_uj: .None,
+        prev_ns: std.sys.Clock.now().to_i64(),
+    }
+    // Seed initial counters so first visible sample already has real deltas
+    let _ = lc.sample()
+    lc
+}
+
+priv fn parse_cpu_line(parts: Vec<str>) -> Option<CpuTimes> {
+    if parts.len() < 5u64 { return .None }
+    let user = parse_u64_clean(parts[1])
+    let nice = parse_u64_clean(parts[2])
+    let sy = parse_u64_clean(parts[3])
+    let idle = parse_u64_clean(parts[4])
+    let iow = if parts.len() > 5u64 { parse_u64_clean(parts[5]) } else { 0u64 }
+    let irq = if parts.len() > 6u64 { parse_u64_clean(parts[6]) } else { 0u64 }
+    let sirq = if parts.len() > 7u64 { parse_u64_clean(parts[7]) } else { 0u64 }
+    let steal = if parts.len() > 8u64 { parse_u64_clean(parts[8]) } else { 0u64 }
+    let tot = user + nice + sy + idle + iow + irq + sirq + steal
+    .Some(CpuTimes {
+        total: tot,
+        user: user + nice,
+        sys: sy + irq + sirq,
+        iowait: iow,
+        idle: idle + iow,
+    })
+}
+
+priv fn cpu_delta_pct(cur: CpuTimes, prev: CpuTimes) -> (f64, f64, f64, f64) {
+    if cur.total <= prev.total { return (0.0, 0.0, 0.0, 0.0) }
+    let d = (cur.total - prev.total).to_f64()
+    let didle = if cur.idle >= prev.idle { (cur.idle - prev.idle).to_f64() } else { 0.0 }
+    let duser = if cur.user >= prev.user { (cur.user - prev.user).to_f64() } else { 0.0 }
+    let dsys = if cur.sys >= prev.sys { (cur.sys - prev.sys).to_f64() } else { 0.0 }
+    let diow = if cur.iowait >= prev.iowait { (cur.iowait - prev.iowait).to_f64() } else { 0.0 }
+    let busy = if d >= didle { d - didle } else { 0.0 }
+    (
+        evotop_model.clamp_pct((busy / d) * 100.0),
+        evotop_model.clamp_pct((duser / d) * 100.0),
+        evotop_model.clamp_pct((dsys / d) * 100.0),
+        evotop_model.clamp_pct((diow / d) * 100.0),
+    )
+}
+
+priv fn read_cpu_freq_mhz(cpufreq_paths: Vec<str>, mut scratch: std.bytes.Bytes) -> f64 needs { std.sys.Fs } {
+    let sum: f64 = 0.0
+    let cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < cpufreq_paths.len() {
+        match read_into_str_opt(cpufreq_paths[i], mut scratch) {
+            .Some(raw) => {
+                let khz = parse_u64_clean(raw)
+                if khz > 0u64 {
+                    sum = sum + (khz.to_f64() / 1000.0)
+                    cnt += 1u64
+                }
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    if cnt > 0u64 { return sum / cnt.to_f64() }
+    let raw = read_opt("/proc/cpuinfo")
+    for line in raw.lines() {
+        if line.starts_with("cpu MHz") {
+            let colon = try { line.find(":")? } catch { std.NotFound { .. } => continue }
+            let f = parse_f64_clean(sub_str(line, colon + 1u64, line.len()))
+            if f > 0.0 {
+                sum = sum + f
+                cnt += 1u64
+            }
+        }
+    }
+    if cnt > 0u64 { sum / cnt.to_f64() } else { 0.0 }
+}
+
+priv fn read_temp_c(path: str, mut scratch: std.bytes.Bytes) -> Option<f64> needs { std.sys.Fs } {
+    if path.len() == 0u64 { return .None }
+    match read_into_str_opt(path, mut scratch) {
+        .Some(raw) => {
+            let mc = parse_i64_clean(raw)
+            let deg = mc.to_f64() / 1000.0
+            if deg > -20.0 && deg <= 150.0 { .Some(deg) } else { .None }
+        },
+        .None => .None,
+    }
+}
+
+priv fn read_gpu(
+    gpu_dev_dir: str,
+    gpu_temp_path: str,
+    gpu_power_path: str,
+    mut scratch: std.bytes.Bytes,
+) -> Option<evotop_model.GpuSample> needs { std.sys.Fs } {
+    if gpu_dev_dir.len() == 0u64 {
+        return .None
+    }
+    let busy_raw = read_into_str_opt("${gpu_dev_dir}/gpu_busy_percent", mut scratch) ?? ""
+    if busy_raw.trim().len() == 0u64 {
+        return .None
+    }
+    let busy = parse_f64_clean(busy_raw)
+    let vu = parse_u64_clean(read_into_str_opt("${gpu_dev_dir}/mem_info_vram_used", mut scratch) ?? "")
+    let vt = parse_u64_clean(read_into_str_opt("${gpu_dev_dir}/mem_info_vram_total", mut scratch) ?? "")
+    let temp_c = read_temp_c(gpu_temp_path, mut scratch)
+    let watts: Option<f64> = if gpu_power_path.len() > 0u64 {
+        match read_into_str_opt(gpu_power_path, mut scratch) {
+            .Some(pw) => {
+                let uw = parse_u64_clean(pw)
+                if uw > 0u64 { .Some(uw.to_f64() / 1000000.0) } else { .None }
+            },
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+    .Some(evotop_model.GpuSample {
+        name: "GPU",
+        busy_pct: evotop_model.clamp_pct(busy),
+        vram_used_bytes: vu,
+        vram_total_bytes: vt,
+        temp_c,
+        watts,
+    })
+}
+
+priv fn read_mem_local() -> evotop_model.MemSample needs { std.sys.Fs } {
+    let tot: u64 = 0u64
+    let free: u64 = 0u64
+    let avail: u64 = 0u64
+    let has_avail = false
+    let cached: u64 = 0u64
+    let buffers: u64 = 0u64
+    let sreclaim: u64 = 0u64
+    let swap_tot: u64 = 0u64
+    let swap_free: u64 = 0u64
+
+    let raw = read_opt("/proc/meminfo")
+    for line in raw.lines() {
+        let colon = try { line.find(":")? } catch { std.NotFound { .. } => continue }
+        let k = sub_str(line, 0u64, colon)
+        let rest = split_ws(sub_str(line, colon + 1u64, line.len()))
+        if rest.len() == 0u64 { continue }
+        let bytes = parse_u64_clean(rest[0]) * 1024u64
+        if k == "MemTotal" { tot = bytes }
+        else if k == "MemFree" { free = bytes }
+        else if k == "MemAvailable" { avail = bytes; has_avail = true }
+        else if k == "Cached" { cached = bytes }
+        else if k == "Buffers" { buffers = bytes }
+        else if k == "SReclaimable" { sreclaim = bytes }
+        else if k == "SwapTotal" { swap_tot = bytes }
+        else if k == "SwapFree" { swap_free = bytes }
+    }
+    let eff_avail = if has_avail { avail } else { free }
+    let used = if tot >= eff_avail { tot - eff_avail } else { 0u64 }
+    let swap_used = if swap_tot >= swap_free { swap_tot - swap_free } else { 0u64 }
+    evotop_model.MemSample {
+        total_bytes: tot,
+        used_bytes: used,
+        available_bytes: eff_avail,
+        cached_bytes: cached + buffers + sreclaim,
+        free_bytes: free,
+        swap_total_bytes: swap_tot,
+        swap_used_bytes: swap_used,
+    }
+}
+
+priv fn is_real_fs(fst: str) -> bool {
+    fst == "ext4" || fst == "ext3" || fst == "btrfs" || fst == "xfs" || fst == "zfs"
+        || fst == "f2fs" || fst == "ntfs" || fst == "ntfs3" || fst == "exfat" || fst == "vfat"
+}
+
+priv fn mount_label(mp: str) -> str {
+    if mp == "/" { return "root" }
+    let end = mp.len()
+    while end > 1u64 && mp.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    let slash: u64 = 0u64
+    let i: u64 = 0u64
+    while i < end {
+        if mp.byte(i) == 47u8 { slash = i }
+        i += 1u64
+    }
+    sub_str(mp, slash + 1u64, end)
+}
+
+priv fn dev_basename(dev: str) -> str {
+    let slash: u64 = 0u64
+    let i: u64 = 0u64
+    while i < dev.len() {
+        if dev.byte(i) == 47u8 { slash = i + 1u64 }
+        i += 1u64
+    }
+    sub_str(dev, slash, dev.len())
+}
+
+/// Resolves `/dev/mapper/*`, `/dev/disk/by-*/*`, and similar symlinks to the
+/// underlying kernel block device name (e.g. `dm-0`, `nvme0n1p2`) for `/proc/diskstats`.
+priv fn resolve_dev_basename(dev: str) -> str needs { std.sys.Fs } {
+    let cur = dev.clone()
+    let hops: u32 = 0u32
+    while hops < 8u32 {
+        let link_opt: Option<str> = try {
+            Option.Some(std.sys.Fs.read_link(cur)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        let .Some(target) = link_opt else { break }
+        if target.starts_with("/") {
+            cur = std.path.normalize(target)
+        } else {
+            let par = try { std.path.parent(cur)? } catch { std.NotFound { .. } => "/dev" }
+            cur = std.path.normalize(std.path.join(par, target))
+        }
+        hops += 1u32
+    }
+    dev_basename(cur)
+}
+
+priv fn read_diskstats_map() -> Map<str, DiskPrev> needs { std.sys.Fs } {
+    let m = Map.new<str, DiskPrev>()
+    let raw = read_opt("/proc/diskstats")
+    for line in raw.lines() {
+        let p = split_ws(line)
+        if p.len() >= 13u64 {
+            let name = p[2]
+            let r_sec = parse_u64_clean(p[5])
+            let w_sec = parse_u64_clean(p[9])
+            let io_ms = parse_u64_clean(p[12])
+            m.insert(name.clone(), DiskPrev {
+                read_bytes: r_sec * 512u64,
+                write_bytes: w_sec * 512u64,
+                io_ms,
+            })
+        }
+    }
+    m
+}
+
+priv fn read_disks_local(mut prev: Map<str, DiskPrev>, dt_sec: f64) -> Vec<evotop_model.DiskSample> needs { std.sys.Fs, sys.SysHost } {
+    let cur = read_diskstats_map()
+    let out: Vec<evotop_model.DiskSample> = []
+    let seen_mp = Set.new<str>()
+    let seen_dev = Set.new<str>()
+
+    let raw = read_opt("/proc/mounts")
+    for line in raw.lines() {
+        let p = split_ws(line)
+        if p.len() < 3u64 { continue }
+        let dev = p[0]
+        let mp = p[1].replace("\\040", " ")
+        let fst = p[2]
+        if (!dev.starts_with("/dev/") && fst != "zfs") || !is_real_fs(fst) { continue }
+        if mp.starts_with("/boot") || mp.starts_with("/var/") || mp.starts_with("/snap/") || mp.starts_with("/.snapshots") { continue }
+        if seen_mp.contains(mp) { continue }
+        let bdev = if dev.starts_with("/dev/") { resolve_dev_basename(dev) } else { dev.clone() }
+        if seen_dev.contains(bdev) && mp != "/" && mp != "/home" { continue }
+
+        let st = sys.statvfs(mp)
+        if !st.ok || st.total_bytes == 0u64 { continue }
+        let _ = seen_mp.insert(mp.clone())
+        let _ = seen_dev.insert(bdev.clone())
+
+        let r_bps: f64 = 0.0
+        let w_bps: f64 = 0.0
+        let io_pct: f64 = 0.0
+        match cur.lookup(bdev) {
+            .Some(cd) => match prev.lookup(bdev) {
+                .Some(pd) => {
+                    if dt_sec > 0.05 {
+                        if cd.read_bytes >= pd.read_bytes {
+                            r_bps = (cd.read_bytes - pd.read_bytes).to_f64() / dt_sec
+                        }
+                        if cd.write_bytes >= pd.write_bytes {
+                            w_bps = (cd.write_bytes - pd.write_bytes).to_f64() / dt_sec
+                        }
+                        if cd.io_ms >= pd.io_ms {
+                            io_pct = evotop_model.clamp_pct(((cd.io_ms - pd.io_ms).to_f64() / (dt_sec * 1000.0)) * 100.0)
+                        }
+                    }
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+
+        out.push(evotop_model.DiskSample {
+            mount: mp.clone(),
+            label: mount_label(mp),
+            fs_type: fst.clone(),
+            fsid: st.fsid,
+            total_bytes: st.total_bytes,
+            used_bytes: st.used_bytes,
+            avail_bytes: st.avail_bytes,
+            read_bps: r_bps,
+            write_bps: w_bps,
+            io_pct,
+        })
+    }
+
+    prev = cur
+    out
+}
+
+priv fn read_nets_local(mut prev: Map<str, NetPrev>, dt_sec: f64, mut scratch: std.bytes.Bytes) -> Vec<evotop_model.NetSample> needs { std.sys.Fs } {
+    let cur = Map.new<str, NetPrev>()
+    let out: Vec<evotop_model.NetSample> = []
+    let raw = read_opt("/proc/net/dev")
+    let line_no: u64 = 0u64
+    for line in raw.lines() {
+        line_no += 1u64
+        if line_no <= 2u64 { continue }
+        let colon = try { line.find(":")? } catch { std.NotFound { .. } => continue }
+        let ifc = sub_str(line, 0u64, colon).trim()
+        let p = split_ws(sub_str(line, colon + 1u64, line.len()))
+        if p.len() < 10u64 { continue }
+        let rx = parse_u64_clean(p[0])
+        let tx = parse_u64_clean(p[8])
+        cur.insert(ifc.clone(), NetPrev { rx_bytes: rx, tx_bytes: tx })
+        if ifc == "lo" { continue }
+
+        let rx_bps: f64 = 0.0
+        let tx_bps: f64 = 0.0
+        match prev.lookup(ifc) {
+            .Some(pn) => {
+                if dt_sec > 0.05 {
+                    if rx >= pn.rx_bytes { rx_bps = (rx - pn.rx_bytes).to_f64() / dt_sec }
+                    if tx >= pn.tx_bytes { tx_bps = (tx - pn.tx_bytes).to_f64() / dt_sec }
+                }
+            },
+            .None => {},
+        }
+        let op = (read_into_str_opt("/sys/class/net/${ifc}/operstate", mut scratch) ?? "").trim()
+        let up = op == "up" || op == "unknown"
+        out.push(evotop_model.NetSample {
+            iface: ifc,
+            rx_bps,
+            tx_bps,
+            rx_total_bytes: rx,
+            tx_total_bytes: tx,
+            is_up: up,
+        })
+    }
+    prev = cur
+    out
+}
+
+priv fn find_last_byte(s: str, target: u8) -> i64 {
+    let pos: i64 = -1
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == target {
+            pos = i.to_i64()
+        }
+        i += 1u64
+    }
+    pos
+}
+
+priv fn read_cmdline_clean(path: str, fallback: str, mut scratch: std.bytes.Bytes) -> str needs { std.sys.Fs } {
+    scratch.clear()
+    let ok = try {
+        std.sys.Fs.read_into(path, mut scratch)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !ok || scratch.len() == 0u64 {
+        return "[${fallback}]"
+    }
+    let lim = if scratch.len() > 240u64 { 240u64 } else { scratch.len() }
+    let clean = std.bytes.Bytes.with_capacity(lim)
+    let raw = scratch.view_of()
+    let i: u64 = 0u64
+    while i < lim {
+        let b = raw[i]
+        if b == 0u8 {
+            if i + 1u64 < lim { clean.push_byte(32u8) }
+        } else if (b >= 32u8 && b != 127u8) {
+            // Preserve printable ASCII AND UTF-8 multi-byte bytes (>= 0x80)
+            clean.push_byte(b)
+        }
+        i += 1u64
+    }
+    // If the 240-byte cap cut a multi-byte UTF-8 sequence, trim up to 3 trailing bytes
+    let decoded = ""
+    let end = clean.len()
+    let trim_try: u64 = 0u64
+    while trim_try <= 3u64 && end >= trim_try {
+        let slice_len = end - trim_try
+        let span = std.bytes.Span { off: 0u32, len: slice_len.to_u32() }
+        let res: Option<str> = try {
+            Option.Some(std.bytes.to_str(clean.view_span(span))?)
+        } catch {
+            std.Malformed { .. } => Option.None,
+        }
+        match res {
+            .Some(s) => {
+                decoded = s
+                break
+            },
+            .None => {},
+        }
+        trim_try += 1u64
+    }
+    let t = decoded.trim()
+    if t.len() > 0u64 { t } else { "[${fallback}]" }
+}
+
+priv fn parse_proc_io(io_txt: str) -> (u64, u64) {
+    let r: u64 = 0u64
+    let w: u64 = 0u64
+    for line in io_txt.lines() {
+        if line.starts_with("read_bytes:") {
+            let p = split_ws(line)
+            if p.len() >= 2u64 { r = parse_u64_clean(p[1]) }
+        } else if line.starts_with("write_bytes:") {
+            let p = split_ws(line)
+            if p.len() >= 2u64 { w = parse_u64_clean(p[1]) }
+        }
+    }
+    (r, w)
+}
+
+pub fn LocalCollector.sample(mut lc: LocalCollector) -> evotop_model.HostSample needs { std.sys.Fs, std.sys.Clock, sys.SysHost } {
+    let now_ns = std.sys.Clock.now().to_i64()
+    let dt_sec = if now_ns > lc.prev_ns {
+        (now_ns - lc.prev_ns).to_f64() / 1000000000.0
+    } else {
+        1.0
+    }
+    let eff_dt = if dt_sec < 0.05 { 0.05 } else { dt_sec }
+    lc.prev_ns = now_ns
+
+    // Read cached hwmon paths (no directory scanning per tick)
+    let pkg_temp = read_temp_c(lc.pkg_temp_path, mut lc.scratch)
+    let core_temps = Map.new<u32, f64>()
+    for cid in lc.core_temp_paths.keys_view() {
+        match lc.core_temp_paths.lookup(cid) {
+            .Some(tp) => {
+                match read_temp_c(tp, mut lc.scratch) {
+                    .Some(deg) => core_temps.insert(cid, deg),
+                    .None => {},
+                }
+            },
+            .None => {},
+        }
+    }
+
+    // Opportunistic Intel RAPL package wattage
+    let cpu_watts: Option<f64> = .None
+    let rapl_raw = (read_into_str_opt("/sys/class/powercap/intel-rapl:0/energy_uj", mut lc.scratch) ?? "").trim()
+    if rapl_raw.len() > 0u64 {
+        let uj = parse_u64_clean(rapl_raw)
+        match lc.prev_rapl_uj {
+            .Some(prev_uj) => {
+                if uj >= prev_uj && eff_dt > 0.05 {
+                    let w = ((uj - prev_uj).to_f64() / 1000000.0) / eff_dt
+                    if w >= 0.0 && w < 500.0 {
+                        cpu_watts = .Some(w)
+                    }
+                }
+            },
+            .None => {},
+        }
+        lc.prev_rapl_uj = .Some(uj)
+    }
+
+    // CPU stat
+    let cur_total: Option<CpuTimes> = .None
+    let cur_cores: Vec<CpuTimes> = []
+    let stat_raw = read_into_str_opt("/proc/stat", mut lc.scratch) ?? ""
+    for line in stat_raw.lines() {
+        if !line.starts_with("cpu") { break }
+        let parts = split_ws(line)
+        if parts.len() == 0u64 { continue }
+        match parse_cpu_line(parts) {
+            .Some(ct) => {
+                if parts[0] == "cpu" {
+                    cur_total = .Some(ct)
+                } else {
+                    cur_cores.push(ct)
+                }
+            },
+            .None => {},
+        }
+    }
+
+    let cpu = evotop_model.CpuSample.empty()
+    cpu.freq_mhz = read_cpu_freq_mhz(lc.cpufreq_paths, mut lc.scratch)
+    cpu.pkg_temp_c = pkg_temp
+    cpu.watts = cpu_watts
+
+    match cur_total {
+        .Some(ct) => {
+            match lc.prev_total {
+                .Some(pt) => {
+                    let (t, u, s, io) = cpu_delta_pct(ct, pt)
+                    cpu.total_pct = t
+                    cpu.user_pct = u
+                    cpu.sys_pct = s
+                    cpu.iowait_pct = io
+                },
+                .None => {},
+            }
+            lc.prev_total = .Some(ct)
+        },
+        .None => {},
+    }
+
+    let ci: u64 = 0u64
+    while ci < cur_cores.len() {
+        let pct: f64 = if ci < lc.prev_cores.len() {
+            let (t, _, _, _) = cpu_delta_pct(cur_cores[ci], lc.prev_cores[ci])
+            t
+        } else {
+            0.0
+        }
+        let cid = ci.to_u32()
+        // Map logical CPU to physical core via /sys/devices/system/cpu/cpuN/topology/core_id
+        let phys_core: Option<u32> = if ci < lc.cpu_core_ids.len() { lc.cpu_core_ids[ci] } else { .None }
+        let ctemp: Option<f64> = match phys_core {
+            .Some(pcid) => match core_temps.lookup(pcid) {
+                .Some(v) => .Some(v),
+                .None => match core_temps.lookup(cid) {
+                    .Some(v) => .Some(v),
+                    .None => pkg_temp,
+                },
+            },
+            .None => match core_temps.lookup(cid) {
+                .Some(v) => .Some(v),
+                .None => pkg_temp,
+            },
+        }
+        cpu.cores.push(evotop_model.CoreSample { id: cid, pct, temp_c: ctemp })
+        ci += 1u64
+    }
+    lc.prev_cores = cur_cores
+
+    // Uptime & loadavg
+    let up_parts = split_ws(read_into_str_opt("/proc/uptime", mut lc.scratch) ?? "")
+    let uptime_sec = if up_parts.len() > 0u64 { parse_f64_clean(up_parts[0]).to_u64() } else { 0u64 }
+    let uptime_f = if up_parts.len() > 0u64 { parse_f64_clean(up_parts[0]) } else { 0.0 }
+    let ld_parts = split_ws(read_into_str_opt("/proc/loadavg", mut lc.scratch) ?? "")
+    let l1 = if ld_parts.len() > 0u64 { parse_f64_clean(ld_parts[0]) } else { 0.0 }
+    let l5 = if ld_parts.len() > 1u64 { parse_f64_clean(ld_parts[1]) } else { 0.0 }
+    let l15 = if ld_parts.len() > 2u64 { parse_f64_clean(ld_parts[2]) } else { 0.0 }
+
+    let mem = read_mem_local()
+    let gpu = read_gpu(lc.gpu_dev_dir, lc.gpu_temp_path, lc.gpu_power_path, mut lc.scratch)
+    let disks = read_disks_local(mut lc.prev_disks, eff_dt)
+    let nets = read_nets_local(mut lc.prev_nets, eff_dt, mut lc.scratch)
+
+    // Processes
+    let cur_procs = Map.new<i32, ProcPrev>()
+    let procs: Vec<evotop_model.ProcRow> = []
+    let total_procs: u32 = 0u32
+    let proc_entries = std.sys.Fs.list("/proc") ?? []
+    for e in proc_entries {
+        if !is_digits(e.name) { continue }
+        total_procs += 1u32
+        let pid = parse_i64_clean(e.name).to_i32()
+        let base = "/proc/${e.name}"
+        let st_raw = read_into_str_opt("${base}/stat", mut lc.scratch) ?? ""
+        if st_raw.len() == 0u64 { continue }
+        let lp = try { st_raw.find("(")? } catch { std.NotFound { .. } => continue }
+        let rp_i = find_last_byte(st_raw, 41u8)
+        if rp_i < 0 || rp_i.to_u64() <= lp { continue }
+        let rp = rp_i.to_u64()
+        let pname = sub_str(st_raw, lp + 1u64, rp)
+        if rp + 2u64 >= st_raw.len() { continue }
+        let f = split_ws(sub_str(st_raw, rp + 2u64, st_raw.len()))
+        if f.len() < 22u64 { continue }
+
+        let pstate = f[0].clone()
+        let ppid = parse_i64_clean(f[1]).to_i32()
+        let ut = parse_u64_clean(f[11])
+        let st = parse_u64_clean(f[12])
+        let nice = parse_i64_clean(f[16]).to_i32()
+        let threads = parse_i64_clean(f[17]).to_i32()
+        let start_t = parse_u64_clean(f[19])
+        let rss_pages = parse_i64_clean(f[21])
+        let rss_bytes = if rss_pages > 0 { rss_pages.to_u64() * lc.page_size } else { 0u64 }
+
+        let uid = sys.stat_uid(base) ?? 0u64
+        let user = match lc.uid_map.lookup(uid) {
+            .Some(u) => u,
+            .None => "${uid}",
+        }
+        let cmd = read_cmdline_clean("${base}/cmdline", pname, mut lc.scratch)
+        let (io_r, io_w) = parse_proc_io(read_into_str_opt("${base}/io", mut lc.scratch) ?? "")
+
+        let ticks = ut + st
+        let io_tot = io_r + io_w
+        cur_procs.insert(pid, ProcPrev { ticks, io_bytes: io_tot })
+
+        let cpu_pct: f64 = 0.0
+        let io_bps: f64 = 0.0
+        match lc.prev_procs.lookup(pid) {
+            .Some(pp) => {
+                if eff_dt > 0.05 {
+                    if ticks >= pp.ticks {
+                        cpu_pct = (((ticks - pp.ticks).to_f64() / lc.clk_tck) / eff_dt) * 100.0
+                    }
+                    if io_tot >= pp.io_bytes {
+                        io_bps = (io_tot - pp.io_bytes).to_f64() / eff_dt
+                    }
+                }
+            },
+            .None => {},
+        }
+
+        let start_sec = start_t.to_f64() / lc.clk_tck
+        let elapsed_sec = if uptime_f > start_sec { (uptime_f - start_sec).to_u64() } else { 0u64 }
+        let mem_pct = if mem.total_bytes > 0u64 {
+            evotop_model.clamp_pct((rss_bytes.to_f64() / mem.total_bytes.to_f64()) * 100.0)
+        } else {
+            0.0
+        }
+
+        procs.push(evotop_model.ProcRow {
+            pid,
+            ppid,
+            user,
+            name: pname,
+            cmd,
+            state: pstate,
+            cpu_pct,
+            mem_bytes: rss_bytes,
+            mem_pct,
+            threads,
+            nice,
+            elapsed_sec,
+            io_read_bytes: io_r,
+            io_write_bytes: io_w,
+            io_bps,
+        })
+    }
+    lc.prev_procs = cur_procs
+
+    evotop_model.HostSample {
+        hostname: lc.hostname.clone(),
+        arch: lc.arch.clone(),
+        cpu_model: lc.cpu_model.clone(),
+        uptime_sec,
+        load1: l1,
+        load5: l5,
+        load15: l15,
+        cpu,
+        gpu,
+        mem,
+        disks,
+        nets,
+        procs,
+        total_procs,
+        ts_ms: std.sys.Clock.wall().ns / 1000000,
+    }
+}

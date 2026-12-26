@@ -1,0 +1,1317 @@
+namespace evoplayer
+
+@derive(Copy, Eq)
+pub enum ViewTab {
+    Queue
+    Playlists
+    Genres
+    Mixes
+}
+
+@derive(Copy, Eq)
+pub enum OpenKind {
+    None
+    Playlist
+    Genre
+}
+
+@derive(Copy, Eq)
+pub enum PlayState {
+    Stopped
+    Playing
+    Paused
+}
+
+@derive(Copy, Eq)
+pub enum TagField {
+    Title
+    Artist
+    Album
+    Genre
+    Year
+    Tags
+}
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Toggle
+    Next
+    Prev
+    Like
+    Shuffle
+    Repeat
+    VolDown
+    VolUp
+    SetVolume { volume: i64 }
+    ShowQueue
+    ShowPlaylists
+    ShowGenres
+    ShowMixes
+    NextTab
+    PrevTab
+    OpenSearch
+    CloseSearch
+    SearchBackspace
+    SearchChar { ch: u32 }
+    SearchConfirm
+    ToggleHelp
+    CloseHelp
+    OpenTagEditor { index: i64 }
+    TagFocus { field: TagField }
+    TagNextField
+    TagPrevField
+    TagBackspace
+    TagChar { ch: u32 }
+    TagSave
+    TagCancel
+    Back
+    StepSel { delta: i64 }
+    SelectFirst
+    SelectLast
+    Activate
+    PlayIndex { index: i64 }
+    LikeIndex { index: i64 }
+    OpenIndex { index: i64 }
+    SeekFraction { permille: i64 }
+    Quit
+}
+
+pub struct TrackRow {
+    pub path: str,
+    pub title: str,
+    pub artist: str,
+    pub album: str,
+    pub genre: str,
+    pub year: str,
+    pub label: str,
+    pub duration: str,
+    pub duration_sec: f64,
+    pub thumb: str,
+    pub art: str,
+    pub liked: bool,
+}
+
+pub struct IndexRow {
+    pub name: str,
+    pub count: i64,
+    pub kind: str,
+    pub thumb: str,
+}
+
+pub struct ArtImage {
+    pub path: str,
+    pub id: u32,
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+    pub png_b64: str,
+    pub sent: bool,
+    pub failed: bool,
+}
+
+pub struct Model {
+    pub title: str,
+    pub artist: str,
+    pub album: str,
+    pub genre: str,
+    pub year: str,
+    pub label: str,
+    pub state: PlayState,
+    pub path: str,
+    pub art: str,
+    pub liked: bool,
+    pub shuffle: bool,
+    pub repeat: bool,
+    pub volume: i64,
+    pub position_sec: f64,
+    pub duration_sec: f64,
+    pub position: str,
+    pub duration: str,
+    pub queue_count: i64,
+    pub playlist_count: i64,
+    pub genre_count: i64,
+    pub mix_count: i64,
+    pub queue_seconds: f64,
+    pub view: ViewTab,
+    pub open_name: str,
+    pub open_kind: OpenKind,
+    pub query: str,
+    pub search_focus: bool,
+    pub help_open: bool,
+    pub tag_open: bool,
+    pub tag_path: str,
+    pub tag_title: str,
+    pub tag_artist: str,
+    pub tag_album: str,
+    pub tag_genre: str,
+    pub tag_year: str,
+    pub tag_label: str,
+    pub tag_tags: str,
+    pub tag_field: TagField,
+    pub tag_error: str,
+    pub status_msg: str,
+    pub status_until_ns: u64,
+    pub tracks: Vec<TrackRow>,
+    pub index_rows: Vec<IndexRow>,
+    pub sel: i64,
+    pub scroll: i64,
+    pub page_size: i64,
+    pub wave: Vec<i64>,
+    pub wave_path: str,
+    pub viz: Vec<f64>,
+    pub arts: Vec<ArtImage>,
+    pub evicted_ids: Vec<u32>,
+    pub art_placed: bool,
+    pub error: str,
+    pub socket: str,
+    pub home: str,
+    pub pal: evotui.TuiPalette,
+    pub cols: u16,
+    pub rows: u16,
+    pub kitty: bool,
+    pub art_dirty: bool,
+    pub playing_index: i64,
+}
+
+pub fn blank_model(move socket: str) -> Model {
+    Model {
+        title: "nothing playing",
+        artist: "",
+        album: "",
+        genre: "",
+        year: "",
+        label: "",
+        state: PlayState.Stopped,
+        path: "",
+        art: "",
+        liked: false,
+        shuffle: false,
+        repeat: false,
+        volume: 100,
+        position_sec: 0.0,
+        duration_sec: 0.0,
+        position: "0:00",
+        duration: "0:00",
+        queue_count: 0,
+        playlist_count: 0,
+        genre_count: 0,
+        mix_count: 0,
+        queue_seconds: 0.0,
+        view: ViewTab.Queue,
+        open_name: "",
+        open_kind: OpenKind.None,
+        query: "",
+        search_focus: false,
+        help_open: false,
+        tag_open: false,
+        tag_path: "",
+        tag_title: "",
+        tag_artist: "",
+        tag_album: "",
+        tag_genre: "",
+        tag_year: "",
+        tag_label: "",
+        tag_tags: "",
+        tag_field: TagField.Title,
+        tag_error: "",
+        status_msg: "",
+        status_until_ns: 0u64,
+        tracks: [],
+        index_rows: [],
+        sel: 0,
+        scroll: 0,
+        page_size: 16,
+        wave: [],
+        wave_path: "",
+        viz: [],
+        arts: [],
+        evicted_ids: [],
+        art_placed: false,
+        error: "",
+        socket: socket,
+        home: "",
+        pal: evotui.default_palette(),
+        cols: 80,
+        rows: 24,
+        kitty: false,
+        art_dirty: true,
+        playing_index: -1,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn view_tab_next(tab: ViewTab) -> ViewTab {
+    match tab {
+        .Queue => ViewTab.Playlists,
+        .Playlists => ViewTab.Genres,
+        .Genres => ViewTab.Mixes,
+        .Mixes => ViewTab.Queue,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn view_tab_prev(tab: ViewTab) -> ViewTab {
+    match tab {
+        .Queue => ViewTab.Mixes,
+        .Playlists => ViewTab.Queue,
+        .Genres => ViewTab.Playlists,
+        .Mixes => ViewTab.Genres,
+    }
+}
+
+pub fn parse_play_state(raw: str) -> PlayState {
+    if raw == "playing" {
+        PlayState.Playing
+    } else if raw == "paused" {
+        PlayState.Paused
+    } else {
+        PlayState.Stopped
+    }
+}
+
+pub fn clock_label(sec: f64) -> str {
+    let total = if sec < 0.0 || sec != sec { 0i64 } else { sec.to_i64() }
+    let mins = total / 60
+    let secs = total - mins * 60
+    let out = ""
+    std.text.push_i64(mut out, mins)
+    out.push(":")
+    if secs < 10 {
+        out.push("0")
+    }
+    std.text.push_i64(mut out, secs)
+    out
+}
+
+pub fn long_clock(sec: f64) -> str {
+    let total = if sec < 0.0 || sec != sec { 0i64 } else { sec.to_i64() }
+    let hours = total / 3600
+    let mins = (total - hours * 3600) / 60
+    let out = ""
+    if hours > 0 {
+        std.text.push_i64(mut out, hours)
+        out.push("h ")
+    }
+    std.text.push_i64(mut out, mins)
+    out.push("m")
+    out
+}
+
+pub fn display_width(s: str) -> u64 {
+    let w: u64 = 0u64
+    for ch in std.text.chars(s) {
+        w += std.text.char_width(ch)
+    }
+    w
+}
+
+pub fn truncate_utf8(s: str, max_cols: u64) -> str {
+    if max_cols == 0u64 || s.len() == 0u64 {
+        return ""
+    }
+    if display_width(s) <= max_cols {
+        return s.clone()
+    }
+    if max_cols == 1u64 {
+        return "…"
+    }
+    let limit = max_cols - 1u64
+    let b = std.text.Builder.with_capacity(s.len())
+    let used: u64 = 0u64
+    for ch in std.text.chars(s) {
+        let cw = std.text.char_width(ch)
+        if used + cw > limit {
+            break
+        }
+        b.push_char(ch)
+        used += cw
+    }
+    b.push_str("…")
+    b.finish()
+}
+
+pub fn pad_right(s: str, width: u64) -> str {
+    if width == 0u64 { return "" }
+    let t = truncate_utf8(s, width)
+    let w = display_width(t)
+    if w >= width { return t }
+    let b = std.text.Builder.with_capacity(t.len() + (width - w))
+    b.push_str(t)
+    let rem = width - w
+    let i: u64 = 0u64
+    while i < rem {
+        b.push_str(" ")
+        i += 1u64
+    }
+    b.finish()
+}
+
+pub fn pad_left(s: str, width: u64) -> str {
+    if width == 0u64 { return "" }
+    let t = truncate_utf8(s, width)
+    let w = display_width(t)
+    if w >= width { return t }
+    let b = std.text.Builder.with_capacity(t.len() + (width - w))
+    let rem = width - w
+    let i: u64 = 0u64
+    while i < rem {
+        b.push_str(" ")
+        i += 1u64
+    }
+    b.push_str(t)
+    b.finish()
+}
+
+pub fn sanitize_inline(raw: str) -> str {
+    terminal.sanitize(raw)
+}
+
+pub fn is_search_active(s: Model) -> bool {
+    s.query.trim().len() > 0u64
+}
+
+pub fn showing_index(s: Model) -> bool {
+    !is_search_active(s)
+        && s.open_name.len() == 0u64
+        && (s.view == ViewTab.Playlists || s.view == ViewTab.Genres)
+}
+
+pub fn list_len(s: Model) -> i64 {
+    if showing_index(s) {
+        s.index_rows.len().to_i64()
+    } else {
+        s.tracks.len().to_i64()
+    }
+}
+
+pub fn nav_strip_height(cols: u16, rows: u16) -> u16 {
+    if rows >= 28u16 && cols >= 68u16 { 3u16 } else { 1u16 }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn tag_field_next(f: TagField) -> TagField {
+    match f {
+        .Title => TagField.Artist,
+        .Artist => TagField.Album,
+        .Album => TagField.Genre,
+        .Genre => TagField.Year,
+        .Year => TagField.Tags,
+        .Tags => TagField.Title,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn tag_field_prev(f: TagField) -> TagField {
+    match f {
+        .Title => TagField.Tags,
+        .Artist => TagField.Title,
+        .Album => TagField.Artist,
+        .Genre => TagField.Album,
+        .Year => TagField.Genre,
+        .Tags => TagField.Year,
+    }
+}
+
+pub fn path_basename(path: str) -> str {
+    if path.len() == 0u64 {
+        return ""
+    }
+    let last_slash: i64 = -1
+    let idx: u64 = 0u64
+    for cp in path.chars() {
+        let byte_len = if cp < 0x80u32 { 1u64 } else if cp < 0x800u32 { 2u64 } else if cp < 0x10000u32 { 3u64 } else { 4u64 }
+        if cp == 47u32 {
+            last_slash = idx.to_i64()
+        }
+        idx += byte_len
+    }
+    if last_slash >= 0 && (last_slash + 1).to_u64() < path.len() {
+        path[(last_slash + 1).to_u64()..path.len()].clone()
+    } else {
+        path.clone()
+    }
+}
+
+pub fn tail_fit_utf8(s: str, max_cols: u64) -> str {
+    if max_cols == 0u64 || s.len() == 0u64 {
+        return ""
+    }
+    if display_width(s) <= max_cols {
+        return s.clone()
+    }
+    if max_cols == 1u64 {
+        return "…"
+    }
+    let limit = max_cols - 1u64
+    let chars: Vec<std.text.Char> = []
+    for ch in std.text.chars(s) {
+        chars.push(ch)
+    }
+    let used: u64 = 0u64
+    let start = chars.len()
+    while start > 0u64 {
+        let cw = std.text.char_width(chars[start - 1u64])
+        if used + cw > limit {
+            break
+        }
+        used += cw
+        start -= 1u64
+    }
+    let b = std.text.Builder.with_capacity(s.len())
+    b.push_str("…")
+    let i = start
+    while i < chars.len() {
+        b.push_char(chars[i])
+        i += 1u64
+    }
+    b.finish()
+}
+
+pub fn now_panel_height(rows: u16) -> u16 {
+    if rows >= 32u16 {
+        8u16
+    } else if rows >= 24u16 {
+        6u16
+    } else {
+        5u16
+    }
+}
+
+pub fn compute_page_size(cols: u16, rows: u16) -> i64 {
+    let nav_h = nav_strip_height(cols, rows)
+    let now_h = now_panel_height(rows)
+    let list_h = if rows > nav_h + now_h { rows - nav_h - now_h } else { 3u16 }
+    // 2 border rows + 1 empty top row; column headers live in the top fieldset border
+    let inner_h = if list_h > 3u16 { list_h - 3u16 } else { 1u16 }
+    inner_h.to_i64()
+}
+
+pub fn index_grid_cols(cols: u16) -> i64 {
+    let inner_w: i64 = if cols > 4u16 { cols.to_i64() - 4 } else { 16 }
+    let c = (inner_w + 1) / 17
+    if c < 1 { 1 } else if c > 8 { 8 } else { c }
+}
+
+pub fn index_card_art_rows(s: Model) -> u16 {
+    let raw = if s.page_size > 0 { s.page_size } else { compute_page_size(s.cols, s.rows) }
+    if raw >= 8 { 5u16 } else { 3u16 }
+}
+
+pub fn index_grid_rows(s: Model) -> i64 {
+    let raw = if s.page_size > 0 { s.page_size } else { compute_page_size(s.cols, s.rows) }
+    let card_h = (index_card_art_rows(s) + 3u16).to_i64()
+    let r = raw / card_h
+    if r < 1 { 1 } else { r }
+}
+
+pub fn visible_rows(s: Model) -> i64 {
+    if showing_index(s) {
+        return index_grid_rows(s) * index_grid_cols(s.cols)
+    }
+    let raw = if s.page_size > 0 { s.page_size } else { compute_page_size(s.cols, s.rows) }
+    let n = raw / 2
+    if n < 1 { 1 } else { n }
+}
+
+pub fn clamp_sel(mut s: Model) {
+    let n = list_len(s)
+    if n <= 0 {
+        s.sel = 0
+        s.scroll = 0
+        return
+    }
+    if s.sel < 0 {
+        s.sel = 0
+    }
+    if s.sel >= n {
+        s.sel = n - 1
+    }
+}
+
+pub fn ensure_visible(mut s: Model) {
+    let before = s.scroll
+    let n = list_len(s)
+    if n <= 0 {
+        s.sel = 0
+        s.scroll = 0
+        if before != 0 {
+            s.art_dirty = true
+        }
+        return
+    }
+    clamp_sel(mut s)
+    if showing_index(s) {
+        let gcols = index_grid_cols(s.cols)
+        let grows = index_grid_rows(s)
+        let sel_row = s.sel / gcols
+        let scroll_row = s.scroll / gcols
+        let total_rows = (n + gcols - 1) / gcols
+        if sel_row < scroll_row {
+            scroll_row = sel_row
+        }
+        if sel_row >= scroll_row + grows {
+            scroll_row = sel_row - grows + 1
+        }
+        let max_scroll_row = if total_rows > grows { total_rows - grows } else { 0 }
+        if scroll_row > max_scroll_row {
+            scroll_row = max_scroll_row
+        }
+        if scroll_row < 0 {
+            scroll_row = 0
+        }
+        s.scroll = scroll_row * gcols
+        if s.scroll != before {
+            s.art_dirty = true
+        }
+        return
+    }
+    let vis = visible_rows(s)
+    if s.sel < s.scroll {
+        s.scroll = s.sel
+    }
+    if s.sel >= s.scroll + vis {
+        s.scroll = s.sel - vis + 1
+    }
+    let max_scroll = if n > vis { n - vis } else { 0 }
+    if s.scroll > max_scroll {
+        s.scroll = max_scroll
+    }
+    if s.scroll < 0 {
+        s.scroll = 0
+    }
+    if s.scroll != before {
+        s.art_dirty = true
+    }
+}
+
+pub fn sync_layout_metrics(mut s: Model, cols: u16, rows: u16) {
+    s.cols = cols
+    s.rows = rows
+    s.page_size = compute_page_size(cols, rows)
+    ensure_visible(mut s)
+}
+
+pub fn search_backspace(mut s: Model) -> bool {
+    if s.query.len() == 0u64 {
+        return false
+    }
+    let cut = s.query.floor_char_boundary(s.query.len() - 1u64)
+    s.query = s.query[0u64..cut].clone()
+    true
+}
+
+pub fn search_push_char(mut s: Model, ch: u32) -> bool {
+    if ch < 32u32 || ch == 127u32 {
+        return false
+    }
+    match std.text.Char.check(ch) {
+        .Some(c) => {
+            let b = std.text.Builder.with_capacity(s.query.len() + 4u64)
+            b.push_str(s.query)
+            b.push_char(c)
+            s.query = b.finish()
+            true
+        },
+        .None => false,
+    }
+}
+
+pub fn search_push_paste(mut s: Model, text: str) -> bool {
+    let cleaned = sanitize_inline(text)
+    if cleaned.len() == 0u64 {
+        return false
+    }
+    let b = std.text.Builder.with_capacity(s.query.len() + cleaned.len())
+    b.push_str(s.query)
+    let added = false
+    for cp in cleaned.chars() {
+        if cp >= 32u32 && cp != 127u32 {
+            match std.text.Char.check(cp) {
+                .Some(ch) => {
+                    b.push_char(ch)
+                    added = true
+                },
+                .None => {},
+            }
+        }
+    }
+    if added {
+        s.query = b.finish()
+    }
+    added
+}
+
+pub fn tag_field_value(s: Model, f: TagField) -> str {
+    match f {
+        .Title => s.tag_title.clone(),
+        .Artist => s.tag_artist.clone(),
+        .Album => s.tag_album.clone(),
+        .Genre => s.tag_genre.clone(),
+        .Year => s.tag_year.clone(),
+        .Tags => s.tag_tags.clone(),
+    }
+}
+
+pub fn set_tag_field_value(mut s: Model, f: TagField, move val: str) {
+    match f {
+        .Title => { s.tag_title = move val },
+        .Artist => { s.tag_artist = move val },
+        .Album => { s.tag_album = move val },
+        .Genre => { s.tag_genre = move val },
+        .Year => { s.tag_year = move val },
+        .Tags => { s.tag_tags = move val },
+    }
+}
+
+pub fn open_tag_editor_from_row(mut s: Model, index: i64) -> bool {
+    if showing_index(s) || index < 0 || index.to_u64() >= s.tracks.len() {
+        return false
+    }
+    let ix = index.to_u64()
+    s.sel = index
+    s.help_open = false
+    s.search_focus = false
+    s.tag_open = true
+    s.tag_field = TagField.Title
+    s.tag_error = ""
+    s.tag_path = s.tracks[ix].path.clone()
+    s.tag_title = s.tracks[ix].title.clone()
+    s.tag_artist = s.tracks[ix].artist.clone()
+    s.tag_album = s.tracks[ix].album.clone()
+    s.tag_genre = s.tracks[ix].genre.clone()
+    s.tag_year = s.tracks[ix].year.clone()
+    s.tag_label = s.tracks[ix].label.clone()
+    s.tag_tags = ""
+    s.art_dirty = true
+    true
+}
+
+pub fn apply_tag_details_json(mut s: Model, data: std.json.Value) {
+    if data.get_view("title") is .Some(_) {
+        s.tag_title = json_str(data, "title")
+    }
+    if data.get_view("artist") is .Some(_) {
+        s.tag_artist = json_str(data, "artist")
+    }
+    if data.get_view("album") is .Some(_) {
+        s.tag_album = json_str(data, "album")
+    }
+    if data.get_view("genre") is .Some(_) {
+        s.tag_genre = json_str(data, "genre")
+    }
+    if data.get_view("year") is .Some(_) {
+        s.tag_year = json_str(data, "year")
+    }
+    if data.get_view("label") is .Some(_) {
+        s.tag_label = json_str(data, "label")
+    }
+    if data.get_view("tags") is .Some(_) {
+        s.tag_tags = json_str(data, "tags")
+    }
+}
+
+pub fn tag_backspace(mut s: Model) -> bool {
+    let cur = tag_field_value(s, s.tag_field)
+    if cur.len() == 0u64 {
+        return false
+    }
+    let cut = cur.floor_char_boundary(cur.len() - 1u64)
+    set_tag_field_value(mut s, s.tag_field, cur[0u64..cut].clone())
+    s.tag_error = ""
+    true
+}
+
+pub fn tag_push_char(mut s: Model, ch: u32) -> bool {
+    if ch < 32u32 || ch == 127u32 {
+        return false
+    }
+    match std.text.Char.check(ch) {
+        .Some(c) => {
+            let cur = tag_field_value(s, s.tag_field)
+            let b = std.text.Builder.with_capacity(cur.len() + 4u64)
+            b.push_str(cur)
+            b.push_char(c)
+            set_tag_field_value(mut s, s.tag_field, b.finish())
+            s.tag_error = ""
+            true
+        },
+        .None => false,
+    }
+}
+
+pub fn tag_push_paste(mut s: Model, text: str) -> bool {
+    let cleaned = sanitize_inline(text)
+    if cleaned.len() == 0u64 {
+        return false
+    }
+    let cur = tag_field_value(s, s.tag_field)
+    let b = std.text.Builder.with_capacity(cur.len() + cleaned.len())
+    b.push_str(cur)
+    let added = false
+    for cp in cleaned.chars() {
+        if cp >= 32u32 && cp != 127u32 {
+            match std.text.Char.check(cp) {
+                .Some(ch) => {
+                    b.push_char(ch)
+                    added = true
+                },
+                .None => {},
+            }
+        }
+    }
+    if added {
+        set_tag_field_value(mut s, s.tag_field, b.finish())
+        s.tag_error = ""
+    }
+    added
+}
+
+pub fn apply_saved_tags_local(mut s: Model) {
+    let saved_path = s.tag_path.clone()
+    let i: u64 = 0u64
+    while i < s.tracks.len() {
+        if s.tracks[i].path == saved_path {
+            s.tracks[i].title = s.tag_title.clone()
+            s.tracks[i].artist = s.tag_artist.clone()
+            s.tracks[i].album = s.tag_album.clone()
+            s.tracks[i].genre = s.tag_genre.clone()
+            s.tracks[i].year = s.tag_year.clone()
+            s.tracks[i].label = s.tag_label.clone()
+        }
+        i += 1u64
+    }
+    if s.path.len() > 0u64 && s.path == saved_path {
+        if s.tag_title.len() > 0u64 {
+            s.title = s.tag_title.clone()
+        }
+        s.artist = s.tag_artist.clone()
+        s.album = s.tag_album.clone()
+        s.genre = s.tag_genre.clone()
+        s.year = s.tag_year.clone()
+        s.label = s.tag_label.clone()
+    }
+    s.tag_open = false
+    s.tag_error = ""
+    s.status_msg = "✓ Saved tags"
+    s.art_dirty = true
+}
+
+pub fn fetch_track_tags(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if s.tag_path.len() == 0u64 {
+        return
+    }
+    let params = std.json.object()
+    params.push("path", std.json.Value.Str(s.tag_path.clone()))
+    let resp = call_daemon(s.socket, "library.track.tags.get", params.finish())
+    if resp.ok {
+        apply_tag_details_json(mut s, resp.data)
+        return
+    }
+    let fallback = std.json.object()
+    fallback.push("path", std.json.Value.Str(s.tag_path.clone()))
+    let resp2 = call_daemon(s.socket, "library.track.get", fallback.finish())
+    if resp2.ok {
+        apply_tag_details_json(mut s, resp2.data)
+    }
+}
+
+pub fn save_track_tags(mut s: Model) -> ipc.Response needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if s.tag_path.len() == 0u64 {
+        return ipc.Response { id: 0, ok: false, code: "invalid", error: "no track selected", data: std.json.Value.Null }
+    }
+    let params = std.json.object()
+    params.push("path", std.json.Value.Str(s.tag_path.clone()))
+    params.push("title", std.json.Value.Str(s.tag_title.clone()))
+    params.push("artist", std.json.Value.Str(s.tag_artist.clone()))
+    params.push("album", std.json.Value.Str(s.tag_album.clone()))
+    params.push("genre", std.json.Value.Str(s.tag_genre.clone()))
+    params.push("year", std.json.Value.Str(s.tag_year.clone()))
+    params.push("label", std.json.Value.Str(s.tag_label.clone()))
+    params.push("tags", std.json.Value.Str(s.tag_tags.clone()))
+    call_daemon(s.socket, "library.track.tags.set", params.finish())
+}
+
+priv fn json_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => match x.as_str() {
+            .Some(s) => s.clone(),
+            .None => match x.as_i64() {
+                .Some(n) => {
+                    let out = ""
+                    std.text.push_i64(mut out, n)
+                    out
+                },
+                .None => match x.as_f64() {
+                    .Some(n) => {
+                        let out = ""
+                        std.text.push_i64(mut out, n.to_i64())
+                        out
+                    },
+                    .None => "",
+                },
+            },
+        },
+        .None => "",
+    }
+}
+
+priv fn json_bool(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(x) => x.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+priv fn json_f64(v: std.json.Value, key: str) -> f64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_f64() ?? (x.as_i64() ?? 0).to_f64(),
+        .None => 0.0,
+    }
+}
+
+priv fn json_i64(v: std.json.Value, key: str) -> i64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_i64() ?? (x.as_f64() ?? 0.0).to_i64(),
+        .None => 0,
+    }
+}
+
+// ---- Player Semantic Colors & Borders (backed by shared `evotui`) ----
+
+@budget(max_heap_allocs: 0)
+pub fn now_state_color(st: PlayState, pal: evotui.TuiPalette) -> tui.Color {
+    match st {
+        .Playing => pal.green,
+        .Paused => pal.yellow,
+        .Stopped => pal.muted,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn now_panel_border(st: PlayState, pal: evotui.TuiPalette) -> tui.Color {
+    match st {
+        .Playing => evotui.border_color(pal, pal.green, false),
+        .Paused => evotui.border_color(pal, pal.yellow, false),
+        .Stopped => pal.border,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn view_accent(tab: ViewTab, pal: evotui.TuiPalette) -> tui.Color {
+    match tab {
+        .Queue => pal.blue,
+        .Playlists => pal.magenta,
+        .Genres => pal.cyan,
+        .Mixes => pal.orange,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn list_panel_border(s: Model, pal: evotui.TuiPalette) -> tui.Color {
+    if s.search_focus || is_search_active(s) {
+        evotui.border_color(pal, pal.accent, true)
+    } else {
+        evotui.border_color(pal, view_accent(s.view, pal), false)
+    }
+}
+
+pub fn call_daemon(socket: str, method: str, params: std.json.Value) -> ipc.Response needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        ipc.call(socket, 1, method, params)?
+    } catch {
+        std.sys.IoError { .. } => ipc.Response { id: 0, ok: false, code: "unavailable", error: "daemon offline", data: std.json.Value.Null },
+        std.Malformed { .. } => ipc.Response { id: 0, ok: false, code: "unavailable", error: "bad daemon reply", data: std.json.Value.Null },
+        ipc.ProtocolError { .. } => ipc.Response { id: 0, ok: false, code: "unavailable", error: "bad daemon reply", data: std.json.Value.Null },
+    }
+}
+
+pub fn row_from(item: std.json.Value) -> TrackRow {
+    let duration_sec = json_f64(item, "duration")
+    let label = json_str(item, "duration_label")
+    let clock = if label.len() > 0u64 && label != "0:00" { label } else { clock_label(duration_sec) }
+    let thumb = json_str(item, "thumb")
+    let art = json_str(item, "art")
+    TrackRow {
+        path: json_str(item, "path"),
+        title: json_str(item, "title"),
+        artist: json_str(item, "artist"),
+        album: json_str(item, "album"),
+        genre: json_str(item, "genre"),
+        year: json_str(item, "year"),
+        label: json_str(item, "label"),
+        duration: clock,
+        duration_sec: duration_sec,
+        thumb: if thumb.len() > 0u64 { thumb } else { art.clone() },
+        art: art,
+        liked: json_bool(item, "liked"),
+    }
+}
+
+pub fn rows_from(data: std.json.Value) -> Vec<TrackRow> {
+    let out: Vec<TrackRow> = []
+    let list = if data.is_array() {
+        data
+    } else {
+        match data.get_view("items") {
+            .Some(v) => v.to_owned(),
+            .None => match data.get_view("tracks") {
+                .Some(v) => v.to_owned(),
+                .None => std.json.Value.Null,
+            },
+        }
+    }
+    if !list.is_array() {
+        return out
+    }
+    loop (i: u64 = 0u64) {
+        if i >= list.len() {
+            break
+        }
+        match list.at_view(i) {
+            .Some(item) => out.push(row_from(item.to_owned())),
+            .None => {},
+        }
+        continue(i + 1u64)
+    }
+    out
+}
+
+pub fn index_from(data: std.json.Value) -> Vec<IndexRow> {
+    let out: Vec<IndexRow> = []
+    if !data.is_array() {
+        return out
+    }
+    loop (i: u64 = 0u64) {
+        if i >= data.len() {
+            break
+        }
+        match data.at_view(i) {
+            .Some(item) => {
+                let owned = item.to_owned()
+                let thumb = json_str(owned, "thumb")
+                let art = json_str(owned, "art")
+                out.push(IndexRow {
+                    name: json_str(owned, "name"),
+                    count: json_i64(owned, "count"),
+                    kind: json_str(owned, "kind"),
+                    thumb: if thumb.len() > 0u64 { thumb } else { art },
+                })
+            },
+            .None => {},
+        }
+        continue(i + 1u64)
+    }
+    out
+}
+
+pub fn apply_state(mut s: Model, data: std.json.Value) needs { std.sys.Fs } {
+    let title = json_str(data, "title")
+    s.title = if title.len() > 0u64 { title } else { "nothing playing" }
+    s.artist = json_str(data, "artist")
+    s.album = json_str(data, "album")
+    s.genre = json_str(data, "genre")
+    s.year = json_str(data, "year")
+    s.label = json_str(data, "label")
+    s.state = parse_play_state(json_str(data, "state"))
+    s.path = json_str(data, "path")
+    let new_art = json_str(data, "art")
+    if new_art != s.art {
+        s.art = new_art
+        s.art_dirty = true
+    }
+    s.liked = json_bool(data, "liked")
+    s.shuffle = json_bool(data, "shuffle")
+    s.repeat = json_bool(data, "repeat")
+    s.volume = json_i64(data, "volume")
+    s.position_sec = json_f64(data, "position")
+    s.duration_sec = json_f64(data, "duration")
+    let pos = json_str(data, "position_label")
+    let dur = json_str(data, "duration_label")
+    s.position = if pos.len() > 0u64 { pos } else { clock_label(s.position_sec) }
+    s.duration = if dur.len() > 0u64 { dur } else { clock_label(s.duration_sec) }
+    let count = json_i64(data, "playlist_count")
+    if count > 0 {
+        s.queue_count = count
+    }
+    let wave = json_str(data, "waveform")
+    if wave != s.wave_path {
+        s.wave_path = wave
+        s.wave = load_wave(s.wave_path)
+    }
+}
+
+pub fn apply_viz(mut s: Model, data: std.json.Value) -> bool {
+    let levels: Vec<f64> = []
+    match data.get_view("levels") {
+        .Some(v) => {
+            if v.is_array() {
+                loop (i: u64 = 0u64) {
+                    if i >= v.len() {
+                        break
+                    }
+                    match v.at_view(i) {
+                        .Some(item) => levels.push(item.as_f64() ?? 0.0),
+                        .None => levels.push(0.0),
+                    }
+                    continue(i + 1u64)
+                }
+            }
+        },
+        .None => {},
+    }
+    let changed = levels.len() != s.viz.len()
+    if !changed {
+        loop (i: u64 = 0u64) {
+            if i >= levels.len() {
+                break
+            }
+            if levels[i] != s.viz[i] {
+                changed = true
+                break
+            }
+            continue(i + 1u64)
+        }
+    }
+    s.viz = levels
+    changed
+}
+
+pub fn load_wave(path: str) -> Vec<i64> needs { std.sys.Fs } {
+    let out: Vec<i64> = []
+    if path.len() == 0u64 {
+        return out
+    }
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let parsed = std.json.Value.parse(text) ?? std.json.Value.Null
+    match parsed.get_view("data") {
+        .Some(data) => {
+            if data.is_array() {
+                loop (i: u64 = 0u64) {
+                    if i >= data.len() {
+                        break
+                    }
+                    match data.at_view(i) {
+                        .Some(item) => out.push(item.as_i64() ?? (item.as_f64() ?? 0.0).to_i64()),
+                        .None => out.push(0),
+                    }
+                    continue(i + 1u64)
+                }
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+pub fn refresh_counts(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let playlists = call_daemon(s.socket, "library.playlist.list", std.json.Value.Null)
+    if playlists.ok {
+        let rows = index_from(playlists.data)
+        let others: i64 = 0
+        let mixes: i64 = 0
+        loop (i: u64 = 0u64) {
+            if i >= rows.len() {
+                break
+            }
+            if rows[i].name == "mixes" {
+                mixes = rows[i].count
+            }
+            if rows[i].name != "current" && rows[i].name.len() > 0u64 {
+                others += 1
+            }
+            continue(i + 1u64)
+        }
+        s.playlist_count = others
+        s.mix_count = mixes
+    }
+    let genres = std.json.object()
+    genres.push("kind", std.json.Value.Str("genre"))
+    let g_resp = call_daemon(s.socket, "library.index", genres.finish())
+    if g_resp.ok {
+        s.genre_count = index_from(g_resp.data).len().to_i64()
+    }
+}
+
+priv fn filter_playlist_rows(move rows: Vec<IndexRow>) -> Vec<IndexRow> {
+    let out: Vec<IndexRow> = []
+    for row in move rows {
+        if row.name != "current" {
+            out.push(move row)
+        }
+    }
+    out
+}
+
+pub fn load_view(mut s: Model) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    s.error = ""
+    s.art_dirty = true
+    if is_search_active(s) {
+        let params = std.json.object()
+        params.push("query", std.json.Value.Str(s.query.trim()))
+        let resp = call_daemon(s.socket, "library.track.search", params.finish())
+        if !resp.ok {
+            s.error = resp.error.clone()
+        }
+        s.tracks = rows_from(resp.data)
+        s.index_rows = []
+        s.sel = 0
+        s.scroll = 0
+        ensure_visible(mut s)
+        return
+    }
+    if s.view == ViewTab.Playlists && s.open_name.len() == 0u64 {
+        let resp = call_daemon(s.socket, "library.playlist.list", std.json.Value.Null)
+        if !resp.ok {
+            s.error = resp.error.clone()
+        }
+        s.index_rows = filter_playlist_rows(index_from(resp.data))
+        s.tracks = []
+        ensure_visible(mut s)
+        return
+    }
+    if s.view == ViewTab.Genres && s.open_name.len() == 0u64 {
+        let params = std.json.object()
+        params.push("kind", std.json.Value.Str("genre"))
+        let resp = call_daemon(s.socket, "library.index", params.finish())
+        if !resp.ok {
+            s.error = resp.error.clone()
+        }
+        s.index_rows = index_from(resp.data)
+        s.tracks = []
+        ensure_visible(mut s)
+        return
+    }
+    if s.open_name.len() > 0u64 && s.open_kind == OpenKind.Genre {
+        let params = std.json.object()
+        params.push("kind", std.json.Value.Str("genre"))
+        params.push("name", std.json.Value.Str(s.open_name.clone()))
+        let resp = call_daemon(s.socket, "library.entity", params.finish())
+        if !resp.ok {
+            s.error = resp.error.clone()
+        }
+        s.tracks = rows_from(resp.data)
+        s.index_rows = []
+        ensure_visible(mut s)
+        return
+    }
+    let name = if s.view == ViewTab.Mixes {
+        "mixes"
+    } else if s.open_name.len() > 0u64 {
+        s.open_name.clone()
+    } else {
+        "current"
+    }
+    let params = std.json.object()
+    params.push("name", std.json.Value.Str(name.clone()))
+    params.push("offset", std.json.Value.from_i64(0))
+    params.push("limit", std.json.Value.from_i64(400))
+    let resp = call_daemon(s.socket, "library.playlist.tracks", params.finish())
+    if !resp.ok {
+        s.error = resp.error.clone()
+    }
+    s.tracks = rows_from(resp.data)
+    s.index_rows = []
+    let total = json_i64(resp.data, "total")
+    if name == "current" && total > 0 {
+        s.queue_count = total
+    }
+    s.playing_index = json_i64(resp.data, "playing_index")
+    let seconds = 0.0
+    loop (i: u64 = 0u64) {
+        if i >= s.tracks.len() {
+            break
+        }
+        seconds += s.tracks[i].duration_sec
+        continue(i + 1u64)
+    }
+    if name == "current" {
+        s.queue_seconds = seconds
+    }
+    if s.view == ViewTab.Queue && s.open_name.len() == 0u64 && s.playing_index >= 0 {
+        s.sel = s.playing_index
+    }
+    ensure_visible(mut s)
+}
+
+pub fn paths_value(paths: Vec<str>) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    loop (i: u64 = 0u64) {
+        if i >= paths.len() {
+            break
+        }
+        items.push(std.json.Value.Str(paths[i].clone()))
+        continue(i + 1u64)
+    }
+    std.json.Value.List { items: items.items }
+}
+
+pub fn play_path(mut s: Model, path: str) -> ipc.Response needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if path.len() == 0u64 {
+        return ipc.Response { id: 0, ok: false, code: "invalid", error: "empty track path", data: std.json.Value.Null }
+    }
+    if s.view == ViewTab.Queue && !is_search_active(s) && s.open_name.len() == 0u64 {
+        let params = std.json.object()
+        params.push("path", std.json.Value.Str(path.clone()))
+        let played = call_daemon(s.socket, "queue.play", params.finish())
+        if played.ok {
+            s.error = ""
+            return played
+        }
+    }
+    let paths: Vec<str> = []
+    loop (i: u64 = 0u64) {
+        if i >= s.tracks.len() {
+            break
+        }
+        if s.tracks[i].path.len() > 0u64 {
+            paths.push(s.tracks[i].path.clone())
+        }
+        continue(i + 1u64)
+    }
+    let params = std.json.object()
+    params.push("paths", paths_value(paths))
+    params.push("start_path", std.json.Value.Str(path.clone()))
+    let resp = call_daemon(s.socket, "queue.replace", params.finish())
+    if !resp.ok {
+        s.error = resp.error.clone()
+    } else {
+        s.error = ""
+    }
+    resp
+}
+
+pub fn toggle_like_path(mut s: Model, path: str) -> ipc.Response needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if path.len() == 0u64 {
+        return ipc.Response { id: 0, ok: false, code: "invalid", error: "no track selected", data: std.json.Value.Null }
+    }
+    let params = std.json.object()
+    params.push("path", std.json.Value.Str(path.clone()))
+    let resp = call_daemon(s.socket, "library.like.toggle", params.finish())
+    if !resp.ok {
+        s.error = resp.error.clone()
+    } else {
+        s.error = ""
+    }
+    resp
+}
+
+pub fn seek_seconds(mut s: Model, seconds: f64) -> ipc.Response needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let clamped = if seconds < 0.0 || seconds != seconds {
+        0.0
+    } else if s.duration_sec > 0.0 && seconds > s.duration_sec {
+        s.duration_sec
+    } else {
+        seconds
+    }
+    let params = std.json.object()
+    params.push("seconds", std.json.Value.from_f64(clamped))
+    let resp = call_daemon(s.socket, "playback.seek", params.finish())
+    if !resp.ok {
+        s.error = resp.error.clone()
+    } else {
+        s.error = ""
+        s.position_sec = clamped
+        s.position = clock_label(clamped)
+    }
+    resp
+}

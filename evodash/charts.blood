@@ -1,69 +1,13 @@
 namespace evodash
 
-// ---- Color Mixing & Grid Primitives ----
-
-priv fn color_rgb(c: tui.Color) -> (u8, u8, u8) {
-    match c.to_term() {
-        .Rgb { r, g, b } => (r, g, b),
-        _ => (0u8, 0u8, 0u8),
-    }
-}
-
 priv fn clamp_unit(v: f64) -> f64 {
     if !std.f64.is_finite(v) { return 0.0 }
     if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
 }
 
-priv fn clamp_u8_f64(v: f64) -> u8 {
-    if !std.f64.is_finite(v) || v <= 0.0 { return 0u8 }
-    if v >= 255.0 { return 255u8 }
-    (v + 0.5).to_i64().to_u8()
-}
-
-/// Smoothly blends two TrueColor values (`t == 0.0` -> `a`, `t == 1.0` -> `b`).
-pub fn mix_color(a: tui.Color, b: tui.Color, t: f64) -> tui.Color {
-    let k = clamp_unit(t)
-    let inv = 1.0 - k
-    let (ar, ag, ab) = color_rgb(a)
-    let (br, bg, bb) = color_rgb(b)
-    tui.Color.rgb(
-        clamp_u8_f64(ar.to_f64() * inv + br.to_f64() * k),
-        clamp_u8_f64(ag.to_f64() * inv + bg.to_f64() * k),
-        clamp_u8_f64(ab.to_f64() * inv + bb.to_f64() * k),
-    )
-}
-
 /// Subtle track/baseline color painted cleanly onto `pal.bg` (matching `evotop-tui`).
-pub fn track_color(pal: DashPalette) -> tui.Color {
-    mix_color(pal.bg, pal.fg, 0.24)
-}
-
-/// Maps subpixel `(sx in 0..1, sy in 0..3)` inside a 2x4 Braille cell to its Unicode dot bit.
-@budget(max_heap_allocs: 0)
-pub fn braille_dot_bit(sx: u64, sy: u64) -> u8 {
-    if sx == 0u64 {
-        if sy == 0u64 { return 0x01u8 }
-        if sy == 1u64 { return 0x02u8 }
-        if sy == 2u64 { return 0x04u8 }
-        return 0x40u8
-    }
-    if sy == 0u64 { return 0x08u8 }
-    if sy == 1u64 { return 0x10u8 }
-    if sy == 2u64 { return 0x20u8 }
-    0x80u8
-}
-
-priv fn put_scalar_safe(mut g: terminal.Grid, col: u64, row: u64, cp: u32, st: terminal.Style) {
-    if col >= g.cols || row >= g.rows { return }
-    match std.text.Char.check(cp) {
-        .Some(ch) => terminal.put_char(mut g, col, row, ch, st),
-        .None => {},
-    }
-}
-
-priv fn put_braille_safe(mut g: terminal.Grid, col: u64, row: u64, mask: u8, st: terminal.Style) {
-    // `braille_dot_bit` already builds standard Unicode Braille bitmasks (U+2800 + mask).
-    put_scalar_safe(mut g, col, row, 0x2800u32 + mask.to_u32(), st)
+pub fn track_color(pal: evotui.TuiPalette) -> tui.Color {
+    evotui.mix_color(pal.bg, pal.fg, 0.24)
 }
 
 priv fn set_subpixel(mut masks: Vec<u8>, pw: u64, ph: u64, sx: u64, sy: u64) {
@@ -74,7 +18,7 @@ priv fn set_subpixel(mut masks: Vec<u8>, pw: u64, ph: u64, sx: u64, sy: u64) {
     }
     let idx = cy * pw + cx
     if idx < masks.len() {
-        masks[idx] = masks[idx] | braille_dot_bit(sx % 2u64, sy % 4u64)
+        masks[idx] = masks[idx] | evotui.braille_dot_bit(sx % 2u64, sy % 4u64)
     }
 }
 
@@ -192,44 +136,23 @@ priv fn eval_monotone_spline_at(
     clamp_unit(y)
 }
 
-// ---- Unicode Progress / Quota Meter Helpers (evotop-tui style) ----
+// ---- Unicode Progress / Quota Meter Helpers (shared `evotui`) ----
 
-/// Compact segmented meter bar `(filled, empty)` using crisp `▪` / `▫` glyphs (matching `evotop-tui`).
-pub fn quota_bar_seg_parts(pct: i64, width: u64) -> (str, str) {
-    if width == 0u64 {
-        return ("", "")
-    }
-    let clamped = if pct <= 0 { 0 } else if pct >= 100 { 100 } else { pct }
-    let filled_i = (clamped * width.to_i64() + 50) / 100
-    let filled_n: u64 = if filled_i <= 0 {
-        if clamped > 0 { 1u64 } else { 0u64 }
-    } else if filled_i.to_u64() > width {
-        width
-    } else {
-        filled_i.to_u64()
-    }
-    let empty_n = width - filled_n
-    let fb = std.text.Builder.with_capacity(filled_n * 3u64)
-    let i: u64 = 0u64
-    while i < filled_n {
-        fb.push_str("▪")
-        i += 1u64
-    }
-    let eb = std.text.Builder.with_capacity(empty_n * 3u64)
-    let j: u64 = 0u64
-    while j < empty_n {
-        eb.push_str("▫")
-        j += 1u64
-    }
-    (fb.finish(), eb.finish())
+/// Converts a remaining quota percentage (`0..100`, or `< 0` if unavailable) into a clamped
+/// `% used` percentage (`0..100`, or `-1` if unavailable) so quota bars fill left-to-right.
+@budget(max_heap_allocs: 0)
+pub fn quota_used_pct(remaining_pct: i64) -> i64 {
+    if remaining_pct < 0 { return -1 }
+    let used = 100 - remaining_pct
+    if used < 0 { 0 } else if used > 100 { 100 } else { used }
 }
 
-/// Picks a semantic color for an AI quota remaining percentage (`<=15%` urgent, `<=35%` yellow, else healthy).
+/// Picks a semantic color for an AI quota used percentage (`>=85%` urgent, `>=65%` yellow, else healthy).
 @budget(max_heap_allocs: 0)
-pub fn quota_bar_color(pct: i64, healthy: tui.Color, pal: DashPalette) -> tui.Color {
-    if pct < 0 { return pal.muted }
-    if pct <= 15 { return pal.urgent }
-    if pct <= 35 { return pal.yellow }
+pub fn quota_bar_color(used_pct: i64, healthy: tui.Color, pal: evotui.TuiPalette) -> tui.Color {
+    if used_pct < 0 { return pal.muted }
+    if used_pct >= 85 { return pal.urgent }
+    if used_pct >= 65 { return pal.yellow }
     healthy
 }
 
@@ -243,7 +166,7 @@ pub fn draw_quota_bar_seg<Msg>(
     bg: tui.Color,
 ) {
     if width == 0u64 { return }
-    let (filled, empty) = quota_bar_seg_parts(pct, width)
+    let (filled, empty) = evotui.meter_bar_seg(pct.to_f64(), width)
     v.rich(tui.TextOptions { background: bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
         if filled.len() > 0u64 {
             v.span(filled, tui.Style { foreground: fill_col, background: bg })
@@ -256,13 +179,13 @@ pub fn draw_quota_bar_seg<Msg>(
 
 // ---- Shopify Store Daily Revenue Braille Chart ----
 
-/// Paints the Shopify 7-day Daily Revenue Braille bar chart directly onto `pal.bg` inside `area`.
+/// Paints the Shopify 30-day Daily Revenue Braille bar chart directly onto `pal.bg` inside `area`.
 pub fn paint_store_revenue_chart(
     mut grid: terminal.Grid,
     area: ui.tokens.Area,
     st: StoreData,
     store_idx: u64,
-    pal: DashPalette,
+    pal: evotui.TuiPalette,
 ) {
     let w = area.w.to_u64()
     let h = area.h.to_u64()
@@ -282,9 +205,9 @@ pub fn paint_store_revenue_chart(
 
     let bg_term = pal.bg.to_term()
     let bg_style = terminal.style_fg_bg(bg_term, bg_term)
-    let axis_col = mix_color(pal.muted, pal.fg, 0.28)
+    let axis_col = evotui.mix_color(pal.muted, pal.fg, 0.28)
     let axis_style = terminal.style_fg_bg(axis_col.to_term(), bg_term)
-    let base_col = mix_color(pal.bg, pal.fg, 0.26)
+    let base_col = evotui.mix_color(pal.bg, pal.fg, 0.26)
     let base_style = terminal.style_fg_bg(base_col.to_term(), bg_term)
 
     terminal.clear_rect(mut grid, ui.tokens.Area { x: ax.to_u16(), y: ay.to_u16(), w: aw.to_u16(), h: ah.to_u16() }, bg_style)
@@ -337,25 +260,28 @@ pub fn paint_store_revenue_chart(
     let total_cells = pw * ph
     let bar_masks = make_zero_masks(total_cells)
 
-    // Wide day columns with a one-cell gap, so each bar reads as a solid block.
+    // Separate daily columns cleanly (works for both 7-day and 30-day series across wide & narrow panes).
     let min_slot = sub_w / n
-    let bar_gap: u64 = if min_slot >= 6u64 { 2u64 } else if min_slot >= 3u64 { 1u64 } else { 0u64 }
+    let bar_gap: u64 = if min_slot >= 6u64 { 2u64 } else if min_slot >= 2u64 { 1u64 } else { 0u64 }
     let bar_w: u64 = if min_slot > bar_gap { min_slot - bar_gap } else { 1u64 }
 
     // 1. Rasterize daily revenue bars (current period) and record bar centers.
     let bar_centers: Vec<f64> = Vec.with_capacity<f64>(n)
     for i in 0u64..n {
-        let slot_x0 = (i * sub_w) / n
+        let raw_x0 = (i * sub_w) / n
+        let slot_x0 = if raw_x0 >= sub_w { sub_w - 1u64 } else { raw_x0 }
         let slot_x1_raw = ((i + 1u64) * sub_w) / n
         let slot_x1 = if slot_x1_raw <= slot_x0 {
             if slot_x0 + 1u64 <= sub_w { slot_x0 + 1u64 } else { sub_w }
+        } else if slot_x1_raw > sub_w {
+            sub_w
         } else {
             slot_x1_raw
         }
         let slot_w = slot_x1 - slot_x0
         let eff_bw = if bar_w > slot_w { slot_w } else if bar_w == 0u64 { 1u64 } else { bar_w }
         let bx0 = slot_x0 + (slot_w - eff_bw) / 2u64
-        let bx1 = bx0 + eff_bw
+        let bx1 = if bx0 + eff_bw > sub_w { sub_w } else { bx0 + eff_bw }
         let center_x = bx0.to_f64() + (eff_bw.to_f64() - 1.0) * 0.5
         bar_centers.push(center_x)
 
@@ -399,9 +325,9 @@ pub fn paint_store_revenue_chart(
     }
 
     // 3. Paint store-accent gradient bars matching each store's border hue onto `pal.bg`.
-    let hue = store_accent(pal, store_idx)
-    let bar_base = mix_color(pal.bg, hue, 0.65)
-    let bar_peak = mix_color(hue, pal.fg, 0.22)
+    let hue = evotui.store_accent(pal, store_idx)
+    let bar_base = evotui.mix_color(pal.bg, hue, 0.65)
+    let bar_peak = evotui.mix_color(hue, pal.fg, 0.22)
 
     let cy: u64 = 0u64
     while cy < ph {
@@ -410,16 +336,16 @@ pub fn paint_store_revenue_chart(
         } else {
             0.85
         }
-        let bar_st = terminal.style_fg_bg(mix_color(bar_base, bar_peak, t).to_term(), bg_term)
+        let bar_st = terminal.style_fg_bg(evotui.mix_color(bar_base, bar_peak, t).to_term(), bg_term)
 
         let cx: u64 = 0u64
         while cx < pw {
             let idx = cy * pw + cx
             let bm = bar_masks[idx]
             if bm != 0u8 {
-                put_braille_safe(mut grid, px + cx, py + cy, bm, bar_st)
+                evotui.put_braille_mask(mut grid, px + cx, py + cy, bm, bar_st)
             } else {
-                put_scalar_safe(mut grid, px + cx, py + cy, 0x0020u32, bg_style)
+                evotui.put_scalar_safe(mut grid, px + cx, py + cy, 0x0020u32, bg_style)
             }
             cx += 1u64
         }
@@ -431,7 +357,7 @@ pub fn paint_store_revenue_chart(
         terminal.hline(mut grid, px, py + ph, pw, terminal.Border.Single, base_style)
     }
 
-    // 6. X-axis dates: 3 compact ordinals (first, middle, last — e.g. 19th, 22nd, 25th) centered under their bars.
+    // 6. X-axis dates: 3 evenly spaced compact ordinals (first, middle, last — e.g. 27th, 11th, 26th).
     if has_x_axis {
         let row_y = py + ph + 1u64
         let first_lbl = format_ordinal_day(st.bars[0u64].date)
@@ -462,7 +388,7 @@ pub fn paint_store_revenue_chart(
         let limit_x = if show_last { last_x } else { pw + 1u64 }
 
         if n >= 3u64 {
-            let bi = n / 2u64
+            let bi = (n - 1u64) / 2u64
             let lbl = format_ordinal_day(st.bars[bi].date)
             if lbl.len() > 0u64 {
                 let lw = std.text.str_width(lbl)
@@ -498,7 +424,7 @@ priv fn paint_smooth_area_chart(
     show_baseline: bool,
     hue: tui.Color,
     peak_hue: tui.Color,
-    pal: DashPalette,
+    pal: evotui.TuiPalette,
 ) {
     let w = area.w.to_u64()
     let h = area.h.to_u64()
@@ -518,11 +444,11 @@ priv fn paint_smooth_area_chart(
 
     let bg_term = pal.bg.to_term()
     let bg_style = terminal.style_fg_bg(bg_term, bg_term)
-    let axis_col = mix_color(pal.muted, pal.fg, 0.28)
+    let axis_col = evotui.mix_color(pal.muted, pal.fg, 0.28)
     let axis_style = terminal.style_fg_bg(axis_col.to_term(), bg_term)
-    let base_col = mix_color(pal.bg, pal.fg, 0.26)
+    let base_col = evotui.mix_color(pal.bg, pal.fg, 0.26)
     let base_style = terminal.style_fg_bg(base_col.to_term(), bg_term)
-    let grid_col = mix_color(pal.bg, pal.fg, 0.18)
+    let grid_col = evotui.mix_color(pal.bg, pal.fg, 0.18)
     let grid_style = terminal.style_fg_bg(grid_col.to_term(), bg_term)
 
     terminal.clear_rect(mut grid, ui.tokens.Area { x: ax.to_u16(), y: ay.to_u16(), w: aw.to_u16(), h: ah.to_u16() }, bg_style)
@@ -589,10 +515,10 @@ priv fn paint_smooth_area_chart(
     }
 
     // Paint area with soft base -> hue mid -> bright peak crest gradient onto `pal.bg`.
-    let base_grad = mix_color(pal.bg, hue, 0.44)
+    let base_grad = evotui.mix_color(pal.bg, hue, 0.44)
     let mid_grad = hue
     let peak_grad = peak_hue
-    let crest_hi = mix_color(peak_hue, pal.fg, 0.25)
+    let crest_hi = evotui.mix_color(peak_hue, pal.fg, 0.25)
     let mid_row = ph / 2u64
     let show_mid_grid = ph >= 3u64
 
@@ -604,12 +530,12 @@ priv fn paint_smooth_area_chart(
             0.80
         }
         let row_col = if t < 0.5 {
-            mix_color(base_grad, mid_grad, t * 2.0)
+            evotui.mix_color(base_grad, mid_grad, t * 2.0)
         } else {
-            mix_color(mid_grad, peak_grad, (t - 0.5) * 2.0)
+            evotui.mix_color(mid_grad, peak_grad, (t - 0.5) * 2.0)
         }
         let row_st = terminal.style_fg_bg(row_col.to_term(), bg_term)
-        let crest_st = terminal.style_fg_bg(mix_color(row_col, crest_hi, 0.50).to_term(), bg_term)
+        let crest_st = terminal.style_fg_bg(evotui.mix_color(row_col, crest_hi, 0.50).to_term(), bg_term)
         let is_mid_row = show_mid_grid && cy == mid_row
 
         let cell_y_top = cy * 4u64
@@ -632,7 +558,7 @@ priv fn paint_smooth_area_chart(
                         let global_y = cell_y_top + dy
                         let from_bot = sub_h - 1u64 - global_y
                         if from_bot < col_h {
-                            mask = mask | braille_dot_bit(dx, dy)
+                            mask = mask | evotui.braille_dot_bit(dx, dy)
                         }
                         dy += 1u64
                     }
@@ -642,11 +568,11 @@ priv fn paint_smooth_area_chart(
 
             if mask != 0u8 {
                 let st_use = if touches_crest { crest_st } else { row_st }
-                put_braille_safe(mut grid, px + cx, py + cy, mask, st_use)
+                evotui.put_braille_mask(mut grid, px + cx, py + cy, mask, st_use)
             } else if is_mid_row && (cx % 2u64 == 0u64) {
-                put_scalar_safe(mut grid, px + cx, py + cy, 0x00B7u32, grid_style)
+                evotui.put_scalar_safe(mut grid, px + cx, py + cy, 0x00B7u32, grid_style)
             } else {
-                put_scalar_safe(mut grid, px + cx, py + cy, 0x0020u32, bg_style)
+                evotui.put_scalar_safe(mut grid, px + cx, py + cy, 0x0020u32, bg_style)
             }
             cx += 1u64
         }
@@ -655,8 +581,8 @@ priv fn paint_smooth_area_chart(
 
     // Optional top-left overlay label (e.g. `254,509 reqs`) painted cleanly over the chart.
     if overlay_val.len() > 0u64 && ph >= 2u64 {
-        let val_st = fieldset_style(pal.fg, pal.bg, true)
-        let unit_st = fieldset_style(axis_col, pal.bg, false)
+        let val_st = evotui.fieldset_style(pal.fg, pal.bg, true)
+        let unit_st = evotui.fieldset_style(axis_col, pal.bg, false)
         let right_lim = px + pw
         let end_col = terminal.put_str_clipped(mut grid, px, py, pw, overlay_val, val_st)
         if overlay_unit.len() > 0u64 && end_col < right_lim {
@@ -707,264 +633,14 @@ pub fn paint_cf_requests_chart(
     mut grid: terminal.Grid,
     area: ui.tokens.Area,
     cf: CloudflareSnapshot,
-    pal: DashPalette,
+    pal: evotui.TuiPalette,
 ) {
     let ov_val = if cf.zone_requests > 0 { format_commas(cf.zone_requests) } else { "" }
     let ov_unit = if cf.zone_requests > 0 { " reqs " } else { "" }
     paint_smooth_area_chart(mut grid, area, cf.daily_bars, cf.daily_dates, "No 7-day request data", ov_val, ov_unit, true, pal.orange, pal.yellow, pal)
 }
 
-// ---- btop-style fieldset notches on rounded panel borders ----
-
-priv fn fieldset_style(fg: tui.Color, bg: tui.Color, bold: bool) -> terminal.Style {
-    tui.to_term_style(fg, bg, if bold { 1u16 } else { 0u16 })
-}
-
-priv fn find_keyed_node(decl: tui.engine.Decl, key: str) -> Option<u64> {
-    // Walk `decl.parent[j]` up to the nearest keyed ancestor (O(depth) per node, O(N) total).
-    let n = decl.len()
-    let root_child = tui.Id.root().child(key)
-    for j in 0u64..n {
-        let nid = decl.id[j]
-        if nid.is_none() {
-            continue
-        }
-        let cur = decl.parent[j]
-        let ancestor_id = tui.Id.none()
-        while cur != tui.engine.NO_NODE && cur.to_u64() < n {
-            let aid = decl.id[cur.to_u64()]
-            if !aid.is_none() {
-                ancestor_id = aid
-                break
-            }
-            cur = decl.parent[cur.to_u64()]
-        }
-        let expected = if ancestor_id.is_none() { root_child } else { ancestor_id.child(key) }
-        if nid == expected {
-            return .Some(j)
-        }
-    }
-    .None
-}
-
-priv fn grid_corner_is(g: terminal.Grid, col: u64, row: u64, glyph: str) -> bool {
-    if col >= g.cols || row >= g.rows {
-        return false
-    }
-    terminal.cell_text(g, col, row) == glyph
-}
-
-priv fn notch_width(hotkey: str, title: str) -> u64 {
-    if hotkey.len() == 0u64 && title.len() == 0u64 {
-        return 0u64
-    }
-    // `┐ ` + hotkey + title + ` ┌`
-    4u64 + std.text.str_width(hotkey) + std.text.str_width(title)
-}
-
-priv fn truncate_ellipsis_if_needed(s: str, max_cols: u64) -> Option<str> {
-    if max_cols == 0u64 || s.len() == 0u64 {
-        return .Some("")
-    }
-    if std.text.str_width(s) <= max_cols {
-        return .None
-    }
-    if max_cols == 1u64 {
-        return .Some("…")
-    }
-    let limit = max_cols - 1u64
-    let b = std.text.Builder.with_capacity(s.len())
-    let used: u64 = 0u64
-    for ch in std.text.chars(s) {
-        let cw = std.text.char_width(ch)
-        if used + cw > limit {
-            break
-        }
-        b.push_char(ch)
-        used += cw
-    }
-    b.push_str("…")
-    .Some(b.finish())
-}
-
-priv struct FieldsetLayout {
-    valid: bool,
-    area_x: u64,
-    row: u64,
-    max_right: u64,
-    left_ok: bool,
-    left_x: u64,
-    left_w: u64,
-    trunc_left: Option<str>,
-    right_ok: bool,
-    right_x: u64,
-    right_w: u64,
-}
-
-priv fn empty_fieldset_layout() -> FieldsetLayout {
-    FieldsetLayout {
-        valid: false,
-        area_x: 0u64,
-        row: 0u64,
-        max_right: 0u64,
-        left_ok: false,
-        left_x: 0u64,
-        left_w: 0u64,
-        trunc_left: .None,
-        right_ok: false,
-        right_x: 0u64,
-        right_w: 0u64,
-    }
-}
-
-/// Computes shared top-border notch placement for both painting and hit-testing.
-priv fn compute_fieldset_layout(
-    decl: tui.engine.Decl,
-    laid: tui.engine.Laid,
-    node: u64,
-    hotkey: str,
-    left: str,
-    right: str,
-) -> FieldsetLayout {
-    let (_ix, iy, area, _vis_inner) = tui.engine.node_bounds(decl, laid, node)
-    if area.w < 8u16 || area.h < 2u16 {
-        return empty_fieldset_layout()
-    }
-    if node >= laid.pos_y.len() || node >= laid.in_y.len() {
-        return empty_fieldset_layout()
-    }
-    // Reject panels whose top border has been scrolled/clipped out of view.
-    let top_y = iy - (laid.in_y[node] - laid.pos_y[node])
-    if top_y != area.y.to_i64() {
-        return empty_fieldset_layout()
-    }
-    let area_x = area.x.to_u64()
-    let row = area.y.to_u64()
-    let left_x = area_x + 2u64
-    let max_right = area_x + area.w.to_u64() - 2u64
-    let overhead = 4u64 + std.text.str_width(hotkey)
-    let trunc_left: Option<str> = if left.len() == 0u64 || max_right <= left_x || (max_right - left_x) <= overhead {
-        .Some("")
-    } else {
-        truncate_ellipsis_if_needed(left, (max_right - left_x) - overhead)
-    }
-    let eff_left_w = match trunc_left {
-        .Some(t) => if t.len() == 0u64 && hotkey.len() == 0u64 { 0u64 } else { notch_width(hotkey, t) },
-        .None => notch_width(hotkey, left),
-    }
-    let left_ok = eff_left_w > 0u64 && left_x + eff_left_w <= max_right
-
-    let right_ok = false
-    let right_x: u64 = 0u64
-    let right_w: u64 = 0u64
-    if right.len() > 0u64 {
-        let rw = notch_width("", right)
-        if rw > 0u64 && rw + 1u64 < area.w.to_u64() && max_right >= rw {
-            let rx = max_right - rw
-            let left_end = if left_ok { left_x + eff_left_w } else { left_x }
-            if rx > left_end + 1u64 {
-                right_ok = true
-                right_x = rx
-                right_w = rw
-            }
-        }
-    }
-
-    FieldsetLayout {
-        valid: true,
-        area_x,
-        row,
-        max_right,
-        left_ok,
-        left_x,
-        left_w: eff_left_w,
-        trunc_left,
-        right_ok,
-        right_x,
-        right_w,
-    }
-}
-
-/// Paints `┐ ²mem ┌` starting at `col`, clipped to `max_col`. Returns the column after the closing `┌`.
-priv fn paint_notch(
-    mut g: terminal.Grid,
-    col: u64,
-    max_col: u64,
-    row: u64,
-    open_cp: u32,
-    close_cp: u32,
-    hotkey: str,
-    title: str,
-    border_c: tui.Color,
-    title_c: tui.Color,
-    hotkey_c: tui.Color,
-    bg: tui.Color,
-) -> u64 {
-    if (title.len() == 0u64 && hotkey.len() == 0u64) || col + 4u64 > max_col {
-        return col
-    }
-    let border_st = fieldset_style(border_c, bg, false)
-    let title_st = fieldset_style(title_c, bg, true)
-    let key_st = fieldset_style(hotkey_c, bg, true)
-    let space_st = fieldset_style(bg, bg, false)
-    let text_limit = max_col - 2u64
-    put_scalar_safe(mut g, col, row, open_cp, border_st)
-    let x = col + 1u64
-    put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
-    x += 1u64
-    if hotkey.len() > 0u64 && x < text_limit {
-        x = terminal.put_str_clipped(mut g, x, row, text_limit - x, hotkey, key_st)
-    }
-    if title.len() > 0u64 && x < text_limit {
-        x = terminal.put_str_clipped(mut g, x, row, text_limit - x, title, title_st)
-    }
-    if x < max_col {
-        put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
-        x += 1u64
-    }
-    if x < max_col {
-        put_scalar_safe(mut g, x, row, close_cp, border_st)
-        x += 1u64
-    }
-    x
-}
-
-priv fn paint_keyed_fieldset(
-    decl: tui.engine.Decl,
-    laid: tui.engine.Laid,
-    mut g: terminal.Grid,
-    key: str,
-    hotkey: str,
-    left: str,
-    right: str,
-    border_c: tui.Color,
-    title_c: tui.Color,
-    hotkey_c: tui.Color,
-    right_c: tui.Color,
-    bg: tui.Color,
-) {
-    let .Some(node) = find_keyed_node(decl, key) else { return }
-    let fl = compute_fieldset_layout(decl, laid, node, hotkey, left, right)
-    if !fl.valid {
-        return
-    }
-    if !grid_corner_is(g, fl.area_x, fl.row, "╭") {
-        return
-    }
-    if fl.left_ok {
-        match fl.trunc_left {
-            .Some(t) => {
-                let _ = paint_notch(mut g, fl.left_x, fl.max_right, fl.row, 0x2510u32, 0x250Cu32, hotkey, t, border_c, title_c, hotkey_c, bg)
-            },
-            .None => {
-                let _ = paint_notch(mut g, fl.left_x, fl.max_right, fl.row, 0x2510u32, 0x250Cu32, hotkey, left, border_c, title_c, hotkey_c, bg)
-            },
-        }
-    }
-    if fl.right_ok {
-        let _ = paint_notch(mut g, fl.right_x, fl.max_right, fl.row, 0x2510u32, 0x250Cu32, "", right, border_c, right_c, hotkey_c, bg)
-    }
-}
+// ---- Shared `evotui` Fieldset Notches on Rounded Panel Borders ----
 
 priv fn store_fieldset_label(st: StoreData) -> str {
     if st.ok {
@@ -974,16 +650,8 @@ priv fn store_fieldset_label(st: StoreData) -> str {
     }
 }
 
-/// Stamps btop-style fieldset labels onto every keyed evodash panel after layout.
+/// Stamps canonical `evotui` fieldset labels onto every keyed evodash panel after layout.
 pub fn paint_evodash_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut grid: terminal.Grid, s: DashTuiState) {
-    // `tui.Runtime.render_with_canvas` clips `grid.clip` to the sole canvas when `decl.canvases.len() == 1`
-    // (e.g. solo store mode when Cloudflare has no 7-day chart). Widen to the full viewport while stamping
-    // panel top-border notches, then restore `grid.clip` so the runtime's clip stack pops cleanly.
-    let saved_clip = grid.clip
-    let full_w: u16 = if grid.cols > 65535u64 { 65535u16 } else { grid.cols.to_u16() }
-    let full_h: u16 = if grid.rows > 65535u64 { 65535u16 } else { grid.rows.to_u16() }
-    grid.clip = ui.tokens.Area { x: 0u16, y: 0u16, w: full_w, h: full_h }
-
     let pal = s.pal
     let (s0_opt, s1_opt) = visible_store_indices(s)
     let multi_store = s.shopify.stores.len() > 1u64
@@ -993,21 +661,21 @@ pub fn paint_evodash_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut
         if ix0 < s.shopify.stores.len() {
             let st = s.shopify.stores[ix0]
             let focused = s.focused_section == SECTION_STORE_0
-            let hue = store_accent(pal, ix0)
-            let border_c = section_border_color(hue, focused, pal)
-            let title_c = section_title_color(hue, focused, pal)
-            paint_keyed_fieldset(
+            let hue = evotui.store_accent(pal, ix0)
+            let border_c = evotui.border_color(pal, hue, focused)
+            let title_c = evotui.title_color(pal, hue, focused)
+            let _ = evotui.paint_top_notch(
                 decl, laid, mut grid, "store_slot_0", "¹", store_fieldset_label(st), toggle_glyph,
                 border_c, title_c, pal.urgent, title_c, pal.bg,
             )
         }
     } else {
-        let hue = store_accent(pal, 0u64)
+        let hue = evotui.store_accent(pal, 0u64)
         let focused = s.focused_section == SECTION_STORE_0
-        paint_keyed_fieldset(
+        let _ = evotui.paint_top_notch(
             decl, laid, mut grid, "stores_empty", "", "stores", "",
-            section_border_color(hue, focused, pal),
-            section_title_color(hue, focused, pal),
+            evotui.border_color(pal, hue, focused),
+            evotui.title_color(pal, hue, focused),
             pal.urgent, pal.muted, pal.bg,
         )
     }
@@ -1015,29 +683,30 @@ pub fn paint_evodash_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut
         if ix1 < s.shopify.stores.len() {
             let st = s.shopify.stores[ix1]
             let focused = s.focused_section == SECTION_STORE_1
-            let hue = store_accent(pal, ix1)
-            let border_c = section_border_color(hue, focused, pal)
-            let title_c = section_title_color(hue, focused, pal)
-            paint_keyed_fieldset(
+            let hue = evotui.store_accent(pal, ix1)
+            let border_c = evotui.border_color(pal, hue, focused)
+            let title_c = evotui.title_color(pal, hue, focused)
+            let _ = evotui.paint_top_notch(
                 decl, laid, mut grid, "store_slot_1", "²", store_fieldset_label(st), if multi_store { "+" } else { "" },
                 border_c, title_c, pal.urgent, title_c, pal.bg,
             )
         }
     }
 
-    let mon_focused = s.focused_section == SECTION_MONITOR
+    let apps_focused = s.focused_section == SECTION_APPS
     let apps_hue = apps_border_hue(pal)
-    paint_keyed_fieldset(
+    let _ = evotui.paint_top_notch(
         decl, laid, mut grid, "apps_panel", "³", "Apps", "",
-        section_border_color(apps_hue, mon_focused, pal),
-        section_title_color(apps_hue, mon_focused, pal),
+        evotui.border_color(pal, apps_hue, apps_focused),
+        evotui.title_color(pal, apps_hue, apps_focused),
         pal.urgent, pal.muted, pal.bg,
     )
+    let scrap_focused = s.focused_section == SECTION_SCRAPING
     let scrap_hue = scraping_border_hue(pal)
-    paint_keyed_fieldset(
-        decl, laid, mut grid, "scraping_panel", "", "Scraping", "",
-        section_border_color(scrap_hue, mon_focused, pal),
-        section_title_color(scrap_hue, mon_focused, pal),
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "scraping_panel", "⁴", "Scraping", "",
+        evotui.border_color(pal, scrap_hue, scrap_focused),
+        evotui.title_color(pal, scrap_hue, scrap_focused),
         pal.urgent, pal.muted, pal.bg,
     )
 
@@ -1048,49 +717,26 @@ pub fn paint_evodash_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut
     } else {
         ""
     }
-    paint_keyed_fieldset(
-        decl, laid, mut grid, "ai_panel", "⁴", "AI", ai_right,
-        section_border_color(ai_hue, ai_focused, pal),
-        section_title_color(ai_hue, ai_focused, pal),
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "ai_panel", "⁵", "AI", ai_right,
+        evotui.border_color(pal, ai_hue, ai_focused),
+        evotui.title_color(pal, ai_hue, ai_focused),
         pal.urgent, pal.muted, pal.bg,
     )
     let cf_focused = s.focused_section == SECTION_CLOUDFLARE
     let cf_hue = cf_border_hue(pal)
-    paint_keyed_fieldset(
-        decl, laid, mut grid, "cf_panel", "⁵", "Cloudflare", "",
-        section_border_color(cf_hue, cf_focused, pal),
-        section_title_color(cf_hue, cf_focused, pal),
+    let cf_border = evotui.border_color(pal, cf_hue, cf_focused)
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "cf_panel", "⁶", "Cloudflare", "",
+        cf_border,
+        evotui.title_color(pal, cf_hue, cf_focused),
         pal.urgent, pal.muted, pal.bg,
     )
-
-    grid.clip = saved_clip
+    let _ = evotui.paint_help_notch(decl, laid, mut grid, "cf_panel", "", cf_border, pal)
 }
 
-priv fn fieldset_left_hit(fl: FieldsetLayout, col: u64, row: u64) -> bool {
-    fl.valid && fl.left_ok && row == fl.row && col >= fl.left_x && col < fl.left_x + fl.left_w
-}
-
-priv fn fieldset_right_hit(fl: FieldsetLayout, col: u64, row: u64) -> bool {
-    fl.valid && fl.right_ok && row == fl.row && col >= fl.right_x && col < fl.right_x + fl.right_w
-}
-
-priv fn keyed_fieldset_left_hit(
-    decl: tui.engine.Decl,
-    laid: tui.engine.Laid,
-    key: str,
-    hotkey: str,
-    left: str,
-    col: u64,
-    row: u64,
-) -> bool {
-    match find_keyed_node(decl, key) {
-        .Some(node) => fieldset_left_hit(compute_fieldset_layout(decl, laid, node, hotkey, left, ""), col, row),
-        .None => false,
-    }
-}
-
-/// Returns the action when a left-click lands on a top-border fieldset label
-/// (left label -> `OpenUrl`, store top-right `+`/`−` -> `ToggleStoreSolo`).
+/// Returns the action when a left-click lands on a fieldset border notch
+/// (left label -> `OpenUrl`, store top-right `+`/`−` -> `ToggleStoreSolo`, bottom-left `? help` -> `ToggleHelp`).
 pub fn hit_fieldset_msg(
     decl: tui.engine.Decl,
     laid: tui.engine.Laid,
@@ -1098,11 +744,6 @@ pub fn hit_fieldset_msg(
     col: i16,
     row: i16,
 ) -> Option<Msg> {
-    if col < 0i16 || row < 0i16 {
-        return .None
-    }
-    let c = col.to_u64()
-    let r = row.to_u64()
     let (s0_opt, s1_opt) = visible_store_indices(s)
     let multi_store = s.shopify.stores.len() > 1u64
     let is_solo = s.solo_store != UNFOCUSED_STORE
@@ -1110,46 +751,46 @@ pub fn hit_fieldset_msg(
 
     if s0_opt is .Some(ix0) {
         if ix0 < s.shopify.stores.len() {
-            if find_keyed_node(decl, "store_slot_0") is .Some(node) {
-                let st = s.shopify.stores[ix0]
-                let fl = compute_fieldset_layout(decl, laid, node, "¹", store_fieldset_label(st), toggle_glyph)
-                if st.url.len() > 0u64 && fieldset_left_hit(fl, c, r) {
-                    return .Some(Msg.OpenUrl { url: st.url.clone() })
-                }
-                if multi_store && fieldset_right_hit(fl, c, r) {
-                    return .Some(Msg.ToggleStoreSolo { idx: ix0.to_u8() })
-                }
+            let st = s.shopify.stores[ix0]
+            let lbl = store_fieldset_label(st)
+            if st.url.len() > 0u64 && evotui.top_left_hit(decl, laid, "store_slot_0", "¹", lbl, toggle_glyph).contains_i16(col, row) {
+                return .Some(Msg.OpenUrl { url: st.url.clone() })
+            }
+            if multi_store && evotui.top_right_hit(decl, laid, "store_slot_0", "¹", lbl, toggle_glyph).contains_i16(col, row) {
+                return .Some(Msg.ToggleStoreSolo { idx: ix0.to_u8() })
             }
         }
     }
     if s1_opt is .Some(ix1) {
         if ix1 < s.shopify.stores.len() {
-            if find_keyed_node(decl, "store_slot_1") is .Some(node) {
-                let st = s.shopify.stores[ix1]
-                let fl = compute_fieldset_layout(decl, laid, node, "²", store_fieldset_label(st), if multi_store { "+" } else { "" })
-                if st.url.len() > 0u64 && fieldset_left_hit(fl, c, r) {
-                    return .Some(Msg.OpenUrl { url: st.url.clone() })
-                }
-                if multi_store && fieldset_right_hit(fl, c, r) {
-                    return .Some(Msg.ToggleStoreSolo { idx: ix1.to_u8() })
-                }
+            let st = s.shopify.stores[ix1]
+            let lbl = store_fieldset_label(st)
+            let r_str = if multi_store { "+" } else { "" }
+            if st.url.len() > 0u64 && evotui.top_left_hit(decl, laid, "store_slot_1", "²", lbl, r_str).contains_i16(col, row) {
+                return .Some(Msg.OpenUrl { url: st.url.clone() })
+            }
+            if multi_store && evotui.top_right_hit(decl, laid, "store_slot_1", "²", lbl, r_str).contains_i16(col, row) {
+                return .Some(Msg.ToggleStoreSolo { idx: ix1.to_u8() })
             }
         }
     }
     let mon_base = monitor_base_url(s)
     if mon_base.len() > 0u64 {
-        if keyed_fieldset_left_hit(decl, laid, "apps_panel", "³", "Apps", c, r) {
+        if evotui.top_left_hit(decl, laid, "apps_panel", "³", "Apps", "").contains_i16(col, row) {
             return .Some(Msg.OpenUrl { url: "${mon_base}/apps" })
         }
-        if keyed_fieldset_left_hit(decl, laid, "scraping_panel", "", "Scraping", c, r) {
+        if evotui.top_left_hit(decl, laid, "scraping_panel", "⁴", "Scraping", "").contains_i16(col, row) {
             return .Some(Msg.OpenUrl { url: "${mon_base}/scraping" })
         }
     }
-    if keyed_fieldset_left_hit(decl, laid, "ai_panel", "⁴", "AI", c, r) {
+    if evotui.top_left_hit(decl, laid, "ai_panel", "⁵", "AI", "").contains_i16(col, row) {
         return .Some(Msg.OpenUrl { url: "https://gemini.google.com/u/1/usage" })
     }
-    if keyed_fieldset_left_hit(decl, laid, "cf_panel", "⁵", "Cloudflare", c, r) {
+    if evotui.top_left_hit(decl, laid, "cf_panel", "⁶", "Cloudflare", "").contains_i16(col, row) {
         return .Some(Msg.OpenUrl { url: cf_dash_url(s.cloudflare.account_id, "home") })
+    }
+    if evotui.help_notch_hit(decl, laid, "cf_panel").contains_i16(col, row) {
+        return .Some(Msg.ToggleHelp)
     }
     .None
 }

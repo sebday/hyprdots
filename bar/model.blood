@@ -256,6 +256,8 @@ pub struct DirtyRepo {
     pub unpushed: i64,
 }
 
+pub const CELL_COLOR_DEFAULT: u32 = 0xFFFFFFFFu32
+
 pub struct GithubSnapshot {
     pub ok: bool,
     pub username: str,
@@ -1027,7 +1029,7 @@ pub fn parse_github_snapshot(gh_raw: str, dirty_raw: str) -> GithubSnapshot {
                 while it.next(arr) is .Some(cell) {
                     if colors.len() >= 30u64 { break }
                     let c_hex = j_str(cell, "color")
-                    let rgb = theme.parse_hex_rgb(c_hex) ?? 0x45475au32
+                    let rgb = theme.parse_hex_rgb(c_hex) ?? CELL_COLOR_DEFAULT
                     colors.push(rgb)
                     counts.push(j_i64(cell, "count"))
                     dates.push(config.plain_text(j_str(cell, "date"), 16u64))

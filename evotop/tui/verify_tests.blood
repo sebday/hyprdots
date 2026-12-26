@@ -1,0 +1,613 @@
+namespace evotop_tui
+
+priv fn make_sample_proc(
+    pid: i32,
+    ppid: i32,
+    user: str,
+    name: str,
+    cmd: str,
+    cpu: f64,
+    mem_bytes: u64,
+) -> evotop_model.ProcRow {
+    evotop_model.ProcRow {
+        pid,
+        ppid,
+        user: user.clone(),
+        name: name.clone(),
+        cmd: cmd.clone(),
+        state: "S",
+        cpu_pct: cpu,
+        mem_bytes,
+        mem_pct: 1.5,
+        threads: 4,
+        nice: 0,
+        elapsed_sec: 3725u64,
+        io_read_bytes: 10485760u64,
+        io_write_bytes: 2097152u64,
+        io_bps: 16384.0,
+    }
+}
+
+priv fn make_fixture_host(id: str, label: str, cpu_pct: f64, with_gpu: bool) -> HostSlot {
+    let hs = HostSlot.empty(id.clone(), label.clone(), id != "workstation", 180u64)
+    hs.status = evotop_model.HostStatus.Online
+    hs.sample.hostname = label.clone()
+    hs.sample.arch = if id == "armbox" { "aarch64" } else { "x86_64" }
+    hs.sample.cpu_model = if id == "armbox" { "Cortex-A76" } else { "AMD Ryzen 9 7950X" }
+    hs.sample.uptime_sec = 401700u64
+    hs.sample.load1 = 1.42
+    hs.sample.load5 = 1.18
+    hs.sample.load15 = 0.95
+    hs.sample.total_procs = 248u32
+
+    hs.sample.cpu.total_pct = cpu_pct
+    hs.sample.cpu.user_pct = cpu_pct * 0.72
+    hs.sample.cpu.sys_pct = cpu_pct * 0.22
+    hs.sample.cpu.iowait_pct = cpu_pct * 0.06
+    hs.sample.cpu.freq_mhz = 4250.0
+    hs.sample.cpu.pkg_temp_c = .Some(54.0)
+    hs.sample.cpu.watts = .Some(68.4)
+
+    let ci: u32 = 0u32
+    while ci < 8u32 {
+        let cp = evotop_model.clamp_pct(cpu_pct + (ci.to_f64() * 4.0) - 10.0)
+        hs.sample.cpu.cores.push(evotop_model.CoreSample { id: ci, pct: cp, temp_c: .Some(50.0 + ci.to_f64()) })
+        ci += 1u32
+    }
+
+    if with_gpu {
+        hs.sample.gpu = .Some(evotop_model.GpuSample {
+            name: "Radeon RX 7900 XTX",
+            busy_pct: 32.0,
+            vram_used_bytes: 6442450944u64,
+            vram_total_bytes: 25769803776u64,
+            temp_c: .Some(48.0),
+            watts: .Some(92.5),
+        })
+    }
+
+    hs.sample.mem = evotop_model.MemSample {
+        total_bytes: 68719476736u64,
+        used_bytes: 25769803776u64,
+        available_bytes: 42949672960u64,
+        cached_bytes: 12884901888u64,
+        free_bytes: 30064771072u64,
+        swap_total_bytes: 8589934592u64,
+        swap_used_bytes: 536870912u64,
+    }
+
+    hs.sample.disks = [
+        evotop_model.DiskSample {
+            mount: "/",
+            label: "root",
+            fs_type: "btrfs",
+            fsid: 1001u64,
+            total_bytes: 1099511627776u64,
+            used_bytes: 483183820800u64,
+            avail_bytes: 616327806976u64,
+            read_bps: 4194304.0,
+            write_bps: 1048576.0,
+            io_pct: 6.0,
+        },
+        evotop_model.DiskSample {
+            mount: "/home",
+            label: "home",
+            fs_type: "btrfs",
+            fsid: 1002u64,
+            total_bytes: 2199023255552u64,
+            used_bytes: 1200000000000u64,
+            avail_bytes: 999023255552u64,
+            read_bps: 0.0,
+            write_bps: 0.0,
+            io_pct: 0.0,
+        },
+    ]
+
+    hs.sample.nets = [
+        evotop_model.NetSample {
+            iface: "enp4s0",
+            rx_bps: 2621440.0,
+            tx_bps: 524288.0,
+            rx_total_bytes: 15032385536u64,
+            tx_total_bytes: 3221225472u64,
+            is_up: true,
+        },
+    ]
+    hs.net_iface = "enp4s0"
+
+    hs.sample.procs = [
+        make_sample_proc(1, 0, "root", "systemd", "/sbin/init", 0.4, 18874368u64),
+        make_sample_proc(101, 1, "seb", "evotop", "/home/seb/.local/bin/evotop serve", 3.2, 44040192u64),
+        make_sample_proc(202, 1, "seb", "ghostty", "/usr/bin/ghostty", 14.8, 314572800u64),
+        make_sample_proc(203, 202, "seb", "zsh", "/usr/bin/zsh -l", 0.8, 12582912u64),
+        make_sample_proc(305, 1, "seb", "brave", "/usr/bin/brave --enable-features=UseOzonePlatform", 38.5, 1610612736u64),
+    ]
+
+    // Seed history so Braille charts paint non-trivial data
+    let k: u64 = 0u64
+    while k < 30u64 {
+        let wave = ((k % 10u64).to_f64()) * 5.0
+        hs.history.cpu_total.push(evotop_model.clamp_pct(cpu_pct * 0.6 + wave))
+        hs.history.cpu_lower.push(evotop_model.clamp_pct(15.0 + wave * 0.8))
+        hs.history.net_rx.push(524288.0 + wave * 120000.0)
+        hs.history.net_tx.push(131072.0 + wave * 40000.0)
+        k += 1u64
+    }
+    hs.sample_count = 30u64
+    hs
+}
+
+priv fn make_fixture_state() -> AppState {
+    let pal = default_palette()
+    let s = new_state("/tmp", "/tmp/evotop.sock", pal)
+    s.daemon_connected = true
+    s.clock_hms = "12:34:56"
+    s.hosts = [
+        make_fixture_host("workstation", "workstation", 28.0, true),
+        make_fixture_host("server", "server", 14.0, false),
+        make_fixture_host("armbox", "armbox", 9.0, false),
+        make_fixture_host("laptop", "laptop", 42.0, false),
+    ]
+    s
+}
+
+priv fn render_runtime(mut s: AppState, cols: u16, rows: u16) -> tui.Runtime<Msg> {
+    let caps = terminal.caps_for("xterm-ghostty", "truecolor", .None, .Some("ghostty"))
+    let cfg = tui.RunConfig { alt_screen: true, init_cap: 512u64 }
+    let rt = tui.Runtime.new<Msg>(cols, rows, ui.tokens.Theme.Dark, caps, cfg)
+    rt.set_theme(evotui.to_tui_theme(s.pal, caps.color))
+    prepare_frame(mut s, cols, rows)
+    let _ = rt.render_with_canvas(
+        1000u64,
+        { mut v => draw_tui(s, mut v) },
+        { decl, laid, mut grid => paint_all_canvases(decl, laid, mut grid, s) },
+    )
+    rt
+}
+
+priv fn render_snapshot(mut s: AppState, cols: u16, rows: u16) -> str {
+    let rt = render_runtime(mut s, cols, rows)
+    rt.capture_text()
+}
+
+priv fn grid_row_slice(g: terminal.Grid, row: u64, x0: u64, x1: u64) -> str {
+    let b = std.text.Builder.with_capacity(if x1 > x0 { (x1 - x0) * 3u64 } else { 0u64 })
+    let x = x0
+    while x < x1 && x < g.cols {
+        b.push_str(terminal.cell_text(g, x, row))
+        x += 1u64
+    }
+    b.finish()
+}
+
+priv fn panel_rect_or_fail(rt: tui.Runtime<Msg>, key: str) -> ui.tokens.Area {
+    match evotui.find_keyed_node(rt.view.decl, key) {
+        .Some(node) => tui.node_visible_rect(rt.view.decl, rt.laid, node),
+        .None => {
+            assert(false)
+            ui.tokens.Area { x: 0u16, y: 0u16, w: 0u16, h: 0u16 }
+        },
+    }
+}
+
+priv fn str_contains(hay: str, needle: str) -> bool {
+    evotop_model.contains_ascii_ci(hay, needle)
+}
+
+test "snapshot: landscape 160x45 renders all panels and fleet hosts" {
+    let s = make_fixture_state()
+    let text = render_snapshot(mut s, 160u16, 45u16)
+    assert(str_contains(text, "workstation"))
+    assert(str_contains(text, "┐"))
+    assert(str_contains(text, "¹"))
+    assert(str_contains(text, "server"))
+    assert(str_contains(text, "armbox"))
+    assert(str_contains(text, "laptop"))
+    assert(str_contains(text, "total"))
+    assert(str_contains(text, "gpu"))
+    assert(str_contains(text, "Load"))
+    assert(str_contains(text, "1.42"))
+    assert(str_contains(text, "1.18"))
+    assert(str_contains(text, "0.95"))
+    assert(str_contains(text, "mem"))
+    assert(str_contains(text, "Used"))
+    assert(str_contains(text, "VRAM"))
+    assert(str_contains(text, "disks"))
+    assert(str_contains(text, "root"))
+    assert(str_contains(text, "net"))
+    assert(str_contains(text, "enp4s0"))
+    assert(str_contains(text, "proc"))
+    assert(str_contains(text, "? help"))
+    assert(str_contains(text, "brave"))
+    assert(str_contains(text, "ghostty"))
+    assert(s.proc_page_size > 10u64)
+}
+
+test "snapshot: tall 120x65 renders all panels cleanly" {
+    let s = make_fixture_state()
+    let text = render_snapshot(mut s, 120u16, 65u16)
+    assert(str_contains(text, "workstation"))
+    assert(str_contains(text, "laptop"))
+    assert(str_contains(text, "total"))
+    assert(str_contains(text, "gpu"))
+    assert(str_contains(text, "mem"))
+    assert(str_contains(text, "disks"))
+    assert(str_contains(text, "net"))
+    assert(str_contains(text, "proc"))
+    assert(str_contains(text, "? help"))
+    assert(str_contains(text, "brave"))
+    assert(str_contains(text, "ghostty"))
+}
+
+test "snapshot: compact 80x24 renders all panels with zero panics" {
+    let s = make_fixture_state()
+    let text = render_snapshot(mut s, 80u16, 24u16)
+    assert(str_contains(text, "workstation"))
+    assert(str_contains(text, "cpu"))
+    assert(str_contains(text, "mem"))
+    assert(str_contains(text, "disks"))
+    assert(str_contains(text, "net"))
+    assert(str_contains(text, "proc"))
+    assert(str_contains(text, "? help"))
+    assert(str_contains(text, "brave"))
+}
+
+test "snapshot: ultra-tiny 40x12 and empty disconnected state never panic" {
+    let s = make_fixture_state()
+    let tiny = render_snapshot(mut s, 40u16, 12u16)
+    assert(tiny.len() > 0u64)
+
+    let empty = new_state("/tmp", "/tmp/evotop.sock", default_palette())
+    let empty_text = render_snapshot(mut empty, 100u16, 30u16)
+    assert(str_contains(empty_text, "Connecting to evotop daemon"))
+}
+
+test "state: host switching updates active host and resets proc selection" {
+    let s = make_fixture_state()
+    assert(s.active_host == 0u64)
+    let _ = apply_msg(mut s, Msg.StepProc { delta: 2 }, 1000)
+    assert(s.selected_idx == 2)
+
+    let _ = apply_msg(mut s, Msg.SelectHost { idx: 2u64 }, 2000)
+    assert(s.active_host == 2u64)
+    assert(s.selected_idx == 0)
+
+    let _ = apply_msg(mut s, Msg.NextHost, 3000)
+    assert(s.active_host == 3u64)
+
+    let _ = apply_msg(mut s, Msg.NextHost, 4000)
+    assert(s.active_host == 0u64)
+
+    let _ = apply_msg(mut s, Msg.PrevHost, 5000)
+    assert(s.active_host == 3u64)
+
+    let text = render_snapshot(mut s, 140u16, 40u16)
+    assert(str_contains(text, "proc · laptop"))
+}
+
+test "state: mem panel toggles between percent and size" {
+    let s = make_fixture_state()
+    assert(!s.mem_show_bytes)
+    let pct_text = render_snapshot(mut s, 160u16, 45u16)
+    assert(str_contains(pct_text, "38%"))
+    assert(!str_contains(pct_text, "24.0G"))
+
+    let _ = apply_msg(mut s, Msg.ToggleMemUnits, 1000)
+    assert(s.mem_show_bytes)
+    let size_text = render_snapshot(mut s, 160u16, 45u16)
+    assert(str_contains(size_text, "24.0G"))
+
+    let _ = apply_msg(mut s, Msg.ToggleMemUnits, 2000)
+    assert(!s.mem_show_bytes)
+}
+
+test "state: sorting, reverse, filtering, tree mode, and detail card" {
+    let s = make_fixture_state()
+
+    // Default sort is Cpu descending -> brave (38.5%) first
+    let rows0 = active_proc_rows(s)
+    assert(rows0.len() == 5u64)
+    assert(rows0[0].row.name == "brave")
+
+    // Sort by Pid ascending -> systemd (pid 1) first
+    let _ = apply_msg(mut s, Msg.SetSort { field: evotop_model.SortField.Pid }, 1000)
+    let rows_pid = active_proc_rows(s)
+    assert(rows_pid[0].row.pid == 1)
+
+    // Reverse -> highest pid (305 brave) first
+    let _ = apply_msg(mut s, Msg.ToggleReverse, 2000)
+    let rows_rev = active_proc_rows(s)
+    assert(rows_rev[0].row.pid == 305)
+
+    // Filter via live typing
+    let _ = apply_msg(mut s, Msg.FocusFilter, 3000)
+    assert(s.filter_focused)
+    let _ = apply_msg(mut s, Msg.TypeFilterChar { ch: 103u32 }, 3100) // 'g'
+    let _ = apply_msg(mut s, Msg.TypeFilterChar { ch: 104u32 }, 3200) // 'h'
+    let _ = apply_msg(mut s, Msg.TypeFilterChar { ch: 111u32 }, 3300) // 'o'
+    assert(s.filter == "gho")
+    let rows_flt = active_proc_rows(s)
+    assert(rows_flt.len() == 1u64)
+    assert(rows_flt[0].row.name == "ghostty")
+    let flt_text = render_snapshot(mut s, 140u16, 40u16)
+    assert(str_contains(flt_text, "/ gho"))
+
+    // Backspace & clear
+    let _ = apply_msg(mut s, Msg.BackspaceFilter, 3400)
+    assert(s.filter == "gh")
+    let _ = apply_msg(mut s, Msg.BlurFilter, 3500)
+    let _ = apply_msg(mut s, Msg.ClearFilter, 3600)
+    assert(s.filter == "")
+
+    // Tree mode renders tree prefix for child process (zsh under ghostty)
+    let _ = apply_msg(mut s, Msg.ToggleTree, 4000)
+    assert(s.tree)
+    let tree_rows = active_proc_rows(s)
+    let found_child = false
+    let ti: u64 = 0u64
+    while ti < tree_rows.len() {
+        if tree_rows[ti].row.name == "zsh" && tree_rows[ti].depth >= 1u32 {
+            found_child = true
+        }
+        ti += 1u64
+    }
+    assert(found_child)
+    let tree_text = render_snapshot(mut s, 140u16, 40u16)
+    assert(str_contains(tree_text, "zsh"))
+
+    // Toggle inline process detail card
+    let _ = apply_msg(mut s, Msg.ToggleProcDetail, 5000)
+    assert(s.show_proc_detail)
+    let det_text = render_snapshot(mut s, 140u16, 40u16)
+    assert(str_contains(det_text, "CMD:"))
+    assert(str_contains(det_text, "TERM(K)"))
+}
+
+test "state: kill confirmation modal and help overlay" {
+    let s = make_fixture_state()
+
+    // Open help overlay
+    let _ = apply_msg(mut s, Msg.ToggleHelp, 1000)
+    assert(s.modal == ModalKind.Help)
+    let help_text = render_snapshot(mut s, 140u16, 40u16)
+    assert(str_contains(help_text, "Keyboard & Mouse Shortcuts"))
+    let _ = apply_msg(mut s, Msg.CancelModal, 1500)
+    assert(s.modal == ModalKind.None)
+
+    // AskKill opens ConfirmKill modal and ConfirmSignal queues SIGKILL RPC
+    let _ = apply_msg(mut s, Msg.AskKill, 2000)
+    assert(s.modal == ModalKind.ConfirmKill)
+    let kill_text = render_snapshot(mut s, 140u16, 40u16)
+    assert(str_contains(kill_text, "SIGKILL (-9)"))
+    assert(str_contains(kill_text, "brave"))
+
+    let _ = apply_msg(mut s, Msg.ConfirmSignal, 2500)
+    assert(s.modal == ModalKind.None)
+    assert(s.pending_rpcs.len() == 1u64)
+    assert(s.pending_rpcs[0].method == "proc.signal")
+    let sig_val = match s.pending_rpcs[0].params.get_view("sig") {
+        .Some(v) => v.as_i64() ?? 0,
+        .None => 0,
+    }
+    assert(sig_val == 9)
+
+    // AskTerm -> ConfirmSignal queues SIGTERM (15)
+    let _ = apply_msg(mut s, Msg.AskTerm, 3000)
+    assert(s.modal == ModalKind.ConfirmTerm)
+    let _ = apply_msg(mut s, Msg.ConfirmSignal, 3500)
+    assert(s.pending_rpcs.len() == 2u64)
+    let term_sig = match s.pending_rpcs[1].params.get_view("sig") {
+        .Some(v) => v.as_i64() ?? 0,
+        .None => 0,
+    }
+    assert(term_sig == 15)
+}
+
+test "theme: btop-style section border colors are distinct per section and lift on focus" {
+    let pal = default_palette()
+    let cpu_c = cpu_border_color(pal)
+    let mem_c = mem_border_color(pal)
+    let disks_c = disks_border_color(pal)
+    let net_c = net_border_color(pal)
+    let proc_c = proc_border_color(pal, false)
+    let proc_focus_c = proc_border_color(pal, true)
+
+    assert(cpu_c.raw() != pal.border.raw())
+    assert(mem_c.raw() != cpu_c.raw())
+    assert(disks_c.raw() != mem_c.raw())
+    assert(net_c.raw() != disks_c.raw())
+    assert(proc_c.raw() != net_c.raw())
+    assert(proc_focus_c.raw() != proc_c.raw())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_parse_hex_check(s: str) -> Option<u32> {
+    evotui.parse_hex_rgb(s)
+}
+
+test "theme: parse_hex_rgb zero-alloc and parse_colors_toml strips inline comments" {
+    // Long string with whitespace (>23 bytes) must not allocate in parse_hex_rgb
+    assert(zero_alloc_parse_hex_check("                                #89b4fa ").is_some())
+    assert(zero_alloc_parse_hex_check("#89b4fa # long inline comment exceeding sso").is_none())
+
+    let base = default_palette()
+    let parsed = evotui.parse_colors_toml("accent = \"#ff00aa\" # catppuccin comment exceeding 23 bytes\n", base)
+    assert(parsed != base)
+    let (r, g, b) = evotui.color_rgb(parsed.accent)
+    assert(r == 0xffu8 && g == 0x00u8 && b == 0xaau8)
+}
+
+test "safety: narrow terminal toast does not underflow and kill modal pins target PID" {
+    let s = make_fixture_state()
+    s.toast_text = "Signal sent to brave"
+    s.toast_ok = true
+    let narrow = render_snapshot(mut s, 16u16, 12u16)
+    assert(narrow.len() > 0u64)
+
+    // Pin target PID when AskKill opens, then verify mouse scroll is blocked and sample reorder cannot shift target
+    let _ = apply_msg(mut s, Msg.AskKill, 2000)
+    assert(s.modal == ModalKind.ConfirmKill)
+    assert(s.pending_sig_pid == 305)
+    assert(map_terminal_event(s, terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_DOWN, button: 0u8, col: 1u32, row: 1u32, mods: 0u8 }).is_none())
+    // Even if selection index or proc list changes before confirm, pinned PID 305 is signaled
+    s.selected_pid = 1
+    s.selected_idx = 0
+    let _ = apply_msg(mut s, Msg.ConfirmSignal, 2500)
+    assert(s.pending_rpcs.len() == 1u64)
+    let sent_pid = match s.pending_rpcs[0].params.get_view("pid") {
+        .Some(v) => v.as_i64() ?? 0,
+        .None => 0,
+    }
+    assert(sent_pid == 305)
+}
+
+test "disks: btrfs subvolumes with same fsid deduplicate even when used_bytes differ" {
+    let d1 = evotop_model.DiskSample {
+        mount: "/",
+        label: "root",
+        fs_type: "btrfs",
+        fsid: 4242u64,
+        total_bytes: 1000u64,
+        used_bytes: 400u64,
+        avail_bytes: 600u64,
+        read_bps: 0.0,
+        write_bps: 0.0,
+        io_pct: 0.0,
+    }
+    let d2 = evotop_model.DiskSample {
+        mount: "/home",
+        label: "home",
+        fs_type: "btrfs",
+        fsid: 4242u64,
+        total_bytes: 1000u64,
+        used_bytes: 412u64,
+        avail_bytes: 588u64,
+        read_bps: 0.0,
+        write_bps: 0.0,
+        io_pct: 0.0,
+    }
+    let list: Vec<evotop_model.DiskSample> = [d1, d2]
+    assert(disks_total_bytes(list.view_of()) == 1000u64)
+}
+
+test "polish: cpu bottom-right Load notch, net full-width chart + bottom-right speeds, proc border notches + hitboxes" {
+    let s = make_fixture_state()
+    // Add extra processes so visible/total count paginates (e.g. 1-26/40)
+    let p: i32 = 400
+    while p < 435 {
+        s.hosts[0].sample.procs.push(make_sample_proc(p, 1, "seb", "worker${p}", "/usr/bin/worker ${p}", 0.2, 8388608u64))
+        p += 1
+    }
+    s.procs_dirty = true
+
+    let rt = render_runtime(mut s, 160u16, 45u16)
+    assert(tui.audit_frame(rt.view.decl, rt.laid, rt.grid).len() == 0u64)
+
+    // 1. CPU fieldset: top-right has host/freq without Load; bottom-right has Load X.XX X.XX X.XX
+    let cpu_area = panel_rect_or_fail(rt, "cpu_band")
+    let cpu_top = grid_row_slice(rt.grid, cpu_area.y.to_u64(), cpu_area.x.to_u64(), cpu_area.x.to_u64() + cpu_area.w.to_u64())
+    let cpu_bot = grid_row_slice(rt.grid, cpu_area.y.to_u64() + cpu_area.h.to_u64() - 1u64, cpu_area.x.to_u64(), cpu_area.x.to_u64() + cpu_area.w.to_u64())
+    assert(str_contains(cpu_top, "total ▲"))
+    assert(str_contains(cpu_top, "workstation · 4.3 GHz"))
+    assert(!str_contains(cpu_top, "Load"))
+    assert(str_contains(cpu_bot, "┘ Load 1.42 1.18 0.95 └"))
+
+    // 2. Net fieldset: full inner width chart (no right stats column) + bottom-right speeds (cyan ▼, orange ▲)
+    let net_area = panel_rect_or_fail(rt, "net_panel")
+    let net_canvas_area = panel_rect_or_fail(rt, "net_canvas")
+    // Full inner width = net_panel.w - 2 (rounded border) - 2 (padding x=1)
+    assert(net_canvas_area.w == net_area.w - 4u16)
+    assert(net_canvas_area.h == net_area.h - 2u16)
+    let net_top = grid_row_slice(rt.grid, net_area.y.to_u64(), net_area.x.to_u64(), net_area.x.to_u64() + net_area.w.to_u64())
+    let net_bot = grid_row_slice(rt.grid, net_area.y.to_u64() + net_area.h.to_u64() - 1u64, net_area.x.to_u64(), net_area.x.to_u64() + net_area.w.to_u64())
+    assert(str_contains(net_top, "net · enp4s0"))
+    assert(str_contains(net_top, "Σ 14.0G/3.0G"))
+    assert(str_contains(net_bot, "┘ ▼ 2.50 MiB/s · ▲ 512 KiB/s └"))
+
+    // Verify cyan foreground on ▼ and orange foreground on ▲ in net bottom border
+    let net_bot_y = net_area.y.to_u64() + net_area.h.to_u64() - 1u64
+    let found_dn_cyan = false
+    let found_up_orange = false
+    let nx = net_area.x.to_u64()
+    while nx < net_area.x.to_u64() + net_area.w.to_u64() {
+        let cell_ch = terminal.cell_text(rt.grid, nx, net_bot_y)
+        let cell_fg = terminal.cell_style(rt.grid, nx, net_bot_y).fg
+        if cell_ch == "▼" && cell_fg == s.pal.cyan.to_term() {
+            found_dn_cyan = true
+        }
+        if cell_ch == "▲" && cell_fg == s.pal.orange.to_term() {
+            found_up_orange = true
+        }
+        nx += 1u64
+    }
+    assert(found_dn_cyan)
+    assert(found_up_orange)
+
+    // 3. Proc fieldset: top-right controls notch, bottom-right visible/total count, +1 visible row, exact hitboxes
+    let proc_area = panel_rect_or_fail(rt, "procs_panel")
+    // Overhead is now 4 (2 border + 1 column header + 1 divider), gaining +1 visible row
+    assert(s.proc_page_size == (proc_area.h - 4u16).to_u64())
+    let proc_top = grid_row_slice(rt.grid, proc_area.y.to_u64(), proc_area.x.to_u64(), proc_area.x.to_u64() + proc_area.w.to_u64())
+    let proc_bot = grid_row_slice(rt.grid, proc_area.y.to_u64() + proc_area.h.to_u64() - 1u64, proc_area.x.to_u64(), proc_area.x.to_u64() + proc_area.w.to_u64())
+    assert(str_contains(proc_top, "┐ proc · workstation ┌"))
+    assert(str_contains(proc_top, "┐ core rev tree [cpu▼] ┌"))
+    assert(str_contains(proc_bot, "┘ ? help └"))
+    assert(str_contains(proc_bot, "┘ 1-${s.proc_page_size}/40 └"))
+
+    // Verify first interior row is the column header ("Pid"), NOT the removed control/count row
+    let proc_first_inner = grid_row_slice(rt.grid, proc_area.y.to_u64() + 1u64, proc_area.x.to_u64(), proc_area.x.to_u64() + proc_area.w.to_u64())
+    assert(str_contains(proc_first_inner, "Pid"))
+    assert(!str_contains(proc_first_inner, "core"))
+
+    // Exact clickable hitboxes on procs_panel top border row
+    let lay = compute_proc_top_notch_layout(rt.view.decl, rt.laid, s)
+    assert(lay.valid)
+    assert(lay.show_toggles)
+    assert(!lay.show_filter)
+    assert(lay.row == proc_area.y.to_u64())
+    assert(terminal.cell_text(rt.grid, lay.core_hit.x, lay.row) == "c")
+    assert(terminal.cell_text(rt.grid, lay.rev_hit.x, lay.row) == "r")
+    assert(terminal.cell_text(rt.grid, lay.tree_hit.x, lay.row) == "t")
+    assert(terminal.cell_text(rt.grid, lay.sort_hit.x, lay.row) == "[")
+
+    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, lay.core_hit.x.to_i16(), lay.row.to_i16()) is .Some(Msg.TogglePerCore))
+    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, (lay.core_hit.x + lay.core_hit.w - 1u64).to_i16(), lay.row.to_i16()) is .Some(Msg.TogglePerCore))
+    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, lay.rev_hit.x.to_i16(), lay.row.to_i16()) is .Some(Msg.ToggleReverse))
+    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, lay.tree_hit.x.to_i16(), lay.row.to_i16()) is .Some(Msg.ToggleTree))
+    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, lay.sort_hit.x.to_i16(), lay.row.to_i16()) is .Some(Msg.CycleSort { delta: 1 }))
+    // Space between controls and one row below must not hit
+    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, (lay.core_hit.x + lay.core_hit.w).to_i16(), lay.row.to_i16()).is_none())
+    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, lay.core_hit.x.to_i16(), (lay.row + 1u64).to_i16()).is_none())
+
+    // Bottom-left `? help` notch remains clickable alongside bottom-right count
+    let help_hit = evotui.help_notch_hit(rt.view.decl, rt.laid, "procs_panel")
+    assert(help_hit.valid)
+    assert(hit_fieldset_msg(rt.view.decl, rt.laid, s, help_hit.x.to_i16(), help_hit.y.to_i16()) is .Some(Msg.ToggleHelp))
+
+    // Active filter badge appears in top-right notch and is clickable -> FocusFilter
+    s.filter = "gho"
+    s.procs_dirty = true
+    let rt_flt = render_runtime(mut s, 160u16, 45u16)
+    let flt_area = panel_rect_or_fail(rt_flt, "procs_panel")
+    let flt_top = grid_row_slice(rt_flt.grid, flt_area.y.to_u64(), flt_area.x.to_u64(), flt_area.x.to_u64() + flt_area.w.to_u64())
+    let flt_bot = grid_row_slice(rt_flt.grid, flt_area.y.to_u64() + flt_area.h.to_u64() - 1u64, flt_area.x.to_u64(), flt_area.x.to_u64() + flt_area.w.to_u64())
+    assert(str_contains(flt_top, "┐ /gho core rev tree [cpu▼] ┌"))
+    assert(str_contains(flt_bot, "┘ 1-1/1 └"))
+    let lay_flt = compute_proc_top_notch_layout(rt_flt.view.decl, rt_flt.laid, s)
+    assert(lay_flt.valid && lay_flt.show_filter && lay_flt.filter_hit.valid)
+    assert(terminal.cell_text(rt_flt.grid, lay_flt.filter_hit.x, lay_flt.row) == "/")
+    assert(hit_fieldset_msg(rt_flt.view.decl, rt_flt.laid, s, lay_flt.filter_hit.x.to_i16(), lay_flt.row.to_i16()) is .Some(Msg.FocusFilter))
+
+    // Modal blocks fieldset notch hits
+    s.modal = ModalKind.Help
+    assert(hit_fieldset_msg(rt_flt.view.decl, rt_flt.laid, s, lay_flt.core_hit.x.to_i16(), lay_flt.row.to_i16()).is_none())
+
+    // Compact 80x24: net_canvas still spans full inner width and compact speeds render cleanly
+    let s80 = make_fixture_state()
+    let rt80 = render_runtime(mut s80, 80u16, 24u16)
+    let net80 = panel_rect_or_fail(rt80, "net_panel")
+    let netc80 = panel_rect_or_fail(rt80, "net_canvas")
+    assert(netc80.w == net80.w - 4u16)
+    let net80_bot = grid_row_slice(rt80.grid, net80.y.to_u64() + net80.h.to_u64() - 1u64, net80.x.to_u64(), net80.x.to_u64() + net80.w.to_u64())
+    assert(str_contains(net80_bot, "▼ 2.5M · ▲ 512K"))
+}

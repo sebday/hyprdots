@@ -12,7 +12,7 @@ priv fn draw_spinning_commit_btn(
 ) {
     let active_st = v.style(ui.Style {
         radius: theme.RADIUS_SM,
-        bg: .Some(ui.Color.over_srgb(base_bg, col, 0.16)),
+        bg: .Some(ui.Color.over_srgb(base_bg, col, theme.ALPHA_TRACK)),
     })
     let r = icon_pt * 0.23
     let r_out = icon_pt * 0.46
@@ -108,7 +108,8 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                     }) { mut v =>
                         let ci: u64 = 0u64
                         while ci < cell_n {
-                            let col = ui.Color.from_rgb(s.github.cell_colors[ci], 1.0)
+                            let raw_rgb = s.github.cell_colors[ci]
+                            let col = if raw_rgb == CELL_COLOR_DEFAULT { pal.surface } else { ui.Color.from_rgb(raw_rgb, 1.0) }
                             let prof_c = s.github.profile_url.clone()
                             v.row_at("c_", ci, ui.Box { w: .Fixed(cell_step), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
                                 let is_h = v.hover_within(v.scope_id())
@@ -116,13 +117,13 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                                 v.on_click(Msg.OpenUrl { url: prof_c })
                                 let cell_st = if is_h {
                                     v.style(ui.Style {
-                                        radius: 2.0,
+                                        radius: theme.RADIUS_XXS,
                                         bg: .Some(col),
-                                        border_w: 1.0,
+                                        border_w: theme.BORDER_THIN,
                                         border: .Some(pal.fg),
                                     })
                                 } else {
-                                    v.style(ui.Style { radius: 2.0, bg: .Some(col) })
+                                    v.style(ui.Style { radius: theme.RADIUS_XXS, bg: .Some(col) })
                                 }
                                 let dot_sz: f32 = if is_h { 9.0 } else { 8.0 }
                                 v.rect("dot", ui.Box { style: cell_st, w: .Fixed(dot_sz), h: .Fixed(dot_sz) })
@@ -145,7 +146,8 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                 }
                 let cnt_s = "${cnt}"
                 let sep_date = " · ${date_lbl}"
-                let dot_col = ui.Color.from_rgb(s.github.cell_colors[hi], 1.0)
+                let tip_rgb = s.github.cell_colors[hi]
+                let dot_col = if tip_rgb == CELL_COLOR_DEFAULT { pal.surface } else { ui.Color.from_rgb(tip_rgb, 1.0) }
                 let vp_w = v.width()
                 let w_in = if vp_w > 60.0 { vp_w - theme.PANEL_PAD * 2.0 } else { theme.POPOUT_W_MD - theme.PANEL_PAD * 2.0 }
                 let strip_w = cell_n.to_f32() * cell_step
@@ -158,13 +160,13 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                 let tip_x = if raw_x < 0.0 { 0.0 } else if raw_x > max_x { max_x } else { raw_x }
 
                 let tip_st = v.style(ui.Style {
-                    pad: ui.Insets.xy(8.0, 4.0),
+                    pad: ui.Insets.xy(theme.CARD_GAP, theme.SPACE_XS),
                     radius: theme.RADIUS_SM,
                     bg: .Some(pal.surface),
                     border_w: theme.BORDER_THIN,
                     border: .Some(pal.divider),
                 })
-                let sw_st = v.style(ui.Style { radius: 1.5, bg: .Some(dot_col) })
+                let sw_st = v.style(ui.Style { radius: theme.RADIUS_XXS, bg: .Some(dot_col) })
                 let cnt_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, true))
                 let date_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
 
@@ -175,7 +177,7 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                     justify: .End,
                     pad: ui.Insets { left: tip_x, top: 0.0, right: 0.0, bottom: 18.0, specified: true },
                 }) { mut v =>
-                    v.row("gh_tip", ui.Box { style: tip_st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    v.row("gh_tip", ui.Box { style: tip_st, w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
                         v.rect("sw", ui.Box { style: sw_st, w: .Fixed(6.0), h: .Fixed(6.0) })
                         v.row("txt", ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
                             v.text("cnt", cnt_s, cnt_st)
@@ -197,7 +199,7 @@ priv fn draw_github_popout(mut v: ui.View<Msg>, s: BarState) {
                 let max_name = if both_pills { 20u64 } else { 22u64 }
                 let max_path = if both_pills { 27u64 } else { 30u64 }
                 v.row_at("rp_", ri, ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_SM, justify: .SpaceBetween, align: .Center }) { mut v =>
-                    v.col("rpl", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.col("rpl", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_1 }) { mut v =>
                         v.text("rn", theme.truncate_utf8(repo.name, max_name), repo_st)
                         v.text("rp", theme.truncate_utf8(shorten_home_path(repo.path, s.paths.home), max_path), path_st)
                     }
@@ -297,7 +299,7 @@ priv fn draw_evosync_popout(mut v: ui.View<Msg>, s: BarState) {
                     v.row_at("acc_", ai, ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_MD, justify: .SpaceBetween, align: .Center }) { mut v =>
                         v.row("al", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center }) { mut v =>
                             v.text("ic", "󰕓", acc_ico_st)
-                            v.col("at", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                            v.col("at", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_1 }) { mut v =>
                                 v.text("em", if a.email.len() > 0u64 { a.email.clone() } else { a.name.clone() }, acc_name_st)
                                 v.text("fr", sub_txt, acc_sub_st)
                             }

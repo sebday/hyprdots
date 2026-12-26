@@ -1,0 +1,109 @@
+namespace evotop_collector
+
+test "parse_remote_line decodes full sample payload" {
+    let raw = "{\"t\":\"sample\",\"host\":\"armbox\",\"arch\":\"aarch64\",\"cpu_model\":\"Cortex-A76\",\"uptime\":12345,\"l1\":0.42,\"l5\":0.31,\"l15\":0.28,\"nprocs\":142,\"ts_ms\":1700000000,\"cpu\":{\"total\":24.5,\"user\":18.0,\"sys\":6.5,\"iowait\":0.0,\"freq_mhz\":2400.0,\"temp_c\":48.2,\"watts\":null,\"cores\":[{\"id\":0,\"pct\":30.0,\"temp_c\":48.2},{\"id\":1,\"pct\":19.0,\"temp_c\":48.2}]},\"gpu\":null,\"mem\":{\"total\":8589934592,\"used\":2147483648,\"avail\":6442450944,\"cached\":1073741824,\"free\":5368709120,\"swap_total\":1073741824,\"swap_used\":0},\"disks\":[{\"mount\":\"/\",\"label\":\"root\",\"fs\":\"ext4\",\"total\":500000000000,\"used\":50000000000,\"avail\":450000000000,\"r_bps\":1024.0,\"w_bps\":2048.0,\"io_pct\":1.5}],\"nets\":[{\"iface\":\"eth0\",\"rx_bps\":12000.0,\"tx_bps\":4000.0,\"rx_tot\":1000000,\"tx_tot\":500000,\"up\":true}],\"procs\":[{\"pid\":42,\"ppid\":1,\"user\":\"seb\",\"name\":\"worker\",\"cmd\":\"python3 worker\",\"st\":\"S\",\"cpu\":12.4,\"mem\":134217728,\"mem_pct\":1.5,\"thr\":4,\"ni\":0,\"elap\":3600,\"io_r\":100,\"io_w\":200,\"io_bps\":50.0}]}"
+    match parse_remote_line(raw, "armbox") {
+        .Sample { sample } => {
+            assert(sample.hostname == "armbox")
+            assert(sample.arch == "aarch64")
+            assert(sample.cpu.cores.len() == 2u64)
+            assert(sample.cpu.total_pct > 24.0 && sample.cpu.total_pct < 25.0)
+            assert(sample.gpu.is_none())
+            assert(sample.disks.len() == 1u64)
+            assert(sample.nets.len() == 1u64)
+            assert(sample.procs.len() == 1u64)
+            assert(sample.procs[0].name == "worker")
+        },
+        _ => assert(false),
+    }
+}
+
+test "parse_remote_line decodes ack and ignores non-json noise" {
+    match parse_remote_line("{\"t\":\"ack\",\"id\":7,\"ok\":true,\"err\":\"\"}", "armbox") {
+        .Ack { req_id, ok, .. } => {
+            assert(req_id == 7u64)
+            assert(ok)
+        },
+        _ => assert(false),
+    }
+    match parse_remote_line("Warning: Permanently added host", "armbox") {
+        .Ignore => {},
+        _ => assert(false),
+    }
+}
+
+test "split_ws and sub_str handle multi-byte UTF-8 safely without trapping" {
+    let parts = split_ws("  café\t—  世界  🚀  ")
+    assert(parts.len() == 4u64)
+    assert(parts[0] == "café")
+    assert(parts[1] == "—")
+    assert(parts[2] == "世界")
+    assert(parts[3] == "🚀")
+
+    let sub = sub_str("héllo 世界", 0u64, 7u64)
+    assert(sub.len() <= 7u64)
+}
+
+test "extract_byte_lines reassembles split multi-byte UTF-8 across chunks" {
+    let full = std.bytes.Bytes.new()
+    full.push_str("hello 世界 🚀\nnext\n")
+    // Split right in the middle of the 3-byte UTF-8 sequence for '世' (starts at byte 6)
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(full.view_span(std.bytes.Span { off: 0u32, len: 7u32 }))
+    let r1 = extract_byte_lines(mut buf)
+    assert(r1.len() == 0u64)
+    assert(buf.len() == 7u64)
+
+    buf.push_bytes(full.view_span(std.bytes.Span { off: 7u32, len: (full.len() - 7u64).to_u32() }))
+    let r2 = extract_byte_lines(mut buf)
+    assert(r2.len() == 2u64)
+    assert(r2[0] == "hello 世界 🚀")
+    assert(r2[1] == "next")
+    assert(buf.len() == 0u64)
+}
+
+test "extract_byte_lines skips invalid UTF-8 line without wedging subsequent lines" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(255u8)
+    buf.push_byte(254u8)
+    buf.push_byte(10u8)
+    buf.push_str("valid_line\n")
+    let lines = extract_byte_lines(mut buf)
+    assert(lines.len() == 1u64)
+    assert(lines[0] == "valid_line")
+    assert(buf.len() == 0u64)
+}
+
+test "append_capped_tail preserves newest bytes up to cap" {
+    let tail = std.bytes.Bytes.new()
+    let c1 = std.bytes.Bytes.new()
+    c1.push_str("abcdef")
+    append_capped_tail(mut tail, c1, 8u64)
+    assert((bytes_to_str_opt(tail) ?? "") == "abcdef")
+    let c2 = std.bytes.Bytes.new()
+    c2.push_str("123456")
+    append_capped_tail(mut tail, c2, 8u64)
+    assert((bytes_to_str_opt(tail) ?? "") == "ef123456")
+}
+
+test "remote sampler guards nice pid <= 1, non-dict json, and non-blocking stdin" {
+    let src = remote_sampler_source()
+    assert(src.contains("if not isinstance(msg, dict): return True"))
+    assert(src.contains("if pid <= 1 or prio < -20 or prio > 19:"))
+    assert(src.contains("os.read(0, 4096)"))
+}
+
+test "fetch_ssh_once rejects malicious ssh target before spawn" {
+    provide { std.sys.Host } {
+        let bad = evotop_config.HostConfig {
+            id: "evil",
+            label: "evil",
+            kind: evotop_config.HostKind.Ssh,
+            target: "-oProxyCommand=id",
+            allow_signals: false,
+        }
+        let (ok, _, err) = fetch_ssh_once(bad)
+        assert(!ok)
+        assert(err == "invalid ssh target")
+    }
+}

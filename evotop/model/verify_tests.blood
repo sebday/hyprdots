@@ -1,0 +1,221 @@
+namespace evotop_model
+
+priv fn make_proc(pid: i32, ppid: i32, user: str, name: str, cpu: f64, mem: u64) -> ProcRow {
+    ProcRow {
+        pid,
+        ppid,
+        user: user.clone(),
+        name: name.clone(),
+        cmd: "/usr/bin/${name}",
+        state: "S",
+        cpu_pct: cpu,
+        mem_bytes: mem,
+        mem_pct: 1.0,
+        threads: 1,
+        nice: 0,
+        elapsed_sec: 100u64,
+        io_read_bytes: 0u64,
+        io_write_bytes: 0u64,
+        io_bps: 0.0,
+    }
+}
+
+test "ring buffer wraps cleanly and preserves chronological order" {
+    let rb = RingBuf.new(4u64)
+    rb.push(10.0)
+    rb.push(20.0)
+    rb.push(30.0)
+    assert(rb.len() == 3u64)
+    assert(rb.get(0u64) == 10.0)
+    assert(rb.get(rb.len() - 1u64) == 30.0)
+
+    rb.push(40.0)
+    rb.push(50.0)
+    rb.push(60.0)
+    assert(rb.len() == 4u64)
+    assert(rb.get(0u64) == 30.0)
+    assert(rb.get(1u64) == 40.0)
+    assert(rb.get(2u64) == 50.0)
+    assert(rb.get(3u64) == 60.0)
+    assert(rb.max_val() == 60.0)
+}
+
+test "ring buffer push is zero-alloc after init" {
+    let rb = RingBuf.new(64u64)
+    let before = std.perf.heap_allocs()
+    let i: u64 = 0u64
+    while i < 200u64 {
+        rb.push(i.to_f64())
+        i += 1u64
+    }
+    let after = std.perf.heap_allocs()
+    assert(after == before)
+}
+
+test "process filtering and sorting" {
+    let rows: Vec<ProcRow> = [
+        make_proc(10, 1, "seb", "brave", 12.5, 400000000u64),
+        make_proc(20, 1, "root", "systemd", 0.2, 50000000u64),
+        make_proc(30, 10, "seb", "ghostty", 5.0, 200000000u64),
+    ]
+    let q = ProcQuery {
+        filter: "BRA",
+        sort: SortField.Cpu,
+        reverse: false,
+        tree: false,
+        per_core: true,
+        core_count: 8u32,
+    }
+    let view = build_proc_view(rows, q)
+    assert(view.len() == 1u64)
+    assert(view[0].row.pid == 10)
+
+    let q_mem = ProcQuery {
+        filter: "",
+        sort: SortField.Mem,
+        reverse: true,
+        tree: false,
+        per_core: false,
+        core_count: 4u32,
+    }
+    let view2 = build_proc_view(rows, q_mem)
+    assert(view2.len() == 3u64)
+    assert(view2[0].row.pid == 20)
+    assert(view2[2].row.pid == 10)
+    // Normalized by 4 cores: 12.5 / 4 = 3.125
+    assert(view2[2].display_cpu_pct > 3.1 && view2[2].display_cpu_pct < 3.2)
+}
+
+test "process tree handles cyclic ppids safely without looping" {
+    let rows: Vec<ProcRow> = [
+        make_proc(100, 101, "seb", "cycle_a", 5.0, 100u64),
+        make_proc(101, 100, "seb", "cycle_b", 4.0, 100u64),
+        make_proc(1, 0, "root", "init", 1.0, 100u64),
+        make_proc(2, 1, "seb", "child", 2.0, 100u64),
+    ]
+    let q = ProcQuery {
+        filter: "",
+        sort: SortField.Cpu,
+        reverse: false,
+        tree: true,
+        per_core: true,
+        core_count: 4u32,
+    }
+    let view = build_proc_view(rows, q)
+    assert(view.len() == 4u64)
+    assert(view[0].row.pid == 1)
+    assert(view[1].row.pid == 2)
+    assert(view[1].depth == 1u32)
+}
+
+test "process tree preserves deep subtrees past depth 16 and NaN sorts below finite" {
+    let rows: Vec<ProcRow> = []
+    let pid: i32 = 1
+    while pid <= 22 {
+        let ppid = if pid == 1 { 0 } else { pid - 1 }
+        rows.push(make_proc(pid, ppid, "seb", "p${pid}", 1.0, 100u64))
+        pid += 1
+    }
+    let q = ProcQuery {
+        filter: "",
+        sort: SortField.Pid,
+        reverse: false,
+        tree: true,
+        per_core: true,
+        core_count: 4u32,
+    }
+    let view = build_proc_view(rows, q)
+    assert(view.len() == 22u64)
+    assert(view[21].row.pid == 22)
+    assert(view[21].depth == 21u32)
+
+    let nan = 0.0 / 0.0
+    let nan_rows: Vec<ProcRow> = [
+        make_proc(1, 0, "seb", "a", nan, 100u64),
+        make_proc(2, 0, "seb", "b", 10.0, 100u64),
+        make_proc(3, 0, "seb", "c", 20.0, 100u64),
+    ]
+    let q_nan = ProcQuery {
+        filter: "",
+        sort: SortField.Cpu,
+        reverse: false,
+        tree: false,
+        per_core: true,
+        core_count: 1u32,
+    }
+    let v_nan = build_proc_view(nan_rows, q_nan)
+    assert(v_nan[0].row.pid == 3)
+    assert(v_nan[1].row.pid == 2)
+    assert(v_nan[2].row.pid == 1)
+}
+
+test "HostSample derives std.Json roundtrip" {
+    let s = HostSample.empty("node1")
+    s.arch = "x86_64"
+    s.cpu.total_pct = 42.5
+    s.disks.push(DiskSample {
+        mount: "/",
+        label: "root",
+        fs_type: "btrfs",
+        fsid: 998877u64,
+        total_bytes: 1000u64,
+        used_bytes: 400u64,
+        avail_bytes: 600u64,
+        read_bps: 10.0,
+        write_bps: 20.0,
+        io_pct: 1.5,
+    })
+    let enc = std.json.encode(s)
+    let dec = try { std.json.decode<HostSample>(enc)? } catch { std.json.Bad { .. } => { assert(false); HostSample.empty("") } }
+    assert(dec.hostname == "node1")
+    assert(dec.arch == "x86_64")
+    assert(dec.disks.len() == 1u64)
+    assert(dec.disks[0].fsid == 998877u64)
+}
+
+test "formatting helpers match expected units" {
+    assert(format_bytes_iec(33500744908u64) == "31.2 GiB")
+    assert(format_bytes_compact(175112192u64) == "167M")
+    assert(format_uptime(401700u64) == "up 4d 15:35")
+    assert(format_elapsed(17640u64) == "04:54:00")
+    assert(format_freq_ghz(1200.0) == "1.2 GHz")
+}
+
+test "property: RingBuf matches reference chronological oracle for arbitrary capacities and writes" {
+    verify.property(.{ name: "evotop_ring_oracle", seed: 701u64, trials: 120u64 }) { mut t =>
+        let cap = t.uint_span(1u64, 32u64)
+        let n = t.uint_span(0u64, 96u64)
+        let rb = RingBuf.new(cap)
+        let oracle: Vec<f64> = []
+        loop (i: u64 = 0u64) {
+            if i >= n { break }
+            let v = t.int_span(-1000, 1000).to_f64() / 10.0
+            rb.push(v)
+            oracle.push(v)
+            continue(i + 1u64)
+        }
+        let want_len = if n > cap { cap } else { n }
+        let start = n - want_len
+        let got = rb.to_vec()
+        if rb.len() != want_len || got.len() != want_len {
+            false
+        } else {
+            loop (i: u64 = 0u64) {
+                if i >= want_len { break true }
+                if got[i] != oracle[start + i] { break false }
+                continue(i + 1u64)
+            }
+        }
+    }
+}
+
+test "property: SortField cycling and string round-trip are bijective" {
+    verify.property(.{ name: "evotop_sort_cycle", seed: 702u64, trials: 60u64 }) { mut t =>
+        let k = t.uint_span(0u64, 5u64)
+        let f = if k == 0u64 { SortField.Cpu } else if k == 1u64 { SortField.Mem } else if k == 2u64 { SortField.Pid } else if k == 3u64 { SortField.Name } else if k == 4u64 { SortField.User } else { SortField.Io }
+        let round = sort_field_from_str(sort_field_label(f))
+        let back = prev_sort_field(next_sort_field(f))
+        let fwd = next_sort_field(prev_sort_field(f))
+        round == f && back == f && fwd == f
+    }
+}

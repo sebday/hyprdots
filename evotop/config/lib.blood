@@ -1,0 +1,333 @@
+namespace evotop_config
+
+@derive(Copy, Eq)
+pub enum HostKind {
+    Local
+    Ssh
+}
+
+pub struct HostConfig {
+    pub id: str,
+    pub label: str,
+    pub kind: HostKind,
+    pub target: str,
+    pub allow_signals: bool,
+}
+
+pub struct AppConfig {
+    pub interval_ms: u64,
+    pub history_len: u64,
+    pub show_gpu: bool,
+    pub proc_tree: bool,
+    pub proc_sort: str,
+    pub proc_reverse: bool,
+    pub proc_per_core: bool,
+    pub disk_warn_pct: u64,
+    pub hosts: Vec<HostConfig>,
+}
+
+pub fn default_config_for(local_name: str) -> AppConfig {
+    let id = if valid_host_id(local_name) { local_name.clone() } else { "local" }
+    AppConfig {
+        interval_ms: 2000u64,
+        history_len: 180u64,
+        show_gpu: true,
+        proc_tree: false,
+        proc_sort: "cpu",
+        proc_reverse: false,
+        proc_per_core: false,
+        disk_warn_pct: 90u64,
+        hosts: [
+            HostConfig {
+                id: id.clone(),
+                label: id,
+                kind: HostKind.Local,
+                target: "",
+                allow_signals: true,
+            },
+        ],
+    }
+}
+
+pub fn default_config() -> AppConfig {
+    default_config_for("local")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_host_lead_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_host_body_byte(b: u8) -> bool {
+    is_host_lead_byte(b) || b == 45u8 || b == 46u8 || b == 64u8
+}
+
+/// Validates host identifiers: `^[A-Za-z0-9_][A-Za-z0-9._@-]{0,63}$`.
+/// Rejects leading `-`, whitespace, and control chars.
+@budget(max_heap_allocs: 0)
+pub fn valid_host_id(s: str) -> bool {
+    let n = s.len()
+    if n == 0u64 || n > 64u64 {
+        return false
+    }
+    if !is_host_lead_byte(s.byte(0u64)) {
+        return false
+    }
+    let i: u64 = 1u64
+    while i < n {
+        if !is_host_body_byte(s.byte(i)) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Validates SSH target strings: `^[A-Za-z0-9_][A-Za-z0-9._@-]{0,254}$`.
+/// Rejects leading `-` (SSH option injection), whitespace, and control chars.
+@budget(max_heap_allocs: 0)
+pub fn valid_ssh_target(s: str) -> bool {
+    let n = s.len()
+    if n == 0u64 || n > 255u64 {
+        return false
+    }
+    if !is_host_lead_byte(s.byte(0u64)) {
+        return false
+    }
+    let i: u64 = 1u64
+    while i < n {
+        if !is_host_body_byte(s.byte(i)) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
+    let n = s.len()
+    let a = s.floor_char_boundary(if lo > n { n } else { lo })
+    let b = s.floor_char_boundary(if hi > n { n } else { hi })
+    if b <= a { "" } else { s[a..b].clone() }
+}
+
+priv fn strip_comment(line: str) -> str {
+    let in_str = false
+    let quote: u8 = 0u8
+    let i: u64 = 0u64
+    while i < line.len() {
+        let b = line.byte(i)
+        if !in_str && (b == 34u8 || b == 39u8) {
+            in_str = true
+            quote = b
+        } else if in_str && b == quote {
+            in_str = false
+        } else if !in_str && b == 35u8 {
+            return sub_str(line, 0u64, i).trim()
+        }
+        i += 1u64
+    }
+    line.trim()
+}
+
+priv fn unquote(raw: str) -> str {
+    let s = raw.trim()
+    if s.len() >= 2u64 {
+        let a = s.byte(0u64)
+        let b = s.byte(s.len() - 1u64)
+        if (a == 34u8 && b == 34u8) || (a == 39u8 && b == 39u8) {
+            return sub_str(s, 1u64, s.len() - 1u64)
+        }
+    }
+    s
+}
+
+priv fn parse_bool_val(raw: str, fallback: bool) -> bool {
+    let v = unquote(raw)
+    if v == "true" || v == "1" || v == "yes" { return true }
+    if v == "false" || v == "0" || v == "no" { return false }
+    fallback
+}
+
+priv fn parse_u64_val(raw: str, fallback: u64) -> u64 {
+    let v = unquote(raw)
+    try {
+        std.num.parse_u64(v)?
+    } catch {
+        std.Malformed { .. } => fallback,
+        std.Overflow { .. } => fallback,
+    }
+}
+
+pub fn clamp_interval(ms: u64) -> u64 {
+    if ms < 250u64 { 250u64 } else if ms > 60000u64 { 60000u64 } else { ms }
+}
+
+pub fn clamp_history(n: u64) -> u64 {
+    if n < 30u64 { 30u64 } else if n > 600u64 { 600u64 } else { n }
+}
+
+priv fn push_host_if_valid(mut parsed_hosts: Vec<HostConfig>, cur: HostConfig) {
+    if !valid_host_id(cur.id) {
+        return
+    }
+    let lbl = if cur.label.len() > 0u64 { cur.label.clone() } else { cur.id.clone() }
+    let tgt = if cur.kind == HostKind.Ssh {
+        let raw_tgt = if cur.target.len() == 0u64 { cur.id.clone() } else { cur.target.clone() }
+        if !valid_ssh_target(raw_tgt) {
+            return
+        }
+        raw_tgt
+    } else {
+        ""
+    }
+    parsed_hosts.push(HostConfig {
+        id: cur.id.clone(),
+        label: lbl,
+        kind: cur.kind,
+        target: tgt,
+        allow_signals: cur.allow_signals,
+    })
+}
+
+priv fn parse_toml_with_base(base: AppConfig, text: str) -> (AppConfig, bool) {
+    let cfg = base.clone()
+    let parsed_hosts: Vec<HostConfig> = []
+    let in_host = false
+    let cur = HostConfig {
+        id: "",
+        label: "",
+        kind: HostKind.Ssh,
+        target: "",
+        allow_signals: true,
+    }
+    let has_cur = false
+
+    for raw_line in text.lines() {
+        let line = strip_comment(raw_line)
+        if line.len() == 0u64 {
+            continue
+        }
+        if line == "[[hosts]]" {
+            if has_cur {
+                push_host_if_valid(mut parsed_hosts, cur)
+            }
+            cur = HostConfig {
+                id: "",
+                label: "",
+                kind: HostKind.Ssh,
+                target: "",
+                allow_signals: true,
+            }
+            in_host = true
+            has_cur = true
+            continue
+        }
+        if line.starts_with("[") && line.ends_with("]") {
+            if has_cur {
+                push_host_if_valid(mut parsed_hosts, cur)
+                has_cur = false
+            }
+            in_host = false
+            continue
+        }
+        let eq = try {
+            line.find("=")?
+        } catch {
+            std.NotFound { .. } => continue,
+        }
+        let key = sub_str(line, 0u64, eq).trim()
+        let val = sub_str(line, eq + 1u64, line.len()).trim()
+        if in_host {
+            if key == "id" { cur.id = unquote(val) }
+            else if key == "label" { cur.label = unquote(val) }
+            else if key == "kind" {
+                let k = unquote(val)
+                cur.kind = if k == "local" { HostKind.Local } else { HostKind.Ssh }
+            }
+            else if key == "target" { cur.target = unquote(val) }
+            else if key == "allow_signals" { cur.allow_signals = parse_bool_val(val, true) }
+        } else {
+            if key == "interval_ms" { cfg.interval_ms = clamp_interval(parse_u64_val(val, cfg.interval_ms)) }
+            else if key == "history_len" { cfg.history_len = clamp_history(parse_u64_val(val, cfg.history_len)) }
+            else if key == "show_gpu" { cfg.show_gpu = parse_bool_val(val, cfg.show_gpu) }
+            else if key == "proc_tree" { cfg.proc_tree = parse_bool_val(val, cfg.proc_tree) }
+            else if key == "proc_sort" { cfg.proc_sort = unquote(val) }
+            else if key == "proc_reverse" { cfg.proc_reverse = parse_bool_val(val, cfg.proc_reverse) }
+            else if key == "proc_per_core" { cfg.proc_per_core = parse_bool_val(val, cfg.proc_per_core) }
+            else if key == "disk_warn_pct" {
+                let w = parse_u64_val(val, cfg.disk_warn_pct)
+                cfg.disk_warn_pct = if w > 100u64 { 100u64 } else { w }
+            }
+        }
+    }
+
+    if has_cur {
+        push_host_if_valid(mut parsed_hosts, cur)
+    }
+
+    let had_hosts = parsed_hosts.len() > 0u64
+    if had_hosts {
+        cfg.hosts = parsed_hosts
+    }
+    (cfg, had_hosts)
+}
+
+pub fn parse_toml(text: str) -> AppConfig {
+    let (cfg, _) = parse_toml_with_base(default_config(), text)
+    cfg
+}
+
+priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn detect_local_hostname() -> str needs { std.sys.Fs } {
+    match read_text_opt("/proc/sys/kernel/hostname") {
+        .Some(raw) => {
+            let hn = raw.trim()
+            if valid_host_id(hn) { return hn }
+        },
+        .None => {},
+    }
+    match read_text_opt("/etc/hostname") {
+        .Some(raw) => {
+            let hn = raw.trim()
+            if valid_host_id(hn) { return hn }
+        },
+        .None => {},
+    }
+    "local"
+}
+
+pub fn load(p: evotop_paths.Paths) -> AppConfig needs { std.sys.Fs } {
+    let cfg = default_config_for(detect_local_hostname())
+    match read_text_opt(p.config_file) {
+        .Some(txt) => {
+            if txt.trim().len() > 0u64 {
+                let (next, _) = parse_toml_with_base(cfg, txt)
+                cfg = next
+            }
+        },
+        .None => {},
+    }
+    match read_text_opt(p.hosts_file) {
+        .Some(txt) => {
+            if txt.trim().len() > 0u64 {
+                let (next, _) = parse_toml_with_base(cfg, txt)
+                cfg = next
+            }
+        },
+        .None => {},
+    }
+    cfg
+}

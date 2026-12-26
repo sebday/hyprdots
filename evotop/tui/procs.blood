@@ -1,0 +1,435 @@
+namespace evotop_tui
+
+priv fn proc_state_label(st: str) -> str {
+    if st == "R" { return "Running" }
+    if st == "S" { return "Sleeping" }
+    if st == "D" { return "DiskWait" }
+    if st == "Z" { return "Zombie" }
+    if st == "T" { return "Stopped" }
+    if st == "I" { return "Idle" }
+    terminal.sanitize_visible(st)
+}
+
+priv fn sort_arrow(s: AppState, field: evotop_model.SortField) -> str {
+    if s.sort != field { return "" }
+    if s.reverse { " ▲" } else { " ▼" }
+}
+
+priv fn draw_proc_detail_card(
+    mut v: tui.View<Msg>,
+    s: AppState,
+    dp: evotop_model.DisplayProc,
+    hs: HostSlot,
+    inner_w: u16,
+) {
+    let pal = s.pal
+    let r = dp.row
+    let allow = hs.cfg.allow_signals
+    let card_bg = pal.surface
+
+    let pvals = match hs.history.proc_cpu.lookup(r.pid) {
+        .Some(rb) => rb.to_vec(),
+        .None => [],
+    }
+    let pmax: f64 = 10.0
+    let pi: u64 = 0u64
+    while pi < pvals.len() {
+        if pvals[pi] > pmax { pmax = pvals[pi] * 1.15 }
+        pi += 1u64
+    }
+    let sp_w: u64 = if inner_w >= 80u16 { 18u64 } else if inner_w >= 56u16 { 12u64 } else { 8u64 }
+    let sp_s = sparkline_str(pvals, sp_w, pmax)
+    let cmd_lim: u64 = if inner_w > 12u16 { (inner_w - 10u16).to_u64() } else { 16u64 }
+    let safe_name = terminal.sanitize_visible(r.name)
+    let safe_user = terminal.sanitize_visible(r.user)
+    let safe_cmd = terminal.sanitize_visible(r.cmd)
+
+    v.col_keyed("proc_detail", tui.Box {
+        background: card_bg,
+        border: tui.Border.Rounded,
+        border_color: pal.accent,
+        padding: tui.Insets.x(1u8),
+        width: tui.Sizing.Fill,
+        height: tui.Sizing.Hug,
+    }) { mut v =>
+        // Row 1: PID, name, user, actions
+        v.row(tui.Box {
+            background: card_bg,
+            width: tui.Sizing.Fill,
+            height: tui.Sizing.Fixed { cells: 1u16 },
+            justify: tui.Justify.SpaceBetween,
+        }) { mut v =>
+            v.rich(tui.TextOptions { background: card_bg }) { mut v =>
+                v.span("PID ${r.pid} ", tui.Style { foreground: pal.accent, background: card_bg, bold: true })
+                v.span(truncate_utf8(safe_name, 20u64), tui.Style { foreground: pal.fg, background: card_bg, bold: true })
+                v.span(" (${truncate_utf8(safe_user, 12u64)})", tui.Style { foreground: pal.muted, background: card_bg })
+            }
+            v.row(tui.Box { background: card_bg, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
+                if allow {
+                    v.box_keyed("pd_term", tui.Box { background: pal.surface_hi, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                        v.on_click(Msg.AskTerm)
+                        v.text(" TERM(K) ", tui.TextOptions { foreground: pal.yellow, background: pal.surface_hi, bold: true })
+                    }
+                    v.box_keyed("pd_kill", tui.Box { background: pal.surface_hi, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                        v.on_click(Msg.AskKill)
+                        v.text(" KILL(x) ", tui.TextOptions { foreground: pal.urgent, background: pal.surface_hi, bold: true })
+                    }
+                }
+                v.box_keyed("pd_close", tui.Box { background: pal.surface_hi, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                    v.on_click(Msg.CloseProcDetail)
+                    v.text(" ✕ ", tui.TextOptions { foreground: pal.muted, background: pal.surface_hi })
+                }
+            }
+        }
+
+        // Row 2: Status, elapsed, threads, nice, sparkline
+        v.row(tui.Box {
+            background: card_bg,
+            width: tui.Sizing.Fill,
+            height: tui.Sizing.Fixed { cells: 1u16 },
+            justify: tui.Justify.SpaceBetween,
+        }) { mut v =>
+            v.rich(tui.TextOptions { background: card_bg }) { mut v =>
+                v.span("St:", tui.Style { foreground: pal.muted, background: card_bg })
+                v.span(proc_state_label(r.state), tui.Style { foreground: pal.fg, background: card_bg, bold: true })
+                v.span("  Elap:", tui.Style { foreground: pal.muted, background: card_bg })
+                v.span(evotop_model.format_elapsed(r.elapsed_sec), tui.Style { foreground: pal.fg, background: card_bg })
+                if inner_w >= 54u16 {
+                    v.span("  Thr:${r.threads} Ni:${r.nice}", tui.Style { foreground: pal.muted, background: card_bg })
+                }
+            }
+            if inner_w >= 48u16 {
+                v.rich(tui.TextOptions { background: card_bg }) { mut v =>
+                    v.span("CPU ", tui.Style { foreground: pal.muted, background: card_bg })
+                    v.span(sp_s, tui.Style { foreground: pal.blue, background: card_bg })
+                    v.span(" ${evotop_model.format_cpu_pct(dp.display_cpu_pct)}%", tui.Style { foreground: pal.fg, background: card_bg, bold: true })
+                }
+            }
+        }
+
+        // Row 3: Mem & IO
+        v.row(tui.Box {
+            background: card_bg,
+            width: tui.Sizing.Fill,
+            height: tui.Sizing.Fixed { cells: 1u16 },
+            justify: tui.Justify.SpaceBetween,
+        }) { mut v =>
+            v.rich(tui.TextOptions { background: card_bg }) { mut v =>
+                v.span("Mem:", tui.Style { foreground: pal.muted, background: card_bg })
+                v.span("${evotop_model.format_bytes_iec(r.mem_bytes)} (${evotop_model.format_1dp(r.mem_pct)}%)", tui.Style { foreground: pal.fg, background: card_bg })
+            }
+            if inner_w >= 50u16 {
+                v.rich(tui.TextOptions { background: card_bg }) { mut v =>
+                    v.span("IO R:", tui.Style { foreground: pal.muted, background: card_bg })
+                    v.span(evotop_model.format_bytes_compact(r.io_read_bytes), tui.Style { foreground: pal.cyan, background: card_bg })
+                    v.span(" W:", tui.Style { foreground: pal.muted, background: card_bg })
+                    v.span(evotop_model.format_bytes_compact(r.io_write_bytes), tui.Style { foreground: pal.orange, background: card_bg })
+                }
+            }
+        }
+
+        // Row 4: Full command line
+        v.rich(tui.TextOptions { background: card_bg, width: tui.Sizing.Fill, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+            v.span("CMD: ", tui.Style { foreground: pal.muted, background: card_bg })
+            v.span(truncate_utf8(safe_cmd, cmd_lim), tui.Style { foreground: pal.fg, background: card_bg })
+        }
+    }
+}
+
+pub fn compute_proc_page_size(s: AppState, has_selected: bool, pane_h: u16) -> u64 {
+    let show_filter_bar = s.filter_focused || s.filter.len() > 0u64
+    let show_detail = s.show_proc_detail && has_selected && pane_h >= 12u16
+    // Overhead: 2 (border) + 1 (column header) + 1 (divider) = 4 rows
+    let overhead: u16 = 4u16
+        + (if show_filter_bar { 1u16 } else { 0u16 })
+        + (if show_detail { 6u16 } else { 0u16 })
+    let vis_rows_u16: u16 = if pane_h > overhead { pane_h - overhead } else { 1u16 }
+    vis_rows_u16.to_u64()
+}
+
+pub fn draw_procs_panel(
+    mut v: tui.View<Msg>,
+    s: AppState,
+    hs: HostSlot,
+    pane_w: u16,
+    pane_h: u16,
+) {
+    let pal = s.pal
+    let rows = active_proc_rows(s)
+    let total_rows = rows.len()
+    let sel_opt = resolve_selected_proc(s, rows)
+    let sel_pid = match sel_opt { .Some(dp) => dp.row.pid, .None => -1 }
+
+    let inner_w: u16 = if pane_w > 4u16 { pane_w - 4u16 } else { 12u16 }
+    let show_filter_bar = s.filter_focused || s.filter.len() > 0u64
+    let show_detail = s.show_proc_detail && sel_opt.is_some() && pane_h >= 12u16
+    let page = if s.proc_page_size > 0u64 { s.proc_page_size } else { compute_proc_page_size(s, sel_opt.is_some(), pane_h) }
+
+    let start = if s.proc_scroll < total_rows { s.proc_scroll } else { 0u64 }
+    let end = if start + page < total_rows { start + page } else { total_rows }
+
+    let show_io = s.sort == evotop_model.SortField.Io && inner_w >= 46u16
+    let show_cmd = inner_w >= (if show_io { 70u16 } else { 62u16 })
+    let show_user = inner_w >= (if show_io { 52u16 } else { 44u16 })
+    let pid_w: u16 = 7u16
+    let io_w: u16 = if show_io { 7u16 } else { 0u16 }
+    let mem_w: u16 = 7u16
+    let cpu_w: u16 = 7u16
+    let usr_w: u16 = if show_user { 6u16 } else { 0u16 }
+    let prog_w: u16 = if show_cmd {
+        if inner_w >= 90u16 { 20u16 } else { 16u16 }
+    } else {
+        let used = pid_w + io_w + mem_w + cpu_w + usr_w + (if show_io { 6u16 } else { 5u16 })
+        if inner_w > used + 8u16 { inner_w - used } else { 12u16 }
+    }
+
+    let border_c = proc_border_color(pal, s.filter_focused)
+
+    v.col_keyed("procs_panel", tui.Box {
+        background: pal.bg,
+        border: tui.Border.Rounded,
+        border_color: border_c,
+        padding: tui.Insets.x(1u8),
+        width: tui.Sizing.Fill,
+        height: tui.Sizing.Fill,
+    }) { mut v =>
+        // Live filter input bar (visible while typing or when a filter is active)
+        if show_filter_bar {
+            let fbg = if s.filter_focused { pal.surface_hi } else { pal.surface }
+            v.row_keyed("filter_bar", tui.Box {
+                background: fbg,
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Fixed { cells: 1u16 },
+                justify: tui.Justify.SpaceBetween,
+            }) { mut v =>
+                v.rich(tui.TextOptions { background: fbg }) { mut v =>
+                    v.span(" / ", tui.Style { foreground: pal.accent, background: fbg, bold: true })
+                    if s.filter.len() > 0u64 {
+                        v.span(s.filter.clone(), tui.Style { foreground: pal.fg, background: fbg, bold: true })
+                    } else {
+                        v.span("type to filter name/cmd/user/pid…", tui.Style { foreground: pal.muted, background: fbg })
+                    }
+                    if s.filter_focused {
+                        v.span("█", tui.Style { foreground: pal.accent, background: fbg })
+                    }
+                }
+                v.row(tui.Box { background: fbg, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
+                    if s.filter_focused {
+                        v.text("[Enter] ok  [Esc] clear ", tui.TextOptions { foreground: pal.muted, background: fbg })
+                    } else {
+                        v.box_keyed("clr_flt", tui.Box { background: fbg, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                            v.on_click(Msg.ClearFilter)
+                            v.text("✕ clear ", tui.TextOptions { foreground: pal.accent, background: fbg, bold: true })
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inline process detail card when toggled via Enter or double-click
+        if show_detail {
+            match sel_opt.clone() {
+                .Some(dp) => draw_proc_detail_card(mut v, s, dp, hs, inner_w),
+                .None => {},
+            }
+        }
+
+        // Column header row (clickable to change sort column)
+        v.row(tui.Box {
+            background: pal.bg,
+            width: tui.Sizing.Fill,
+            height: tui.Sizing.Fixed { cells: 1u16 },
+            gap: 1u8,
+        }) { mut v =>
+            v.box_keyed("ch_pid", tui.Box { width: tui.Sizing.Fixed { cells: pid_w }, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                v.on_click(Msg.SetSort { field: evotop_model.SortField.Pid })
+                v.text("Pid${sort_arrow(s, evotop_model.SortField.Pid)}", tui.TextOptions {
+                    foreground: if s.sort == evotop_model.SortField.Pid { pal.accent } else { pal.muted },
+                    background: pal.bg,
+                    width: tui.Sizing.Fill,
+                    align: tui.TextAlign.End,
+                    bold: true,
+                })
+            }
+            v.box_keyed("ch_nm", tui.Box { width: tui.Sizing.Fixed { cells: prog_w }, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                v.on_click(Msg.SetSort { field: evotop_model.SortField.Name })
+                v.text("Program${sort_arrow(s, evotop_model.SortField.Name)}", tui.TextOptions {
+                    foreground: if s.sort == evotop_model.SortField.Name { pal.accent } else { pal.muted },
+                    background: pal.bg,
+                    width: tui.Sizing.Fill,
+                    bold: true,
+                })
+            }
+            if show_cmd {
+                v.text("Command", tui.TextOptions {
+                    foreground: pal.muted,
+                    background: pal.bg,
+                    width: tui.Sizing.Fill,
+                    bold: true,
+                })
+            }
+            if show_user {
+                v.box_keyed("ch_usr", tui.Box { width: tui.Sizing.Fixed { cells: usr_w }, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                    v.on_click(Msg.SetSort { field: evotop_model.SortField.User })
+                    v.text("User${sort_arrow(s, evotop_model.SortField.User)}", tui.TextOptions {
+                        foreground: if s.sort == evotop_model.SortField.User { pal.accent } else { pal.muted },
+                        background: pal.bg,
+                        width: tui.Sizing.Fill,
+                        bold: true,
+                    })
+                }
+            }
+            if show_io {
+                v.box_keyed("ch_io", tui.Box { width: tui.Sizing.Fixed { cells: io_w }, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                    v.on_click(Msg.SetSort { field: evotop_model.SortField.Io })
+                    v.text("IO${sort_arrow(s, evotop_model.SortField.Io)}", tui.TextOptions {
+                        foreground: pal.accent,
+                        background: pal.bg,
+                        width: tui.Sizing.Fill,
+                        align: tui.TextAlign.End,
+                        bold: true,
+                    })
+                }
+            }
+            v.box_keyed("ch_mem", tui.Box { width: tui.Sizing.Fixed { cells: mem_w }, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                v.on_click(Msg.SetSort { field: evotop_model.SortField.Mem })
+                v.text("Mem${sort_arrow(s, evotop_model.SortField.Mem)}", tui.TextOptions {
+                    foreground: if s.sort == evotop_model.SortField.Mem { pal.accent } else { pal.muted },
+                    background: pal.bg,
+                    width: tui.Sizing.Fill,
+                    align: tui.TextAlign.End,
+                    bold: true,
+                })
+            }
+            v.box_keyed("ch_cpu", tui.Box { width: tui.Sizing.Fixed { cells: cpu_w }, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                v.on_click(Msg.SetSort { field: evotop_model.SortField.Cpu })
+                v.text("Cpu%${sort_arrow(s, evotop_model.SortField.Cpu)}", tui.TextOptions {
+                    foreground: if s.sort == evotop_model.SortField.Cpu { pal.accent } else { pal.muted },
+                    background: pal.bg,
+                    width: tui.Sizing.Fill,
+                    align: tui.TextAlign.End,
+                    bold: true,
+                })
+            }
+        }
+
+        v.divider(tui.DividerOptions { foreground: pal.border, background: pal.bg })
+
+        // Visible process rows
+        if total_rows == 0u64 {
+            let empty_msg = if s.filter.len() > 0u64 {
+                "No processes match \"${s.filter}\""
+            } else if hs.status.is_online() {
+                "Waiting for processes…"
+            } else {
+                hs.status.label()
+            }
+            v.text_untrusted(empty_msg, tui.TextOptions { foreground: pal.muted, background: pal.bg })
+        } else {
+            let cmd_w_est: u64 = if show_cmd {
+                let fixed_sum = pid_w + prog_w + usr_w + io_w + mem_w + cpu_w + (if show_io { 6u16 } else { 5u16 })
+                if inner_w > fixed_sum + 4u16 { (inner_w - fixed_sum).to_u64() } else { 12u64 }
+            } else { 0u64 }
+
+            let i = start
+            while i < end {
+                let dp = rows[i]
+                let r = dp.row
+                let row_pid = r.pid
+                let is_sel = r.pid == sel_pid
+                let row_bg = if is_sel { pal.selection_bg } else { pal.bg }
+                let fg_main = if is_sel { pal.selection_fg } else { pal.fg }
+                let fg_sub = if is_sel { pal.selection_fg } else { pal.muted }
+
+                let cpu_col = if dp.display_cpu_pct >= 25.0 {
+                    pal.urgent
+                } else if dp.display_cpu_pct >= 5.0 {
+                    pal.orange
+                } else if dp.display_cpu_pct >= 0.5 {
+                    fg_main
+                } else {
+                    fg_sub
+                }
+
+                let raw_name = if dp.tree_prefix.len() > 0u64 {
+                    "${dp.tree_prefix}${r.name}"
+                } else {
+                    r.name.clone()
+                }
+                let disp_name = if is_sel {
+                    let lim = if prog_w > 2u16 { (prog_w - 2u16).to_u64() } else { 1u64 }
+                    "▸ ${truncate_utf8(raw_name, lim)}"
+                } else {
+                    truncate_utf8(raw_name, prog_w.to_u64())
+                }
+
+                let cell_bg = if is_sel { pal.selection_bg } else { tui.Color.default() }
+                v.row_keyed("pr_${i}", tui.Box {
+                    background: row_bg,
+                    hover_background: if is_sel { pal.selection_bg } else { evotui.hover_bg(pal) },
+                    width: tui.Sizing.Fill,
+                    height: tui.Sizing.Fixed { cells: 1u16 },
+                    gap: 1u8,
+                }) { mut v =>
+                    v.on_click(Msg.SelectProcRow { pid: row_pid })
+
+                    v.text("${r.pid}", tui.TextOptions {
+                        foreground: if is_sel { pal.accent } else { fg_sub },
+                        background: cell_bg,
+                        width: tui.Sizing.Fixed { cells: pid_w },
+                        align: tui.TextAlign.End,
+                        bold: is_sel,
+                    })
+
+                    v.text_untrusted(disp_name, tui.TextOptions {
+                        foreground: if is_sel { pal.accent } else { fg_main },
+                        background: cell_bg,
+                        width: tui.Sizing.Fixed { cells: prog_w },
+                        bold: is_sel || dp.display_cpu_pct >= 5.0,
+                    })
+
+                    if show_cmd {
+                        v.text_untrusted(truncate_utf8(r.cmd.clone(), cmd_w_est), tui.TextOptions {
+                            foreground: fg_sub,
+                            background: cell_bg,
+                            width: tui.Sizing.Fill,
+                        })
+                    }
+
+                    if show_user {
+                        v.text_untrusted(truncate_utf8(r.user.clone(), usr_w.to_u64()), tui.TextOptions {
+                            foreground: fg_sub,
+                            background: cell_bg,
+                            width: tui.Sizing.Fixed { cells: usr_w },
+                        })
+                    }
+
+                    if show_io {
+                        v.text("${evotop_model.format_rate_compact(r.io_bps)}", tui.TextOptions {
+                            foreground: if r.io_bps > 0.0 { pal.cyan } else { fg_sub },
+                            background: cell_bg,
+                            width: tui.Sizing.Fixed { cells: io_w },
+                            align: tui.TextAlign.End,
+                        })
+                    }
+
+                    v.text(evotop_model.format_bytes_compact(r.mem_bytes), tui.TextOptions {
+                        foreground: fg_main,
+                        background: cell_bg,
+                        width: tui.Sizing.Fixed { cells: mem_w },
+                        align: tui.TextAlign.End,
+                    })
+
+                    v.text(evotop_model.format_cpu_pct(dp.display_cpu_pct), tui.TextOptions {
+                        foreground: cpu_col,
+                        background: cell_bg,
+                        width: tui.Sizing.Fixed { cells: cpu_w },
+                        align: tui.TextAlign.End,
+                        bold: is_sel || dp.display_cpu_pct >= 5.0,
+                    })
+                }
+                i += 1u64
+            }
+        }
+    }
+}

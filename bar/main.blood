@@ -2230,23 +2230,36 @@ priv fn stock_tone_color(tone: i8, pal: theme.Palette) -> ui.Color {
 
 priv fn draw_stock_pill(mut v: ui.View<Msg>, key: str, q: StockQuote, popout_id: u8, active_popout: u8, pal: theme.Palette) {
     let is_open = active_popout == popout_id
-    let pill_st = v.style(ui.Style {
-        pad: ui.Insets.xy(7.0, 2.0),
-        radius: 6.0,
-        bg: .Some(if is_open { ui.Color.over_srgb(pal.bg, pal.accent, 0.22) } else { ui.Color.over_srgb(pal.bg, pal.fg, 0.06) }),
-        hover_bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.14)),
-    })
+    let pill_st = v.style(theme.bar_pill_style(pal, is_open, false))
     let sym_st = v.style(theme.text_style(if is_open { pal.accent } else { pal.muted }, theme.TYPE_BODY, true))
     let val_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, true))
     let dlt_st = v.style(theme.text_style(stock_tone_color(q.tone, pal), theme.TYPE_BODY, true))
 
-    v.row(key, ui.Box { style: pill_st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: pill_st, w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
         v.on_click(Msg.TogglePopout { id: popout_id })
         v.text("sym", q.symbol.clone(), sym_st)
         v.text("px", q.price_text.clone(), val_st)
         if q.delta_text.len() > 0u64 {
             v.text("dlt", q.delta_text.clone(), dlt_st)
         }
+    }
+}
+
+priv fn draw_tray_icon_msg(
+    mut v: ui.View<Msg>,
+    key: str,
+    glyph: str,
+    is_open: bool,
+    alert: bool,
+    move click_msg: Msg,
+    pal: theme.Palette,
+) {
+    let btn_st = v.style(theme.bar_tray_btn_style(pal, is_open))
+    let fg_col = if is_open { pal.accent } else if alert { pal.urgent } else { pal.fg }
+    let txt_st = v.style(theme.icon_style(fg_col, theme.ICON_SM))
+    v.row(key, ui.Box { style: btn_st, w: .Fixed(30.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move click_msg)
+        v.text_box("g", glyph.clone(), .Fill, .Hug, txt_st)
     }
 }
 
@@ -2259,19 +2272,7 @@ priv fn draw_tray_icon(
     alert: bool,
     pal: theme.Palette,
 ) {
-    let is_open = active_popout == popout_id
-    let btn_st = v.style(ui.Style {
-        pad: ui.Insets.xy(2.0, 1.0),
-        radius: 5.0,
-        bg: if is_open { .Some(ui.Color.over_srgb(pal.bg, pal.accent, 0.22)) } else { .None },
-        hover_bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.12)),
-    })
-    let fg_col = if is_open { pal.accent } else if alert { pal.urgent } else { pal.fg }
-    let txt_st = v.style(theme.icon_style(fg_col, 13.0))
-    v.row(key, ui.Box { style: btn_st, w: .Fixed(30.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
-        v.on_click(Msg.TogglePopout { id: popout_id })
-        v.text_box("g", glyph.clone(), .Fill, .Hug, txt_st)
-    }
+    draw_tray_icon_msg(mut v, key, glyph, active_popout == popout_id, alert, Msg.TogglePopout { id: popout_id }, pal)
 }
 
 priv fn count_visible_tray_icons(s: BarState) -> u64 {
@@ -2308,18 +2309,7 @@ priv fn draw_tray_icons(mut v: ui.View<Msg>, s: BarState) {
             } else if slug == "watch" {
                 draw_tray_icon(mut v, "tr_wt", "󰿎", POPOUT_WATCH, ap, false, s.pal)
             } else if slug == "github" {
-                let gh_btn_st = v.style(ui.Style {
-                    pad: ui.Insets.xy(2.0, 1.0),
-                    radius: 5.0,
-                    bg: .None,
-                    hover_bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.12)),
-                })
-                let gh_fg = if has_dirty_github_repo(s.github) { s.pal.urgent } else { s.pal.fg }
-                let gh_txt_st = v.style(theme.icon_style(gh_fg, 13.0))
-                v.row("tr_gh", ui.Box { style: gh_btn_st, w: .Fixed(30.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
-                    v.on_click(Msg.ToggleGithubTui)
-                    v.text_box("g", "", .Fill, .Hug, gh_txt_st)
-                }
+                draw_tray_icon_msg(mut v, "tr_gh", "", false, has_dirty_github_repo(s.github), Msg.ToggleGithubTui, s.pal)
             } else if slug == "secmon" {
                 draw_tray_icon(mut v, "tr_sec", "󰒃", POPOUT_SECMON, ap, s.secmon.severe_count > 0, s.pal)
             } else if slug == "network" {
@@ -2346,67 +2336,37 @@ priv fn draw_tray_icons(mut v: ui.View<Msg>, s: BarState) {
 }
 
 pub fn draw_bar(s: BarState, mut v: ui.View<Msg>) {
-    let pad_y: f32 = if s.window_mode { 4.0 } else { 2.0 }
+    let pad_y: f32 = if s.window_mode { theme.SPACE_XS } else { theme.SPACE_XXS }
     let bar_bg = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, pad_y),
+        pad: ui.Insets.xy(theme.SPACE_MD, pad_y),
         bg: .Some(ui.Color.with_alpha(s.pal.bg, s.pal.inactive_opacity)),
     })
-    let pill_st = v.style(ui.Style {
-        pad: ui.Insets.xy(7.0, 2.0),
-        radius: 6.0,
-        bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.06)),
-        hover_bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.14)),
-    })
+    let pill_st = v.style(theme.bar_pill_style(s.pal, false, s.window_mode))
+    let pill_act_st = v.style(theme.bar_pill_style(s.pal, true, s.window_mode))
     let fg_st = v.style(theme.text_style(s.pal.fg, theme.TYPE_BODY, true))
     let muted_st = v.style(theme.muted_style(s.pal, theme.TYPE_BODY))
     let green_st = v.style(theme.text_style(s.pal.green, theme.TYPE_BODY, true))
 
     if s.window_mode {
         let tray_count = count_visible_tray_icons(s)
-        v.row_rev("bar_root", s.bar_rev, ui.Box { style: bar_bg, w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.row_rev("bar_root", s.bar_rev, ui.Box { style: bar_bg, w: .Fill, h: .Fill, gap: theme.CARD_GAP, align: .Center, justify: .SpaceBetween }) { mut v =>
             draw_taskbar_left(mut v, s, tray_count)
 
             // Right: Enabled tray icons + Weather + Clock
-            v.row("bar_win_right", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                v.row("tb_tray", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            v.row("bar_win_right", ui.Box { w: .Hug, h: .Fill, gap: theme.SPACE_SM, align: .Center }) { mut v =>
+                v.row("tb_tray", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
                     draw_tray_icons(mut v, s)
                 }
                 if !is_bar_item_hidden(s.bar_hidden, "weather") {
                     let w_txt = if s.weather.ok { "${s.weather.temp_c}°C" } else { "--°C" }
-                    let w_pill_st = if s.ctrl.active_popout == POPOUT_WEATHER {
-                        v.style(ui.Style {
-                            pad: ui.Insets.xy(8.0, 4.0),
-                            radius: 6.0,
-                            bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
-                        })
-                    } else {
-                        v.style(ui.Style {
-                            pad: ui.Insets.xy(8.0, 4.0),
-                            radius: 6.0,
-                            bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.06)),
-                            hover_bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.14)),
-                        })
-                    }
-                    v.row("wx_pill", ui.Box { style: w_pill_st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    let w_pill_st = if s.ctrl.active_popout == POPOUT_WEATHER { pill_act_st } else { pill_st }
+                    v.row("wx_pill", ui.Box { style: w_pill_st, w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
                         v.on_click(Msg.TogglePopout { id: POPOUT_WEATHER })
                         v.text("wt", w_txt, fg_st)
                     }
                 }
                 if !is_bar_item_hidden(s.bar_hidden, "clock") {
-                    let c_pill_st = if s.ctrl.active_popout == POPOUT_CALENDAR {
-                        v.style(ui.Style {
-                            pad: ui.Insets.xy(8.0, 4.0),
-                            radius: 6.0,
-                            bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
-                        })
-                    } else {
-                        v.style(ui.Style {
-                            pad: ui.Insets.xy(8.0, 4.0),
-                            radius: 6.0,
-                            bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.06)),
-                            hover_bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.fg, 0.14)),
-                        })
-                    }
+                    let c_pill_st = if s.ctrl.active_popout == POPOUT_CALENDAR { pill_act_st } else { pill_st }
                     v.row("clk_pill", ui.Box { style: c_pill_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
                         v.on_click(Msg.TogglePopout { id: POPOUT_CALENDAR })
                         v.text("clk", s.clock_text.clone(), fg_st)
@@ -2422,26 +2382,18 @@ pub fn draw_bar(s: BarState, mut v: ui.View<Msg>) {
             // Sides: Left (BTC + SPCX) and Right (Now Playing, Weather, Clock)
             v.row("bar_sides", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
                 // Left: BTC + SPCX (clickable -> opens candlestick + holdings + news popout!)
-                v.row("bar_left", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.row("bar_left", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_SM, align: .Center }) { mut v =>
                     let ap0 = s.ctrl.active_popout
                     if s.btc.ok && !is_bar_item_hidden(s.bar_hidden, "btc") { draw_stock_pill(mut v, "stk_btc", s.btc, POPOUT_BTC, ap0, s.pal) }
                     if s.spcx.ok && !is_bar_item_hidden(s.bar_hidden, "spcx") { draw_stock_pill(mut v, "stk_spcx", s.spcx, POPOUT_SPCX, ap0, s.pal) }
                 }
 
                 // Right: Now Playing mini pill + Temp/Weather pill + Clock
-                v.row("bar_right", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.row("bar_right", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_SM, align: .Center }) { mut v =>
                     if !is_bar_item_hidden(s.bar_hidden, "nowplaying") && s.now_playing.connected && s.now_playing.title.len() > 0u64 {
                         let icon = if s.now_playing.playing { "▶" } else { "⏸" }
-                        let np_pill_st = if s.ctrl.active_popout == POPOUT_NOWPLAYING {
-                            v.style(ui.Style {
-                                pad: ui.Insets.xy(8.0, 2.0),
-                                radius: 6.0,
-                                bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
-                            })
-                        } else {
-                            pill_st
-                        }
-                        v.row("np_mini", ui.Box { style: np_pill_st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                        let np_pill_st = if s.ctrl.active_popout == POPOUT_NOWPLAYING { pill_act_st } else { pill_st }
+                        v.row("np_mini", ui.Box { style: np_pill_st, w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
                             v.on_click(Msg.TogglePopout { id: POPOUT_NOWPLAYING })
                             v.text("ic", icon, if s.now_playing.playing { green_st } else { muted_st })
                             v.text("tr", s.now_playing.title.clone(), fg_st)
@@ -2449,30 +2401,14 @@ pub fn draw_bar(s: BarState, mut v: ui.View<Msg>) {
                     }
                     if !is_bar_item_hidden(s.bar_hidden, "weather") {
                         let w_txt = if s.weather.ok { "${s.weather.temp_c}°C" } else { "--°C" }
-                        let w_pill_st = if s.ctrl.active_popout == POPOUT_WEATHER {
-                            v.style(ui.Style {
-                                pad: ui.Insets.xy(8.0, 2.0),
-                                radius: 6.0,
-                                bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
-                            })
-                        } else {
-                            pill_st
-                        }
-                        v.row("wx_pill", ui.Box { style: w_pill_st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        let w_pill_st = if s.ctrl.active_popout == POPOUT_WEATHER { pill_act_st } else { pill_st }
+                        v.row("wx_pill", ui.Box { style: w_pill_st, w: .Hug, h: .Hug, gap: theme.SPACE_XS, align: .Center }) { mut v =>
                             v.on_click(Msg.TogglePopout { id: POPOUT_WEATHER })
                             v.text("wt", w_txt, fg_st)
                         }
                     }
                     if !is_bar_item_hidden(s.bar_hidden, "clock") {
-                        let c_pill_st = if s.ctrl.active_popout == POPOUT_CALENDAR {
-                            v.style(ui.Style {
-                                pad: ui.Insets.xy(8.0, 2.0),
-                                radius: 6.0,
-                                bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.accent, 0.22)),
-                            })
-                        } else {
-                            pill_st
-                        }
+                        let c_pill_st = if s.ctrl.active_popout == POPOUT_CALENDAR { pill_act_st } else { pill_st }
                         v.row("clk_pill", ui.Box { style: c_pill_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
                             v.on_click(Msg.TogglePopout { id: POPOUT_CALENDAR })
                             v.text("clk", s.clock_text.clone(), fg_st)
@@ -2483,7 +2419,7 @@ pub fn draw_bar(s: BarState, mut v: ui.View<Msg>) {
 
             // Center: Always pinned to the exact horizontal center of the screen
             v.row("bar_center_wrap", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center }) { mut v =>
-                v.row("bar_center", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.row("bar_center", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_SM, align: .Center }) { mut v =>
                     draw_tray_icons(mut v, s)
                 }
             }

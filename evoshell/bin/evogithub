@@ -8,9 +8,31 @@ BIN="${EVOGITHUB_BIN:-${HOME}/.local/bin/evogithub-tui}"
 if [[ ! -x "$BIN" ]] && [[ -x "${ROOT}/.build/evogithub" ]]; then
 	BIN="${ROOT}/.build/evogithub"
 fi
+DISMISS_STAMP="${XDG_RUNTIME_DIR:-/tmp}/evogithub-dismissed"
+DISMISS_DEBOUNCE_MS="${EVOGITHUB_DISMISS_DEBOUNCE_MS:-350}"
+
+monotonic_ms() {
+	local up _ sec frac
+	read -r up _ </proc/uptime || return 1
+	sec="${up%%.*}"
+	frac="${up#*.}"
+	frac="${frac}000"
+	echo $((10#${sec} * 1000 + 10#${frac:0:3}))
+}
+
+recently_dismissed() {
+	[[ -f "$DISMISS_STAMP" ]] || return 1
+	local stamp="" now delta
+	read -r stamp <"$DISMISS_STAMP" 2>/dev/null || true
+	rm -f "$DISMISS_STAMP" 2>/dev/null || true
+	[[ "$stamp" =~ ^[0-9]+$ ]] || return 1
+	now="$(monotonic_ms)" || return 1
+	delta=$((now - stamp))
+	((delta >= 0 && delta < DISMISS_DEBOUNCE_MS))
+}
 
 github_pids() {
-	pgrep -f '^(/usr/bin/)?ghostty([[:space:]].*)?[[:space:]]--class=evogithub([[:space:]]|$)' 2>/dev/null || true
+	pgrep -f '^(/usr/bin/)?ghostty([[:space:]].*)?[[:space:]]--class=(evo\.github|evogithub)([[:space:]]|$)' 2>/dev/null || true
 }
 
 close_github() {
@@ -21,7 +43,20 @@ close_github() {
 		found=1
 		kill "$pid" 2>/dev/null || true
 	done < <(github_pids)
-	[[ "$found" -eq 1 ]]
+	if [[ "$found" -eq 0 ]]; then
+		return 1
+	fi
+	rm -f "$DISMISS_STAMP" 2>/dev/null || true
+	local i
+	for i in $(seq 40); do
+		[[ -z "$(github_pids)" ]] && return 0
+		sleep 0.05
+	done
+	while IFS= read -r pid; do
+		[[ -n "$pid" ]] || continue
+		kill -KILL "$pid" 2>/dev/null || true
+	done < <(github_pids)
+	return 0
 }
 
 open_github() {
@@ -29,6 +64,7 @@ open_github() {
 		echo "evogithub: missing ${BIN}" >&2
 		return 1
 	fi
+	rm -f "$DISMISS_STAMP" 2>/dev/null || true
 	if [[ -n "$(github_pids)" ]]; then
 		return 0
 	fi
@@ -36,7 +72,7 @@ open_github() {
 		cd "$ROOT" 2>/dev/null || true
 		setsid /usr/bin/ghostty \
 			--gtk-single-instance=false \
-			--class=evogithub \
+			--class=evo.github \
 			--title=GitHub \
 			--window-width=64 \
 			--window-height=26 \
@@ -53,6 +89,9 @@ close)
 	;;
 toggle)
 	if close_github; then
+		exit 0
+	fi
+	if recently_dismissed; then
 		exit 0
 	fi
 	open_github

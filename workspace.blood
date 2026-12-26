@@ -1,3 +1,26 @@
 Workspace {
-    members: ["config", "proc", "sys", "theme", "charts", "evodash", "evogithub", "core", "evoctl", "bar", "overlays", "lock"]
+    members: [
+        "config",
+        "proc",
+        "sys",
+        "ipc",
+        "theme",
+        "evotui",
+        "charts",
+        "evodash",
+        "evogithub",
+        "evoplayer",
+        "evotop/paths",
+        "evotop/config",
+        "evotop/model",
+        "evotop/collector",
+        "evotop/daemon",
+        "evotop/cli",
+        "evotop/tui",
+        "core",
+        "evoctl",
+        "bar",
+        "overlays",
+        "lock",
+    ]
 }

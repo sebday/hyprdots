@@ -8,6 +8,7 @@ export EVOSHELL_ROOT
 EVOSHELL_STATE="${EVOSHELL_STATE:-${XDG_STATE_HOME:-${HOME}/.local/state}/evoshell}"
 LOCAL_BIN="${HOME}/.local/bin"
 EVOSHELL_LIB="${HOME}/.local/lib/evoshell/bin"
+EVOSHELL_LIBEXEC="${HOME}/.local/lib/evoshell/libexec"
 SYSTEMD_USER="${HOME}/.config/systemd/user"
 EVOSHELL_ENV_FILE="${HOME}/.config/evoshell/environment"
 
@@ -15,8 +16,12 @@ link_path() {
   local target="$1"
   local source="$2"
   mkdir -p "$(dirname "$target")"
+  if [[ -d "$target" && ! -L "$target" ]]; then
+    echo "link-runtime: refusing to replace directory with symlink: ${target}" >&2
+    return 1
+  fi
   if [[ -e "$target" && ! -L "$target" ]]; then
-    rm -rf "$target"
+    rm -f "$target"
   fi
   ln -sfn "$source" "$target"
 }
@@ -141,11 +146,20 @@ rm -f "${EVOSHELL_LIB}/evo-blood-player" "${EVOSHELL_LIB}/evo-blood-top" \
 
 # Link built Blood shell binaries when present.
 BUILD_DIR="${repo}/.build"
-for bin_name in evobar evoctl evodaemon evodash evo-overlays evo-lock evo-notify-bridge evo-polkit-bridge evo-idle-bridge evo-tray-bridge; do
+for bin_name in evobar evoctl evodash evotop evotop-tui evo-overlays evo-lock evo-notify-bridge evo-polkit-bridge evo-idle-bridge evo-tray-bridge; do
   if [[ -x "${BUILD_DIR}/${bin_name}" ]]; then
     link_path "${LOCAL_BIN}/${bin_name}" "${BUILD_DIR}/${bin_name}"
   fi
 done
+if [[ -x "${BUILD_DIR}/evogithub" ]]; then
+  link_path "${LOCAL_BIN}/evogithub-tui" "${BUILD_DIR}/evogithub"
+fi
+link_path "${LOCAL_BIN}/evogithub" "${EVOSHELL_ROOT}/bin/evogithub"
+if [[ -x "${BUILD_DIR}/evoplayer" ]]; then
+  # Keep ~/.local/bin/evoplayer owned by the headless daemon+CLI repo; link the TUI into libexec.
+  link_path "${EVOSHELL_LIBEXEC}/evoplayer" "${BUILD_DIR}/evoplayer"
+fi
+[[ -L "${LOCAL_BIN}/evodaemon" ]] && rm -f "${LOCAL_BIN}/evodaemon"
 rm -f "${HOME}/.local/lib/evoplayer/evoplayer-panel" "${LOCAL_BIN}/evoplayer-panel" "${HOME}/.local/lib/evoplayer/evoplayer-tui" "${LOCAL_BIN}/evoplayer-tui"
 rm -f "${HOME}/.local/lib/evotop/evotop-panel" "${LOCAL_BIN}/evotop-panel" "${LOCAL_BIN}/evodash-tui"
 

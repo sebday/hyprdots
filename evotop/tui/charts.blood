@@ -1,0 +1,933 @@
+namespace evotop_tui
+
+pub fn fleet_canvas_tag(host_idx: u64) -> u32 {
+    CANVAS_FLEET_BASE + host_idx.to_u32()
+}
+
+// ---- Braille & grid primitives (backed by shared `evotui`) ----
+
+priv fn clamp_ratio(v: f64, max_val: f64) -> f64 {
+    if v != v || v <= 0.0 { return 0.0 }
+    let denom = if max_val > 0.0 && max_val == max_val { max_val } else { 100.0 }
+    let r = v / denom
+    if r != r || r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+}
+
+priv fn ratio_to_height(r: f64, sub_h: u64) -> u64 {
+    if r <= 0.0001 { return 0u64 }
+    let px = (r * sub_h.to_f64() + 0.35).to_u64()
+    if px == 0u64 { 1u64 } else if px > sub_h { sub_h } else { px }
+}
+
+/// Resamples a `RingBuf` directly via `rb.get(i)` (no `to_vec()` or intermediate `ratios` Vec)
+/// into `sub_w` subpixel column heights in `0..=sub_h`, right-aligned inside `cap_slots`.
+priv fn resample_heights(rb: evotop_model.RingBuf, cap_slots: u64, max_val: f64, sub_w: u64, sub_h: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(sub_w)
+    let i: u64 = 0u64
+    while i < sub_w {
+        out.push(0u64)
+        i += 1u64
+    }
+    let n = rb.len()
+    if n == 0u64 || sub_w == 0u64 || sub_h == 0u64 {
+        return out
+    }
+    let slots = if cap_slots > n { cap_slots } else { n }
+    let active_w_raw = if slots > 0u64 { (n * sub_w + slots - 1u64) / slots } else { sub_w }
+    let active_w = if active_w_raw == 0u64 { 1u64 } else if active_w_raw > sub_w { sub_w } else { active_w_raw }
+    let x_start = sub_w - active_w
+
+    if n == 1u64 {
+        let h = ratio_to_height(clamp_ratio(rb.get(0u64), max_val), sub_h)
+        let sx = x_start
+        while sx < sub_w {
+            out[sx] = h
+            sx += 1u64
+        }
+        return out
+    }
+
+    if n >= active_w {
+        // Downsample with peak-preserving buckets so spikes are never missed.
+        let k: u64 = 0u64
+        while k < active_w {
+            let s0 = (k * n) / active_w
+            let s1_raw = ((k + 1u64) * n) / active_w
+            let s1 = if s1_raw <= s0 { s0 + 1u64 } else if s1_raw > n { n } else { s1_raw }
+            let peak: f64 = 0.0
+            let j = s0
+            while j < s1 {
+                let r = clamp_ratio(rb.get(j), max_val)
+                if r > peak { peak = r }
+                j += 1u64
+            }
+            out[x_start + k] = ratio_to_height(peak, sub_h)
+            k += 1u64
+        }
+    } else {
+        // Upsample with smooth linear interpolation across `active_w` columns.
+        let denom_f = if active_w > 1u64 { (active_w - 1u64).to_f64() } else { 1.0 }
+        let max_idx_f = (n - 1u64).to_f64()
+        let k: u64 = 0u64
+        while k < active_w {
+            let pos = (k.to_f64() / denom_f) * max_idx_f
+            let lo = pos.to_u64()
+            let hi = if lo + 1u64 < n { lo + 1u64 } else { n - 1u64 }
+            let frac = pos - lo.to_f64()
+            let v0 = clamp_ratio(rb.get(lo), max_val)
+            let v1 = clamp_ratio(rb.get(hi), max_val)
+            out[x_start + k] = ratio_to_height(v0 * (1.0 - frac) + v1 * frac, sub_h)
+            k += 1u64
+        }
+    }
+    out
+}
+
+/// Paints a single high-resolution Braille (2x4 subpixels/cell) filled area chart
+/// inside `area` on `g`.
+pub fn paint_braille_area(
+    mut g: terminal.Grid,
+    area: ui.tokens.Area,
+    rb: evotop_model.RingBuf,
+    cap_slots: u64,
+    max_val: f64,
+    base_col: tui.Color,
+    peak_col: tui.Color,
+    bg: tui.Color,
+    grid_col: tui.Color,
+    invert: bool,
+    thermal_pal: Option<evotui.TuiPalette>,
+) {
+    let w = area.w.to_u64()
+    let h = area.h.to_u64()
+    if w == 0u64 || h == 0u64 || g.cols == 0u64 || g.rows == 0u64 {
+        return
+    }
+    let ax = area.x.to_u64()
+    let ay = area.y.to_u64()
+    if ax >= g.cols || ay >= g.rows {
+        return
+    }
+    let eff_w = if ax + w > g.cols { g.cols - ax } else { w }
+    let eff_h = if ay + h > g.rows { g.rows - ay } else { h }
+    if eff_w == 0u64 || eff_h == 0u64 {
+        return
+    }
+
+    let sub_w = eff_w * 2u64
+    let sub_h = eff_h * 4u64
+    let heights = resample_heights(rb, cap_slots, max_val, sub_w, sub_h)
+
+    let term_bg = bg.to_term()
+    let grid_st = terminal.style_fg_bg(grid_col.to_term(), term_bg)
+    let bg_st = terminal.style_fg_bg(term_bg, term_bg)
+    let mid_row = eff_h / 2u64
+    let show_mid_grid = eff_h >= 3u64
+
+    let cy: u64 = 0u64
+    while cy < eff_h {
+        let dist_from_base = if invert { cy } else { eff_h - 1u64 - cy }
+        let row_base = dist_from_base * 4u64
+        let t = if eff_h > 1u64 {
+            (dist_from_base.to_f64() + 0.5) / eff_h.to_f64()
+        } else {
+            0.75
+        }
+        let row_col = match thermal_pal {
+            .Some(pal) => evotui.pct_color(pal, t * 100.0),
+            .None => evotui.mix_color(base_col, peak_col, t),
+        }
+        let row_st = terminal.style_fg_bg(row_col.to_term(), term_bg)
+        let is_mid_grid_row = show_mid_grid && cy == mid_row
+
+        let cx: u64 = 0u64
+        while cx < eff_w {
+            let lh = heights[cx * 2u64]
+            let rh = heights[cx * 2u64 + 1u64]
+            let ldots = if lh > row_base {
+                let d = lh - row_base
+                if d > 4u64 { 4u64 } else { d }
+            } else { 0u64 }
+            let rdots = if rh > row_base {
+                let d = rh - row_base
+                if d > 4u64 { 4u64 } else { d }
+            } else { 0u64 }
+            let mask = evotui.braille_col_mask(0u64, ldots, invert) | evotui.braille_col_mask(1u64, rdots, invert)
+
+            if mask != 0u8 {
+                evotui.put_braille_mask(mut g, ax + cx, ay + cy, mask, row_st)
+            } else if is_mid_grid_row && (cx % 2u64 == 0u64) {
+                evotui.put_scalar_safe(mut g, ax + cx, ay + cy, 0x00B7u32, grid_st)
+            } else {
+                evotui.put_scalar_safe(mut g, ax + cx, ay + cy, 0x0020u32, bg_st)
+            }
+            cx += 1u64
+        }
+        cy += 1u64
+    }
+}
+
+/// Paints a mirrored Braille split-area chart (upper series growing UP, crisp center baseline,
+/// lower series growing DOWN) directly into `area` on `g`.
+pub fn paint_split_area(
+    mut g: terminal.Grid,
+    area: ui.tokens.Area,
+    upper: evotop_model.RingBuf,
+    lower: evotop_model.RingBuf,
+    cap_slots: u64,
+    upper_max: f64,
+    lower_max: f64,
+    upper_col: tui.Color,
+    lower_col: tui.Color,
+    bg: tui.Color,
+    divider_col: tui.Color,
+    split_ratio: f64,
+    upper_thermal: Option<evotui.TuiPalette>,
+) {
+    let w = area.w.to_u64()
+    let h = area.h.to_u64()
+    if w == 0u64 || h == 0u64 || g.cols == 0u64 || g.rows == 0u64 {
+        return
+    }
+    let ax = area.x.to_u64()
+    let ay = area.y.to_u64()
+    if ax >= g.cols || ay >= g.rows {
+        return
+    }
+    let eff_w = if ax + w > g.cols { g.cols - ax } else { w }
+    let eff_h = if ay + h > g.rows { g.rows - ay } else { h }
+    if eff_w == 0u64 || eff_h == 0u64 {
+        return
+    }
+
+    let up_base = evotui.mix_color(bg, upper_col, 0.55)
+    let lo_base = evotui.mix_color(bg, lower_col, 0.52)
+    let grid_col = evotui.mix_color(bg, divider_col, 0.55)
+
+    if eff_h == 1u64 {
+        let up_area = ui.tokens.Area { x: area.x, y: area.y, w: eff_w.to_u16(), h: 1u16 }
+        paint_braille_area(mut g, up_area, upper, cap_slots, upper_max, up_base, upper_col, bg, grid_col, false, upper_thermal)
+        return
+    }
+
+    if eff_h == 2u64 {
+        let up_area = ui.tokens.Area { x: area.x, y: area.y, w: eff_w.to_u16(), h: 1u16 }
+        let lo_area = ui.tokens.Area { x: area.x, y: (ay + 1u64).to_u16(), w: eff_w.to_u16(), h: 1u16 }
+        paint_braille_area(mut g, up_area, upper, cap_slots, upper_max, up_base, upper_col, bg, grid_col, false, upper_thermal)
+        paint_braille_area(mut g, lo_area, lower, cap_slots, lower_max, lo_base, lower_col, bg, grid_col, true, .None)
+        return
+    }
+
+    // eff_h >= 3: upper half + 1-row center baseline + lower half
+    let r = if split_ratio < 0.25 { 0.25 } else if split_ratio > 0.78 { 0.78 } else { split_ratio }
+    let avail = eff_h - 1u64
+    let up_h_raw = (avail.to_f64() * r + 0.5).to_u64()
+    let up_h = if up_h_raw < 1u64 { 1u64 } else if up_h_raw >= avail { avail - 1u64 } else { up_h_raw }
+    let lo_h = avail - up_h
+    let div_y = ay + up_h
+
+    let up_area = ui.tokens.Area { x: area.x, y: area.y, w: eff_w.to_u16(), h: up_h.to_u16() }
+    let lo_area = ui.tokens.Area { x: area.x, y: (div_y + 1u64).to_u16(), w: eff_w.to_u16(), h: lo_h.to_u16() }
+
+    paint_braille_area(mut g, up_area, upper, cap_slots, upper_max, up_base, upper_col, bg, grid_col, false, upper_thermal)
+
+    // Crisp horizontal center baseline (`─`)
+    let div_st = terminal.style_fg_bg(divider_col.to_term(), bg.to_term())
+    let cx: u64 = 0u64
+    while cx < eff_w {
+        evotui.put_scalar_safe(mut g, ax + cx, div_y, 0x2500u32, div_st)
+        cx += 1u64
+    }
+
+    paint_braille_area(mut g, lo_area, lower, cap_slots, lower_max, lo_base, lower_col, bg, grid_col, true, .None)
+}
+
+/// Paints a compact high-resolution Braille sparkline into `area` on `g`.
+pub fn paint_sparkline(
+    mut g: terminal.Grid,
+    area: ui.tokens.Area,
+    rb: evotop_model.RingBuf,
+    cap_slots: u64,
+    max_val: f64,
+    col: tui.Color,
+    bg: tui.Color,
+    baseline_col: tui.Color,
+) {
+    let w = area.w.to_u64()
+    let h = area.h.to_u64()
+    if w == 0u64 || h == 0u64 || g.cols == 0u64 || g.rows == 0u64 {
+        return
+    }
+    let ax = area.x.to_u64()
+    let ay = area.y.to_u64()
+    if ax >= g.cols || ay >= g.rows {
+        return
+    }
+    let eff_w = if ax + w > g.cols { g.cols - ax } else { w }
+    let eff_h = if ay + h > g.rows { g.rows - ay } else { h }
+    if eff_w == 0u64 || eff_h == 0u64 {
+        return
+    }
+
+    let sub_w = eff_w * 2u64
+    let sub_h = eff_h * 4u64
+    let heights = resample_heights(rb, cap_slots, max_val, sub_w, sub_h)
+
+    let term_bg = bg.to_term()
+    let base_st = terminal.style_fg_bg(baseline_col.to_term(), term_bg)
+    let bg_st = terminal.style_fg_bg(term_bg, term_bg)
+    let low_col = evotui.mix_color(bg, col, 0.65)
+
+    let cy: u64 = 0u64
+    while cy < eff_h {
+        let dist_from_base = eff_h - 1u64 - cy
+        let row_base = dist_from_base * 4u64
+        let t = if eff_h > 1u64 {
+            (dist_from_base.to_f64() + 0.5) / eff_h.to_f64()
+        } else {
+            1.0
+        }
+        let row_st = terminal.style_fg_bg(evotui.mix_color(low_col, col, t).to_term(), term_bg)
+        let is_bottom_row = cy == eff_h - 1u64
+
+        let cx: u64 = 0u64
+        while cx < eff_w {
+            let lh = heights[cx * 2u64]
+            let rh = heights[cx * 2u64 + 1u64]
+            let ldots = if lh > row_base {
+                let d = lh - row_base
+                if d > 4u64 { 4u64 } else { d }
+            } else { 0u64 }
+            let rdots = if rh > row_base {
+                let d = rh - row_base
+                if d > 4u64 { 4u64 } else { d }
+            } else { 0u64 }
+            let mask = evotui.braille_col_mask(0u64, ldots, false) | evotui.braille_col_mask(1u64, rdots, false)
+
+            if mask != 0u8 {
+                evotui.put_braille_mask(mut g, ax + cx, ay + cy, mask, row_st)
+            } else if is_bottom_row {
+                evotui.put_braille_mask(mut g, ax + cx, ay + cy, 0xC0u8, base_st)
+            } else {
+                evotui.put_scalar_safe(mut g, ax + cx, ay + cy, 0x0020u32, bg_st)
+            }
+            cx += 1u64
+        }
+        cy += 1u64
+    }
+}
+
+// ---- Scale helper shared with views ----
+
+/// Computes `(rx_top_bps, tx_top_bps)` dynamic or fixed network chart ceiling,
+/// (`net_auto`, `net_sync`, 16 KiB/s floor, 1.15x headroom).
+pub fn compute_net_scale(s: AppState, hs: HostSlot) -> (f64, f64) {
+    let rx_max_raw = hs.history.net_rx.max_val()
+    let tx_max_raw = hs.history.net_tx.max_val()
+    let sync_max = if rx_max_raw > tx_max_raw { rx_max_raw } else { tx_max_raw }
+    let floor_bps: f64 = 16384.0
+    let rx_top = if s.net_auto {
+        let base = if s.net_sync { sync_max } else { rx_max_raw }
+        if base > floor_bps { base * 1.15 } else { floor_bps }
+    } else {
+        12500000.0
+    }
+    let tx_top = if s.net_auto {
+        let base = if s.net_sync { sync_max } else { tx_max_raw }
+        if base > floor_bps { base * 1.15 } else { floor_bps }
+    } else {
+        12500000.0
+    }
+    (rx_top, tx_top)
+}
+
+// ---- Shared `evotui` Fieldset Notches on Rounded Panel Borders ----
+
+priv fn paint_cpu_legend_fieldset(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut g: terminal.Grid,
+    cpu_id: tui.Id,
+    hs: HostSlot,
+    has_gpu: bool,
+    right: str,
+    pal: evotui.TuiPalette,
+) {
+    let saved = evotui.save_and_widen_clip(mut g)
+    match evotui.find_node_by_id(decl, cpu_id) {
+        .Some(node) => {
+            let area = tui.node_visible_rect(decl, laid, node)
+            if area.w >= 8u16 && area.h >= 2u16 {
+                let row = area.y.to_u64()
+                if evotui.grid_corner_is(g, area.x.to_u64(), row, "╭") {
+                    let left_x = area.x.to_u64() + 2u64
+                    let max_right = area.x.to_u64() + area.w.to_u64() - 2u64
+                    let lower = if has_gpu { "gpu ▼" } else { "sys ▼" }
+                    let legend_w = 2u64 + display_width("total ▲") + display_width(" · ") + display_width(lower) + 2u64
+                    let fits_right = if right.len() > 0u64 {
+                        let right_w = evotui.notch_width("", right)
+                        let right_x = if max_right > right_w { max_right - right_w } else { 0u64 }
+                        right_x > left_x + legend_w + 1u64
+                    } else {
+                        true
+                    }
+                    if left_x + legend_w <= max_right && fits_right {
+                        let border_st = evotui.fieldset_style(cpu_border_color(pal), pal.bg, false)
+                        let space_st = evotui.fieldset_style(pal.bg, pal.bg, false)
+                        let cpu_st = evotui.fieldset_style(evotui.pct_color(pal, hs.sample.cpu.total_pct), pal.bg, true)
+                        let sep_st = evotui.fieldset_style(pal.faint, pal.bg, false)
+                        let lower_st = evotui.fieldset_style(if has_gpu { pal.magenta } else { pal.orange }, pal.bg, true)
+                        evotui.put_scalar_safe(mut g, left_x, row, 0x2510u32, border_st)
+                        let x = left_x + 1u64
+                        evotui.put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
+                        x += 1u64
+                        let _ = terminal.put_str(mut g, x, row, "total ▲", cpu_st)
+                        x += display_width("total ▲")
+                        let _ = terminal.put_str(mut g, x, row, " · ", sep_st)
+                        x += display_width(" · ")
+                        let _ = terminal.put_str(mut g, x, row, lower, lower_st)
+                        x += display_width(lower)
+                        evotui.put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
+                        x += 1u64
+                        evotui.put_scalar_safe(mut g, x, row, 0x250Cu32, border_st)
+                    }
+                }
+            }
+        },
+        .None => {},
+    }
+    evotui.restore_clip(mut g, saved)
+}
+
+/// Layout and exact 1-row hitboxes for the `procs_panel` top-right fieldset notch
+/// (`[/filter] core rev tree [cpu▼]`), shared between painting and mouse hit-testing.
+pub struct ProcTopNotchLayout {
+    pub valid: bool,
+    pub area_x: u64,
+    pub row: u64,
+    pub notch_x: u64,
+    pub notch_w: u64,
+    pub show_filter: bool,
+    pub filter_body: str,
+    pub show_toggles: bool,
+    pub sort_text: str,
+    pub filter_hit: evotui.FieldsetHit,
+    pub core_hit: evotui.FieldsetHit,
+    pub rev_hit: evotui.FieldsetHit,
+    pub tree_hit: evotui.FieldsetHit,
+    pub sort_hit: evotui.FieldsetHit,
+}
+
+pub fn ProcTopNotchLayout.empty() -> ProcTopNotchLayout {
+    ProcTopNotchLayout {
+        valid: false,
+        area_x: 0u64,
+        row: 0u64,
+        notch_x: 0u64,
+        notch_w: 0u64,
+        show_filter: false,
+        filter_body: "",
+        show_toggles: false,
+        sort_text: "",
+        filter_hit: evotui.FieldsetHit.empty(),
+        core_hit: evotui.FieldsetHit.empty(),
+        rev_hit: evotui.FieldsetHit.empty(),
+        tree_hit: evotui.FieldsetHit.empty(),
+        sort_hit: evotui.FieldsetHit.empty(),
+    }
+}
+
+/// Computes the geometry and per-control hitboxes for the `procs_panel` top-right notch.
+pub fn compute_proc_top_notch_layout(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    s: AppState,
+) -> ProcTopNotchLayout {
+    if s.active_host >= s.hosts.len() {
+        return ProcTopNotchLayout.empty()
+    }
+    let node = match evotui.find_keyed_node(decl, "procs_panel") {
+        .Some(n) => n,
+        .None => return ProcTopNotchLayout.empty(),
+    }
+    let safe_host = terminal.sanitize_visible(s.hosts[s.active_host].cfg.label)
+    let left_title = "proc · ${safe_host}"
+    let fl = evotui.compute_border_layout(decl, laid, node, false, "", left_title, "")
+    if !fl.valid {
+        return ProcTopNotchLayout.empty()
+    }
+
+    let left_end = if fl.left_hit.valid { fl.left_hit.x + fl.left_hit.w } else { fl.area_x + 2u64 }
+    if fl.max_right <= left_end + 1u64 {
+        return ProcTopNotchLayout.empty()
+    }
+    let avail = fl.max_right - left_end - 1u64
+
+    let dir = if s.reverse { "▲" } else { "▼" }
+    let sort_text = "[${evotop_model.sort_field_label(s.sort)}${dir}]"
+    let sort_w = display_width(sort_text)
+    // "core rev tree " = 4 + 1 + 3 + 1 + 4 + 1 = 14 cols
+    let toggles_w: u64 = 14u64
+    let filter_body = if s.filter.len() > 0u64 {
+        truncate_utf8(terminal.sanitize_visible(s.filter), 10u64)
+    } else {
+        ""
+    }
+    let has_filter = filter_body.len() > 0u64
+    let filter_w = if has_filter { 1u64 + display_width(filter_body) } else { 0u64 }
+
+    let show_filter = false
+    let show_toggles = false
+    if has_filter && 4u64 + filter_w + 1u64 + toggles_w + sort_w <= avail {
+        show_filter = true
+        show_toggles = true
+    } else if 4u64 + toggles_w + sort_w <= avail {
+        show_toggles = true
+    } else if has_filter && 4u64 + filter_w + 1u64 + sort_w <= avail {
+        show_filter = true
+    } else if 4u64 + sort_w <= avail {
+        // Sort-only notch on narrow panes
+    } else {
+        return ProcTopNotchLayout.empty()
+    }
+
+    let inner_w = (if show_filter { filter_w + 1u64 } else { 0u64 })
+        + (if show_toggles { toggles_w } else { 0u64 })
+        + sort_w
+    let notch_w = 4u64 + inner_w
+    let notch_x = fl.max_right - notch_w
+
+    let cx = notch_x + 2u64
+    let filter_hit = evotui.FieldsetHit.empty()
+    if show_filter {
+        filter_hit = evotui.FieldsetHit { valid: true, x: cx, y: fl.row, w: filter_w }
+        cx += filter_w + 1u64
+    }
+    let core_hit = evotui.FieldsetHit.empty()
+    let rev_hit = evotui.FieldsetHit.empty()
+    let tree_hit = evotui.FieldsetHit.empty()
+    if show_toggles {
+        core_hit = evotui.FieldsetHit { valid: true, x: cx, y: fl.row, w: 4u64 }
+        cx += 5u64
+        rev_hit = evotui.FieldsetHit { valid: true, x: cx, y: fl.row, w: 3u64 }
+        cx += 4u64
+        tree_hit = evotui.FieldsetHit { valid: true, x: cx, y: fl.row, w: 4u64 }
+        cx += 5u64
+    }
+    let sort_hit = evotui.FieldsetHit { valid: true, x: cx, y: fl.row, w: sort_w }
+
+    ProcTopNotchLayout {
+        valid: true,
+        area_x: fl.area_x,
+        row: fl.row,
+        notch_x,
+        notch_w,
+        show_filter,
+        filter_body,
+        show_toggles,
+        sort_text,
+        filter_hit,
+        core_hit,
+        rev_hit,
+        tree_hit,
+        sort_hit,
+    }
+}
+
+priv fn paint_proc_top_right_notch(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut g: terminal.Grid,
+    s: AppState,
+    border_c: tui.Color,
+    pal: evotui.TuiPalette,
+) {
+    let lay = compute_proc_top_notch_layout(decl, laid, s)
+    if !lay.valid {
+        return
+    }
+    let saved = evotui.save_and_widen_clip(mut g)
+    if evotui.grid_corner_is(g, lay.area_x, lay.row, "╭") {
+        let row = lay.row
+        let border_st = evotui.fieldset_style(border_c, pal.bg, false)
+        let space_st = evotui.fieldset_style(pal.bg, pal.bg, false)
+        let active_st = evotui.fieldset_style(pal.accent, pal.bg, true)
+        let inactive_st = evotui.fieldset_style(evotui.muted_text(pal), pal.bg, false)
+        let fg_bold_st = evotui.fieldset_style(pal.fg, pal.bg, true)
+
+        evotui.put_scalar_safe(mut g, lay.notch_x, row, 0x2510u32, border_st)
+        evotui.put_scalar_safe(mut g, lay.notch_x + 1u64, row, 0x0020u32, space_st)
+
+        if lay.show_filter {
+            let _ = terminal.put_str(mut g, lay.filter_hit.x, row, "/", active_st)
+            let _ = terminal.put_str(mut g, lay.filter_hit.x + 1u64, row, lay.filter_body, fg_bold_st)
+            evotui.put_scalar_safe(mut g, lay.filter_hit.x + lay.filter_hit.w, row, 0x0020u32, space_st)
+        }
+        if lay.show_toggles {
+            let _ = terminal.put_str(mut g, lay.core_hit.x, row, "core", if s.per_core { active_st } else { inactive_st })
+            evotui.put_scalar_safe(mut g, lay.core_hit.x + lay.core_hit.w, row, 0x0020u32, space_st)
+            let _ = terminal.put_str(mut g, lay.rev_hit.x, row, "rev", if s.reverse { active_st } else { inactive_st })
+            evotui.put_scalar_safe(mut g, lay.rev_hit.x + lay.rev_hit.w, row, 0x0020u32, space_st)
+            let _ = terminal.put_str(mut g, lay.tree_hit.x, row, "tree", if s.tree { active_st } else { inactive_st })
+            evotui.put_scalar_safe(mut g, lay.tree_hit.x + lay.tree_hit.w, row, 0x0020u32, space_st)
+        }
+        let _ = terminal.put_str(mut g, lay.sort_hit.x, row, lay.sort_text, fg_bold_st)
+
+        let close_space_x = lay.notch_x + lay.notch_w - 2u64
+        evotui.put_scalar_safe(mut g, close_space_x, row, 0x0020u32, space_st)
+        evotui.put_scalar_safe(mut g, close_space_x + 1u64, row, 0x250Cu32, border_st)
+    }
+    evotui.restore_clip(mut g, saved)
+}
+
+priv fn paint_net_bottom_speeds_notch(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut g: terminal.Grid,
+    rx_bps: f64,
+    tx_bps: f64,
+    border_c: tui.Color,
+    pal: evotui.TuiPalette,
+) {
+    let node = match evotui.find_keyed_node(decl, "net_panel") {
+        .Some(n) => n,
+        .None => return,
+    }
+    let saved = evotui.save_and_widen_clip(mut g)
+    let area = tui.node_visible_rect(decl, laid, node)
+    if area.w >= 8u16 && area.h >= 2u16 {
+        let area_x = area.x.to_u64()
+        let row = area.y.to_u64() + area.h.to_u64() - 1u64
+        if evotui.grid_corner_is(g, area_x, row, "╰") {
+            let left_x = area_x + 2u64
+            let max_right = area_x + area.w.to_u64() - 2u64
+            let avail = if max_right > left_x + 1u64 { max_right - left_x - 1u64 } else { 0u64 }
+
+            let dn_full = "▼ ${evotop_model.format_rate_iec(rx_bps)}"
+            let up_full = "▲ ${evotop_model.format_rate_iec(tx_bps)}"
+            let sep = " · "
+            let sep_w = display_width(sep)
+            let full_w = 4u64 + display_width(dn_full) + sep_w + display_width(up_full)
+
+            let dn_s = dn_full
+            let up_s = up_full
+            let notch_w = full_w
+            let ok = full_w <= avail
+            if !ok {
+                let dn_cmp = "▼ ${evotop_model.format_rate_compact(rx_bps)}"
+                let up_cmp = "▲ ${evotop_model.format_rate_compact(tx_bps)}"
+                let cmp_w = 4u64 + display_width(dn_cmp) + sep_w + display_width(up_cmp)
+                if cmp_w <= avail {
+                    dn_s = dn_cmp
+                    up_s = up_cmp
+                    notch_w = cmp_w
+                    ok = true
+                }
+            }
+
+            if ok && max_right >= notch_w {
+                let rx = max_right - notch_w
+                let border_st = evotui.fieldset_style(border_c, pal.bg, false)
+                let space_st = evotui.fieldset_style(pal.bg, pal.bg, false)
+                let dn_st = evotui.fieldset_style(pal.cyan, pal.bg, true)
+                let sep_st = evotui.fieldset_style(pal.faint, pal.bg, false)
+                let up_st = evotui.fieldset_style(pal.orange, pal.bg, true)
+
+                evotui.put_scalar_safe(mut g, rx, row, 0x2518u32, border_st)
+                let x = rx + 1u64
+                evotui.put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
+                x += 1u64
+                let _ = terminal.put_str(mut g, x, row, dn_s, dn_st)
+                x += display_width(dn_s)
+                let _ = terminal.put_str(mut g, x, row, sep, sep_st)
+                x += sep_w
+                let _ = terminal.put_str(mut g, x, row, up_s, up_st)
+                x += display_width(up_s)
+                evotui.put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
+                x += 1u64
+                evotui.put_scalar_safe(mut g, x, row, 0x2514u32, border_st)
+            }
+        }
+    }
+    evotui.restore_clip(mut g, saved)
+}
+
+priv fn proc_range_text(s: AppState) -> str {
+    let total_rows = if !s.procs_dirty { s.cached_procs.len() } else { active_proc_rows(s).len() }
+    if total_rows == 0u64 {
+        return "0"
+    }
+    let page = if s.proc_page_size > 0u64 { s.proc_page_size } else { 1u64 }
+    let start = if s.proc_scroll < total_rows { s.proc_scroll } else { 0u64 }
+    let end = if start + page < total_rows { start + page } else { total_rows }
+    "${start + 1u64}-${end}/${total_rows}"
+}
+
+/// Returns the `Msg` when a left-click lands on an interactive fieldset border notch
+/// (`procs_panel` top-right controls `[/filter] core rev tree [sort]` or bottom-left `? help`).
+pub fn hit_fieldset_msg(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    s: AppState,
+    col: i16,
+    row: i16,
+) -> Option<Msg> {
+    if s.modal != ModalKind.None {
+        return .None
+    }
+    let lay = compute_proc_top_notch_layout(decl, laid, s)
+    if lay.valid {
+        if lay.filter_hit.contains_i16(col, row) {
+            return .Some(Msg.FocusFilter)
+        }
+        if lay.core_hit.contains_i16(col, row) {
+            return .Some(Msg.TogglePerCore)
+        }
+        if lay.rev_hit.contains_i16(col, row) {
+            return .Some(Msg.ToggleReverse)
+        }
+        if lay.tree_hit.contains_i16(col, row) {
+            return .Some(Msg.ToggleTree)
+        }
+        if lay.sort_hit.contains_i16(col, row) {
+            return .Some(Msg.CycleSort { delta: 1 })
+        }
+    }
+    if evotui.help_notch_hit(decl, laid, "procs_panel").contains_i16(col, row) {
+        return .Some(Msg.ToggleHelp)
+    }
+    .None
+}
+
+/// Stamps canonical `evotui` fieldset labels onto every keyed evotop panel after layout
+/// with built-in `grid.clip` safety (never clipped when only 1 canvas is mounted).
+pub fn paint_evotop_fieldsets(decl: tui.engine.Decl, laid: tui.engine.Laid, mut grid: terminal.Grid, s: AppState) {
+    let pal = s.pal
+    let root_id = tui.Id.root().child("root")
+    let fleet_id = root_id.child("fleet_strip")
+
+    let hi: u64 = 0u64
+    while hi < s.hosts.len() {
+        let hs = s.hosts[hi]
+        let active = s.active_host == hi
+        let border_c = evotui.border_color(pal, pal.accent, active)
+        let title_c = evotui.title_color(pal, pal.accent, active)
+        let safe_lbl = terminal.sanitize_visible(hs.cfg.label)
+        let _ = evotui.paint_top_notch_id(
+            decl,
+            laid,
+            mut grid,
+            fleet_id.child("hcard_${hi}"),
+            evotui.superscript_digit(hi + 1u64),
+            truncate_utf8(safe_lbl, 12u64),
+            "",
+            border_c,
+            title_c,
+            pal.urgent,
+            pal.muted,
+            pal.bg,
+        )
+        hi += 1u64
+    }
+
+    if s.active_host >= s.hosts.len() {
+        return
+    }
+    let hs = s.hosts[s.active_host]
+    let safe_host = terminal.sanitize_visible(hs.cfg.label)
+    let has_gpu = hs.sample.gpu.is_some() && s.show_gpu
+    let fghz = evotop_model.format_freq_ghz(hs.sample.cpu.freq_mhz)
+    let cpu_right = if fghz.len() > 0u64 {
+        "${safe_host} · ${fghz}"
+    } else {
+        safe_host.clone()
+    }
+    let cpu_load = "Load ${evotop_model.format_2dp(hs.sample.load1)} ${evotop_model.format_2dp(hs.sample.load5)} ${evotop_model.format_2dp(hs.sample.load15)}"
+    let cpu_id = root_id.child("cpu_band")
+    let cpu_bc = cpu_border_color(pal)
+    let _ = evotui.paint_top_notch_id(
+        decl, laid, mut grid, cpu_id, "", "", cpu_right,
+        cpu_bc, pal.green, pal.urgent, pal.muted, pal.bg,
+    )
+    paint_cpu_legend_fieldset(decl, laid, mut grid, cpu_id, hs, has_gpu, cpu_right, pal)
+    let _ = evotui.paint_right_notch(
+        decl, laid, mut grid, "cpu_band", true, cpu_load,
+        cpu_bc, pal.muted, pal.bg,
+    )
+
+    let mem_bc = mem_border_color(pal)
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "mem_panel", "", "mem", "",
+        mem_bc, pal.yellow, pal.urgent, pal.fg, pal.bg,
+    )
+    let disks_bc = disks_border_color(pal)
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "disks_panel", "", "disks", "",
+        disks_bc, pal.orange, pal.urgent, pal.muted, pal.bg,
+    )
+
+    let nidx = evotop_model.select_net_index(hs.sample.nets.view_of(), hs.net_iface)
+    let has_net = nidx < hs.sample.nets.len()
+    let ifc_name = if has_net { terminal.sanitize_visible(hs.sample.nets[nidx].iface) } else { "none" }
+    let rx_bps = if has_net { hs.sample.nets[nidx].rx_bps } else { 0.0 }
+    let tx_bps = if has_net { hs.sample.nets[nidx].tx_bps } else { 0.0 }
+    let rx_tot = if has_net { hs.sample.nets[nidx].rx_total_bytes } else { 0u64 }
+    let tx_tot = if has_net { hs.sample.nets[nidx].tx_total_bytes } else { 0u64 }
+    let net_tot = if has_net && (rx_tot > 0u64 || tx_tot > 0u64) {
+        "Σ ${evotop_model.format_bytes_compact(rx_tot)}/${evotop_model.format_bytes_compact(tx_tot)}"
+    } else {
+        ""
+    }
+    let net_bc = net_border_color(pal)
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "net_panel", "", "net · ${truncate_utf8(ifc_name, 12u64)}", net_tot,
+        net_bc, pal.urgent, pal.urgent, pal.muted, pal.bg,
+    )
+    paint_net_bottom_speeds_notch(decl, laid, mut grid, rx_bps, tx_bps, net_bc, pal)
+
+    let proc_bc = proc_border_color(pal, s.filter_focused)
+    let proc_title_c = evotui.title_color(pal, pal.magenta, s.filter_focused)
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "procs_panel", "", "proc · ${safe_host}", "",
+        proc_bc, proc_title_c, pal.urgent, pal.muted, pal.bg,
+    )
+    paint_proc_top_right_notch(decl, laid, mut grid, s, proc_bc, pal)
+    let proc_range = proc_range_text(s)
+    let _ = evotui.paint_help_notch(decl, laid, mut grid, "procs_panel", proc_range, proc_bc, pal)
+}
+
+// ---- Master canvas painter invoked via `rt.render_with_canvas` ----
+
+/// Paints all registered chart canvases (`CANVAS_CPU`, `CANVAS_NET`, `CANVAS_FLEET_BASE + host_idx`)
+/// directly into `grid` using post-layout rects from `(decl, laid)`.
+pub fn paint_all_canvases(decl: tui.engine.Decl, laid: tui.engine.Laid, mut grid: terminal.Grid, s: AppState) {
+    let pal = s.pal
+    tui.paint_each_canvas(decl, laid, mut grid) { slot, area, mut g =>
+        if area.w == 0u16 || area.h == 0u16 {
+            return
+        }
+        let tag = slot.tag
+
+        if tag == CANVAS_CPU {
+            if s.active_host >= s.hosts.len() { return }
+            let hs = s.hosts[s.active_host]
+            let has_gpu = hs.sample.gpu.is_some() && s.show_gpu
+            let cpu_col = evotui.pct_color(pal, hs.sample.cpu.total_pct)
+            let lo_col = if has_gpu { pal.magenta } else { pal.orange }
+            let split_r: f64 = if has_gpu { 0.60 } else { 0.68 }
+            paint_split_area(
+                mut g,
+                area,
+                hs.history.cpu_total,
+                hs.history.cpu_lower,
+                hs.history.cap,
+                100.0,
+                100.0,
+                cpu_col,
+                lo_col,
+                pal.bg,
+                pal.border,
+                split_r,
+                .Some(pal),
+            )
+            return
+        }
+
+        if tag == CANVAS_NET {
+            if s.active_host >= s.hosts.len() { return }
+            let hs = s.hosts[s.active_host]
+            let (rx_top, tx_top) = compute_net_scale(s, hs)
+            paint_split_area(
+                mut g,
+                area,
+                hs.history.net_rx,
+                hs.history.net_tx,
+                hs.history.cap,
+                rx_top,
+                tx_top,
+                pal.cyan,
+                pal.orange,
+                pal.bg,
+                pal.border,
+                0.50,
+                .None,
+            )
+            return
+        }
+
+        if tag >= CANVAS_FLEET_BASE {
+            let idx = (tag - CANVAS_FLEET_BASE).to_u64()
+            if idx >= s.hosts.len() { return }
+            let hs = s.hosts[idx]
+            let card_bg = pal.bg
+            let col = if hs.status.is_online() {
+                evotui.pct_color(pal, hs.sample.cpu.total_pct)
+            } else {
+                pal.faint
+            }
+            let base_c = evotui.mix_color(card_bg, pal.border, 0.55)
+            paint_sparkline(mut g, area, hs.history.cpu_total, hs.history.cap, 100.0, col, card_bg, base_c)
+        }
+    }
+    paint_evotop_fieldsets(decl, laid, mut grid, s)
+}
+
+// ---- Unicode segmented meter bar & inline text sparkline helpers ----
+
+/// Emits a styled two-tone Unicode meter bar with explicit background color.
+pub fn draw_meter_bar_bg<Msg>(
+    mut v: tui.View<Msg>,
+    pct: f64,
+    width: u64,
+    fill_col: tui.Color,
+    track_col: tui.Color,
+    bg: tui.Color,
+) {
+    evotui.draw_meter_bar<Msg>(mut v, pct, width, fill_col, track_col, bg)
+}
+
+/// Compact 1-line Unicode vertical block sparkline (`▁▂▃▄▅▆▇█`) of cell width `width`.
+pub fn sparkline_str(values: Vec<f64>, width: u64, max_val: f64) -> str {
+    if width == 0u64 { return "" }
+    let n = values.len()
+    let b = std.text.Builder.with_capacity(width * 3u64)
+    if n == 0u64 {
+        let i: u64 = 0u64
+        while i < width {
+            b.push_str("▁")
+            i += 1u64
+        }
+        return b.finish()
+    }
+    let pad = if n < width { width - n } else { 0u64 }
+    let p: u64 = 0u64
+    while p < pad {
+        b.push_str("▁")
+        p += 1u64
+    }
+    let active = width - pad
+    let i: u64 = 0u64
+    while i < active {
+        let s0 = if n > active { (i * n) / active } else { i }
+        let s1_raw = if n > active { ((i + 1u64) * n) / active } else { i + 1u64 }
+        let s1 = if s1_raw <= s0 { s0 + 1u64 } else if s1_raw > n { n } else { s1_raw }
+        let peak: f64 = 0.0
+        let j = s0
+        while j < s1 {
+            let r = clamp_ratio(values[j], max_val)
+            if r > peak { peak = r }
+            j += 1u64
+        }
+        let lvl = (peak * 7.0 + 0.5).to_u64()
+        if lvl == 0u64 { b.push_str("▁") }
+        else if lvl == 1u64 { b.push_str("▂") }
+        else if lvl == 2u64 { b.push_str("▃") }
+        else if lvl == 3u64 { b.push_str("▄") }
+        else if lvl == 4u64 { b.push_str("▅") }
+        else if lvl == 5u64 { b.push_str("▆") }
+        else if lvl == 6u64 { b.push_str("▇") }
+        else { b.push_str("█") }
+        i += 1u64
+    }
+    b.finish()
+}

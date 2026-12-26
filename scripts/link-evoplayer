@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Symlink evoplayer into evoshell source tree.
+# Symlink headless evoplayer repo into evoshell source tree and run its installer.
 set -euo pipefail
 
-EVOPLAYER_ROOT="${EVOPLAYER_ROOT:-${HOME}/Projects/evoplayer}"
+EVOPLAYER_REPO="${EVOPLAYER_REPO:-${HOME}/Projects/evoplayer}"
 EVOSHELL_ROOT="${EVOSHELL_ROOT:-${HOME}/Projects/evoshell/evoshell}"
 VENDOR_LINK="${EVOSHELL_ROOT}/vendor/evoplayer"
 
-if [[ ! -f "${EVOPLAYER_ROOT}/scripts/install" ]]; then
-  echo "WARNING: evoplayer repo missing at ${EVOPLAYER_ROOT}; clone it before using the player" >&2
+if [[ ! -f "${EVOPLAYER_REPO}/scripts/install" ]]; then
+  echo "WARNING: evoplayer repo missing at ${EVOPLAYER_REPO}; clone it before using the player" >&2
   exit 0
 fi
 
 export EVOSHELL_ROOT
 mkdir -p "${EVOSHELL_ROOT}/vendor"
-ln -sfn "${EVOPLAYER_ROOT}" "${VENDOR_LINK}"
-EVOSHELL_ROOT="${EVOSHELL_ROOT}" bash "${EVOPLAYER_ROOT}/scripts/install"
+ln -sfn "${EVOPLAYER_REPO}" "${VENDOR_LINK}"
+EVOSHELL_ROOT="${EVOSHELL_ROOT}" bash "${EVOPLAYER_REPO}/scripts/install"
 
-echo "linked evoplayer from ${EVOPLAYER_ROOT} into ${EVOSHELL_ROOT}/vendor"
+echo "linked evoplayer from ${EVOPLAYER_REPO} into ${EVOSHELL_ROOT}/vendor"

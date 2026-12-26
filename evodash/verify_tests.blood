@@ -5,7 +5,7 @@ priv fn test_caps() -> terminal.Caps {
 }
 
 priv fn sample_populated_state() -> DashTuiState {
-    let s = empty_state(default_dash_palette())
+    let s = empty_state(evotui.default_palette())
     s.monitor_url = "https://monitor.example.test"
     s.status_text = "live"
     s.now_ns = 1798160400000000000
@@ -143,7 +143,7 @@ priv fn sample_populated_state() -> DashTuiState {
 priv fn render_snapshot(s: DashTuiState, cols: u16, rows: u16) -> str {
     let cfg = tui.RunConfig { title: "evodash" }
     let rt = tui.Runtime.new<Msg>(cols, rows, ui.tokens.Theme.Dark, test_caps(), cfg)
-    rt.set_theme(palette_to_tui_theme(s.pal))
+    rt.set_theme(evotui.to_tui_theme(s.pal, test_caps().color))
     let _ = rt.render_with_canvas(1000u64, { mut v =>
         draw_dash(s, mut v)
     }, { d, l, mut g =>
@@ -174,28 +174,28 @@ priv fn has_braille(text: str) -> bool {
 }
 
 test "braille dot bit mapping matches Unicode Braille standard" {
-    assert(braille_dot_bit(0u64, 0u64) == 0x01u8)
-    assert(braille_dot_bit(0u64, 1u64) == 0x02u8)
-    assert(braille_dot_bit(0u64, 2u64) == 0x04u8)
-    assert(braille_dot_bit(0u64, 3u64) == 0x40u8)
-    assert(braille_dot_bit(1u64, 0u64) == 0x08u8)
-    assert(braille_dot_bit(1u64, 1u64) == 0x10u8)
-    assert(braille_dot_bit(1u64, 2u64) == 0x20u8)
-    assert(braille_dot_bit(1u64, 3u64) == 0x80u8)
+    assert(evotui.braille_dot_bit(0u64, 0u64) == 0x01u8)
+    assert(evotui.braille_dot_bit(0u64, 1u64) == 0x02u8)
+    assert(evotui.braille_dot_bit(0u64, 2u64) == 0x04u8)
+    assert(evotui.braille_dot_bit(0u64, 3u64) == 0x40u8)
+    assert(evotui.braille_dot_bit(1u64, 0u64) == 0x08u8)
+    assert(evotui.braille_dot_bit(1u64, 1u64) == 0x10u8)
+    assert(evotui.braille_dot_bit(1u64, 2u64) == 0x20u8)
+    assert(evotui.braille_dot_bit(1u64, 3u64) == 0x80u8)
     assert(terminal.braille_char(0x01u8) == 0x2801u32)
     assert(terminal.braille_char(0xffu8) == 0x28ffu32)
 }
 
-test "quota_bar_seg_parts renders exact segment counts across 0..100%" {
-    let (f0, e0) = quota_bar_seg_parts(0, 10u64)
+test "meter_bar_seg renders exact segment counts across 0..100%" {
+    let (f0, e0) = evotui.meter_bar_seg(0.0, 10u64)
     assert("${f0}${e0}" == "▫▫▫▫▫▫▫▫▫▫")
-    let (f50, e50) = quota_bar_seg_parts(50, 10u64)
+    let (f50, e50) = evotui.meter_bar_seg(50.0, 10u64)
     assert("${f50}${e50}" == "▪▪▪▪▪▫▫▫▫▫")
-    let (f100, e100) = quota_bar_seg_parts(100, 10u64)
+    let (f100, e100) = evotui.meter_bar_seg(100.0, 10u64)
     assert("${f100}${e100}" == "▪▪▪▪▪▪▪▪▪▪")
-    let (f_neg, e_neg) = quota_bar_seg_parts(-5, 8u64)
+    let (f_neg, e_neg) = evotui.meter_bar_seg(-5.0, 8u64)
     assert("${f_neg}${e_neg}" == "▫▫▫▫▫▫▫▫")
-    let (f_over, e_over) = quota_bar_seg_parts(150, 4u64)
+    let (f_over, e_over) = evotui.meter_bar_seg(150.0, 4u64)
     assert("${f_over}${e_over}" == "▪▪▪▪")
 }
 
@@ -311,7 +311,7 @@ test "compact 90x35 layout renders scrollable stack cleanly" {
 }
 
 test "empty and missing caches render cleanly in wide and compact layouts with zero panics" {
-    let s = empty_state(default_dash_palette())
+    let s = empty_state(evotui.default_palette())
     let wide_txt = render_snapshot(s, 180u16, 50u16)
     assert(wide_txt.contains("stores"))
     assert(wide_txt.contains("Apps"))
@@ -342,11 +342,12 @@ test "solo store mode shows minus notch, hides other store, and renders second r
     assert(!txt.contains("IN 34 orders"))
     assert(txt.contains("³"))
     assert(txt.contains("Apps"))
-    assert(txt.contains("Scraping"))
     assert(txt.contains("⁴"))
+    assert(txt.contains("Scraping"))
+    assert(txt.contains("⁵"))
     assert(txt.contains("AI"))
     assert(txt.contains("14.8M tokens"))
-    assert(txt.contains("⁵"))
+    assert(txt.contains("⁶"))
     assert(txt.contains("Cloudflare"))
     assert(txt.contains("942,180 reqs"))
     assert(has_braille(txt))
@@ -381,9 +382,9 @@ test "solo store mode shows minus notch, hides other store, and renders second r
     let solo_1c_med = render_snapshot(s, 122u16, 36u16)
     assert(solo_1c_med.contains("¹") && solo_1c_med.contains("TGS 78 orders") && solo_1c_med.contains("−"))
     assert(solo_1c_med.contains("³") && solo_1c_med.contains("Apps"))
-    assert(solo_1c_med.contains("Scraping"))
-    assert(solo_1c_med.contains("⁴") && solo_1c_med.contains("AI"))
-    assert(solo_1c_med.contains("⁵") && solo_1c_med.contains("Cloudflare"))
+    assert(solo_1c_med.contains("⁴") && solo_1c_med.contains("Scraping"))
+    assert(solo_1c_med.contains("⁵") && solo_1c_med.contains("AI"))
+    assert(solo_1c_med.contains("⁶") && solo_1c_med.contains("Cloudflare"))
     assert(has_braille(solo_1c_med))
 
     let solo_1c_wide = render_snapshot(s, 180u16, 50u16)
@@ -397,9 +398,27 @@ test "apply_ui_msg and key_to_msg drive focus, solo store, scroll, and quit" {
     assert(s.focused_section == SECTION_STORE_0)
     assert(apply_ui_msg(mut s, Msg.FocusNext) is tui.Action.Redraw)
     assert(s.focused_section == SECTION_STORE_1)
+    assert(apply_ui_msg(mut s, Msg.FocusSection { idx: SECTION_APPS }) is tui.Action.Redraw)
+    assert(s.focused_section == SECTION_APPS)
+    assert(focused_section_url(s) == "https://monitor.example.test/apps")
+    assert(apply_ui_msg(mut s, Msg.FocusSection { idx: SECTION_SCRAPING }) is tui.Action.Redraw)
+    assert(s.focused_section == SECTION_SCRAPING)
+    assert(focused_section_url(s) == "https://monitor.example.test/scraping")
+    assert(apply_ui_msg(mut s, Msg.FocusSection { idx: SECTION_AI }) is tui.Action.Redraw)
+    assert(s.focused_section == SECTION_AI)
+    assert(focused_section_url(s) == "https://gemini.google.com/u/1/usage")
     assert(apply_ui_msg(mut s, Msg.FocusSection { idx: SECTION_CLOUDFLARE }) is tui.Action.Redraw)
     assert(s.focused_section == SECTION_CLOUDFLARE)
     assert(focused_section_url(s) == "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/home")
+
+    // Keys 1..6 map to sections 0..5 (¹TGS, ²IN, ³Apps, ⁴Scraping, ⁵AI, ⁶Cloudflare)
+    assert(key_to_msg(49u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.FocusSection { idx: 0u8 }))
+    assert(key_to_msg(50u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.FocusSection { idx: 1u8 }))
+    assert(key_to_msg(51u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.FocusSection { idx: 2u8 }))
+    assert(key_to_msg(52u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.FocusSection { idx: 3u8 }))
+    assert(key_to_msg(53u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.FocusSection { idx: 4u8 }))
+    assert(key_to_msg(54u32, 0u8, terminal.KEY_PRESS, s) is .Some(Msg.FocusSection { idx: 5u8 }))
+    assert(key_to_msg(55u32, 0u8, terminal.KEY_PRESS, s) is .None)
 
     assert(apply_ui_msg(mut s, Msg.ToggleStoreSolo { idx: 0u8 }) is tui.Action.Redraw)
     assert(s.solo_store == 0u8)
@@ -411,7 +430,11 @@ test "apply_ui_msg and key_to_msg drive focus, solo store, scroll, and quit" {
     assert(apply_ui_msg(mut s, Msg.ToggleStoreSolo { idx: 0u8 }) is tui.Action.Redraw)
     assert(s.focused_section == SECTION_STORE_0)
     assert(apply_ui_msg(mut s, Msg.FocusNext) is tui.Action.Redraw)
-    assert(s.focused_section == SECTION_MONITOR)
+    assert(s.focused_section == SECTION_APPS)
+    assert(apply_ui_msg(mut s, Msg.FocusNext) is tui.Action.Redraw)
+    assert(s.focused_section == SECTION_SCRAPING)
+    assert(apply_ui_msg(mut s, Msg.FocusPrev) is tui.Action.Redraw)
+    assert(s.focused_section == SECTION_APPS)
     assert(apply_ui_msg(mut s, Msg.FocusPrev) is tui.Action.Redraw)
     assert(s.focused_section == SECTION_STORE_0)
     assert(apply_ui_msg(mut s, Msg.ToggleStoreSolo { idx: 0u8 }) is tui.Action.Redraw)
@@ -437,7 +460,7 @@ test "clickable KPI cards register OpenUrl and store headers do not toggle solo"
     let s = sample_populated_state()
     let cfg = tui.RunConfig { title: "evodash" }
     let rt = tui.Runtime.new<Msg>(180u16, 50u16, ui.tokens.Theme.Dark, test_caps(), cfg)
-    rt.set_theme(palette_to_tui_theme(s.pal))
+    rt.set_theme(evotui.to_tui_theme(s.pal, test_caps().color))
     let _ = rt.render_with_canvas(1000u64, { mut v =>
         draw_dash(s, mut v)
     }, { d, l, mut g =>
@@ -533,14 +556,14 @@ test "clickable KPI cards register OpenUrl and store headers do not toggle solo"
 }
 
 test "btop-style section border colors are distinct per section and brighten on focus" {
-    let pal = default_dash_palette()
-    let s0 = section_border_color(store_accent(pal, 0u64), false, pal)
-    let s1 = section_border_color(store_accent(pal, 1u64), false, pal)
-    let apps = section_border_color(apps_border_hue(pal), false, pal)
-    let scrap = section_border_color(scraping_border_hue(pal), false, pal)
-    let ai = section_border_color(ai_border_hue(pal), false, pal)
-    let cf = section_border_color(cf_border_hue(pal), false, pal)
-    let ai_focus = section_border_color(ai_border_hue(pal), true, pal)
+    let pal = evotui.default_palette()
+    let s0 = evotui.border_color(pal, evotui.store_accent(pal, 0u64), false)
+    let s1 = evotui.border_color(pal, evotui.store_accent(pal, 1u64), false)
+    let apps = evotui.border_color(pal, apps_border_hue(pal), false)
+    let scrap = evotui.border_color(pal, scraping_border_hue(pal), false)
+    let ai = evotui.border_color(pal, ai_border_hue(pal), false)
+    let cf = evotui.border_color(pal, cf_border_hue(pal), false)
+    let ai_focus = evotui.border_color(pal, ai_border_hue(pal), true)
 
     assert(s0 != s1)
     assert(s1 != apps)
@@ -550,24 +573,60 @@ test "btop-style section border colors are distinct per section and brighten on 
     assert(ai != ai_focus)
 }
 
-test "store revenue chart scales to current 7d bars cleanly" {
+test "store revenue chart renders 30 daily bars crisply with 3 evenly spaced ordinal dates" {
     let s = sample_populated_state()
-    let txt = render_snapshot(s, 122u16, 32u16)
-    assert(txt.contains("£6k"))
-    assert(has_braille(txt))
+    let bars30: Vec<ChartPoint> = []
+    // Nov 27..30 (4 days) + Dec 1..26 (26 days) = 30 days
+    let d: i64 = 27
+    while d <= 30 {
+        bars30.push(ChartPoint { date: "2026-11-${d}", value: (3000 + (d - 26) * 400).to_f64() })
+        d += 1
+    }
+    let dec: i64 = 1
+    while dec <= 26 {
+        let ds = if dec < 10 { "0${dec}" } else { "${dec}" }
+        bars30.push(ChartPoint { date: "2026-12-${ds}", value: (2500 + (dec % 7) * 550).to_f64() })
+        dec += 1
+    }
+    assert(bars30.len() == 30u64)
+    s.shopify.stores[0].bars = bars30.clone()
+    s.shopify.stores[1].bars = bars30
+
+    let txt_med = render_snapshot(s, 122u16, 32u16)
+    assert(txt_med.contains("£8k"))
+    assert(txt_med.contains("27th"))
+    assert(txt_med.contains("11th"))
+    assert(txt_med.contains("26th"))
+    assert(has_braille(txt_med))
+
+    let txt_wide = render_snapshot(s, 180u16, 50u16)
+    assert(txt_wide.contains("27th"))
+    assert(txt_wide.contains("11th"))
+    assert(txt_wide.contains("26th"))
+    assert(txt_wide.contains("? help"))
+    assert(has_braille(txt_wide))
+
+    let txt_compact = render_snapshot(s, 72u16, 30u16)
+    assert(txt_compact.contains("27th"))
+    assert(txt_compact.contains("26th"))
+    assert(has_braille(txt_compact))
+
+    // Kitty Shift+/ (?) opens help modal
+    assert(key_to_msg(47u32, terminal.MOD_SHIFT, terminal.KEY_PRESS, s) is .Some(Msg.ToggleHelp))
 }
 
 @budget(max_heap_allocs: 0)
-priv fn zero_alloc_hot_leaves_check(pal: DashPalette) -> bool {
-    let b = braille_dot_bit(1u64, 3u64)
-    let c1 = store_accent(pal, 2u64)
-    let c2 = quota_bar_color(10, pal.green, pal)
+priv fn zero_alloc_hot_leaves_check(pal: evotui.TuiPalette) -> bool {
+    let b = evotui.braille_dot_bit(1u64, 3u64)
+    let c1 = evotui.store_accent(pal, 2u64)
+    let u = quota_used_pct(88)
+    let c2 = quota_bar_color(90, pal.green, pal)
     let c3 = tone_color(1i8, pal)
-    b == 0x80u8 && c1 == pal.cyan && c2 == pal.urgent && c3 == pal.green
+    b == 0x80u8 && c1 == pal.cyan && u == 12 && c2 == pal.urgent && c3 == pal.green
 }
 
 test "zero-alloc pure leaves, typed JSON decoding, hex account_id, scroll clamp, and scrolled fieldset hitboxes" {
-    let pal = default_dash_palette()
+    let pal = evotui.default_palette()
     assert(zero_alloc_hot_leaves_check(pal))
 
     // Hex-validated account_id rejects invalid strings and falls back safely.
@@ -603,6 +662,7 @@ test "zero-alloc pure leaves, typed JSON decoding, hex account_id, scroll clamp,
     s.help_open = true
     let help_txt = render_snapshot(s, 122u16, 36u16)
     assert(help_txt.contains("Keyboard & Mouse Shortcuts"))
+    assert(help_txt.contains("1-6 / Tab"))
     s.help_open = false
 
     // Real ScrollBy clamping against active Scroll slots (0 on 180x50, bounded on 90x35).
@@ -648,9 +708,9 @@ test "format_ordinal_day handles English ordinal suffixes and Braille flat bar e
     // Verify a flat half-cell bar (bottom 2 subpixel rows) paints U+28E4 ('⣤'), never a permuted zigzag.
     let g = terminal.new_grid(4u64, 1u64)
     let st = terminal.style_fg_bg(tui.Color.default().to_term(), tui.Color.default().to_term())
-    let bottom2: u8 = braille_dot_bit(0u64, 2u64) | braille_dot_bit(1u64, 2u64) | braille_dot_bit(0u64, 3u64) | braille_dot_bit(1u64, 3u64)
+    let bottom2: u8 = evotui.braille_dot_bit(0u64, 2u64) | evotui.braille_dot_bit(1u64, 2u64) | evotui.braille_dot_bit(0u64, 3u64) | evotui.braille_dot_bit(1u64, 3u64)
     assert(bottom2 == 0xE4u8)
-    put_braille_safe(mut g, 0u64, 0u64, bottom2, st)
+    evotui.put_braille_mask(mut g, 0u64, 0u64, bottom2, st)
     assert(terminal.cell_text(g, 0u64, 0u64) == "⣤")
 
     // Verify Cloudflare chart paints Braille area + overlaid total + baseline + 3 ordinal X-axis dates.
@@ -671,4 +731,132 @@ test "format_ordinal_day handles English ordinal suffixes and Braille flat bar e
     assert(cf_txt.contains("22nd"))
     assert(cf_txt.contains("25th"))
     assert(has_braille(cf_txt))
+}
+
+priv fn count_char_in_str(haystack: str, needle: str) -> u64 {
+    let nl = needle.len()
+    if nl == 0u64 || haystack.len() < nl {
+        return 0u64
+    }
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i + nl <= haystack.len() {
+        let matched = true
+        for j in 0u64..nl {
+            if haystack.byte(i + j) != needle.byte(j) {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            count += 1u64
+            i += nl
+        } else {
+            i += 1u64
+        }
+    }
+    count
+}
+
+priv fn find_grid_row_containing(g: terminal.Grid, needle: str) -> str {
+    for y in 0u64..g.rows {
+        let sb = std.text.Builder.new()
+        for x in 0u64..g.cols {
+            sb.push_str(terminal.cell_text(g, x, y))
+        }
+        let line = sb.finish()
+        if line.contains(needle) {
+            return line
+        }
+    }
+    ""
+}
+
+priv fn render_grid(s: DashTuiState, cols: u16, rows: u16) -> terminal.Grid {
+    let cfg = tui.RunConfig { title: "evodash" }
+    let rt = tui.Runtime.new<Msg>(cols, rows, ui.tokens.Theme.Dark, test_caps(), cfg)
+    rt.set_theme(evotui.to_tui_theme(s.pal, test_caps().color))
+    let _ = rt.render_with_canvas(1000u64, { mut v =>
+        draw_dash(s, mut v)
+    }, { d, l, mut g =>
+        paint_dash_canvases(d, l, mut g, s)
+    })
+    assert(tui.lint_layout(rt.view.decl, rt.laid).len() == 0u64)
+    assert(tui.audit_frame(rt.view.decl, rt.laid, rt.grid).len() == 0u64)
+    assert(tui.audit_focus(rt).len() == 0u64)
+    rt.grid
+}
+
+test "AI quota bars fill left-to-right by % used with high-usage warning thresholds and unchanged reset timers" {
+    let pal = evotui.default_palette()
+
+    // 1. quota_used_pct conversion and clamping
+    assert(quota_used_pct(88) == 12)
+    assert(quota_used_pct(22) == 78)
+    assert(quota_used_pct(100) == 0)
+    assert(quota_used_pct(0) == 100)
+    assert(quota_used_pct(125) == 0)
+    assert(quota_used_pct(-1) == -1)
+
+    // 2. Color thresholds trigger at high usage, not low usage
+    assert(quota_bar_color(-1, pal.green, pal) == pal.muted)
+    assert(quota_bar_color(0, pal.green, pal) == pal.green)
+    assert(quota_bar_color(12, pal.green, pal) == pal.green)
+    assert(quota_bar_color(64, pal.blue, pal) == pal.blue)
+    assert(quota_bar_color(65, pal.blue, pal) == pal.yellow)
+    assert(quota_bar_color(78, pal.magenta, pal) == pal.yellow)
+    assert(quota_bar_color(84, pal.magenta, pal) == pal.yellow)
+    assert(quota_bar_color(85, pal.cyan, pal) == pal.urgent)
+    assert(quota_bar_color(90, pal.green, pal) == pal.urgent)
+    assert(quota_bar_color(100, pal.green, pal) == pal.urgent)
+
+    // 3. Rendered AI panel flips remaining -> used for bars and labels while preserving reset timers
+    let s = sample_populated_state()
+    // Base now_ns = 2026-12-25T01:00:00Z (1798160400s)
+    s.now_ns = 1798160400000000000
+    s.usage = UsageSnapshot {
+        ok: true,
+        tokens_total: 14800000,
+        cursor_left_pct: 88,                          // 12% used (healthy green)
+        grok_days_left: 5,
+        usage_period_end: "",
+        gemini_week_pct: 22,                          // 78% used (warn yellow)
+        gemini_week_reset: "2026-12-26T01:00:00Z",    // 1d left
+        gemini_5h_pct: 100,                           // 0% used (healthy cyan)
+        gemini_5h_reset: "2026-12-25T03:56:00Z",      // 2h 56m
+        claude_week_pct: 10,                          // 90% used (urgent red)
+        claude_week_reset: "2026-12-31T01:00:00Z",    // 6d left
+        claude_5h_pct: 100,
+        claude_5h_reset: "",
+        daily_bars: [],
+        daily_dates: [],
+    }
+
+    let g = render_grid(s, 180u16, 50u16)
+    let grok_row = find_grid_row_containing(g, "Grok")
+    let gem_week_row = find_grid_row_containing(g, "1d left")
+    let gem_5h_row = find_grid_row_containing(g, "2h 56m")
+    let claude_row = find_grid_row_containing(g, "Claude")
+
+    // Percentages show % used (not % remaining) and reset timers remain intact
+    assert(grok_row.contains("12%") && !grok_row.contains("88%") && grok_row.contains("5d left"))
+    assert(gem_week_row.contains("Gemini") && gem_week_row.contains("78%") && !gem_week_row.contains("22%"))
+    assert(gem_5h_row.contains("Gemini") && gem_5h_row.contains("0%") && !gem_5h_row.contains("100%"))
+    assert(claude_row.contains("90%") && !claude_row.contains("10%") && claude_row.contains("6d left"))
+
+    // Segment fill counts grow strictly with % used (0% < 12% < 78% < 90%)
+    let f_5h = count_char_in_str(gem_5h_row, "▪")
+    let f_grok = count_char_in_str(grok_row, "▪")
+    let f_gem = count_char_in_str(gem_week_row, "▪")
+    let f_cla = count_char_in_str(claude_row, "▪")
+    let e_5h = count_char_in_str(gem_5h_row, "▫")
+    assert(f_5h == 0u64 && e_5h > 0u64)
+    assert(f_grok > 0u64 && f_grok < f_gem)
+    assert(f_gem < f_cla)
+
+    // Unavailable quota (-1) renders "—" with 0 filled segments
+    s.usage.cursor_left_pct = -1
+    let g_unavail = render_grid(s, 180u16, 50u16)
+    let grok_unavail = find_grid_row_containing(g_unavail, "Grok")
+    assert(grok_unavail.contains("—") && count_char_in_str(grok_unavail, "▪") == 0u64)
 }

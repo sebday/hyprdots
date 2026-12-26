@@ -1,0 +1,1033 @@
+namespace evotop_tui
+
+// ---- Fleet strip (top bar with clickable host cards & live Braille sparklines) ----
+
+priv fn host_status_color(st: evotop_model.HostStatus, pal: evotui.TuiPalette) -> tui.Color {
+    match st {
+        .Online => pal.green,
+        .Connecting => pal.yellow,
+        .Reconnecting { .. } => pal.orange,
+        .Offline { .. } => pal.urgent,
+    }
+}
+
+priv fn host_status_short(st: evotop_model.HostStatus) -> str {
+    match st {
+        .Online => "online",
+        .Connecting => "conn…",
+        .Reconnecting { .. } => "reconn…",
+        .Offline { .. } => "offline",
+    }
+}
+
+priv fn draw_fleet_strip(mut v: tui.View<Msg>, s: AppState, cols: u16, rows: u16) -> u16 {
+    let pal = s.pal
+    let compact_strip = rows < 28u16 || cols < 84u16
+    let strip_h: u16 = if compact_strip { 3u16 } else { 4u16 }
+
+    if s.hosts.len() == 0u64 {
+        v.row_keyed("fleet_empty", tui.Box {
+            background: pal.mantle,
+            border: tui.Border.Rounded,
+            border_color: pal.border,
+            padding: tui.Insets.x(1u8),
+            width: tui.Sizing.Fill,
+            height: tui.Sizing.Fixed { cells: 3u16 },
+            justify: tui.Justify.SpaceBetween,
+        }) { mut v =>
+            let msg = if s.daemon_connected {
+                "Waiting for fleet telemetry…"
+            } else {
+                "Connecting to evotop daemon (${s.socket_path})…"
+            }
+            v.text(msg, tui.TextOptions { foreground: pal.muted, background: pal.mantle })
+            v.text(s.clock_hms.clone(), tui.TextOptions { foreground: pal.muted, background: pal.mantle })
+        }
+        return 3u16
+    }
+
+    let n_hosts = s.hosts.len()
+    let per_card_w: u16 = if n_hosts > 0u64 { cols / n_hosts.to_u16() } else { cols }
+    let show_spark = per_card_w >= 28u16
+
+    v.row_keyed("fleet_strip", tui.Box {
+        background: pal.bg,
+        width: tui.Sizing.Fill,
+        height: tui.Sizing.Fixed { cells: strip_h },
+        gap: 1u8,
+    }) { mut v =>
+        let i: u64 = 0u64
+        while i < n_hosts {
+            let hs = s.hosts[i]
+            let is_active = s.active_host == i
+            let host_idx = i
+            let card_bg = pal.bg
+            let card_sub = evotui.mix_color(pal.fg, pal.muted, 0.35)
+            let border_c = evotui.border_color(pal, pal.accent, is_active)
+            let dot_c = host_status_color(hs.status, pal)
+            let cpu_pct = hs.sample.cpu.total_pct
+            let mem_pct = hs.sample.mem.used_pct()
+            let cpu_c = evotui.pct_color(pal, cpu_pct)
+            let mem_c = evotui.pct_color(pal, mem_pct)
+            let max_disk = evotop_model.max_disk_used_pct(hs.sample.disks.view_of())
+            let disk_warn = max_disk >= s.disk_warn_pct.to_f64() && hs.sample.disks.len() > 0u64
+
+            if compact_strip {
+                // Single inner row per host card (height 3 with rounded border)
+                v.row_keyed("hcard_${i}", tui.Box {
+                    background: card_bg,
+                    border: tui.Border.Rounded,
+                    border_color: border_c,
+                    padding: tui.Insets.x(1u8),
+                    width: tui.Sizing.FillWeight { weight: 1u8 },
+                    height: tui.Sizing.Fixed { cells: 3u16 },
+                    justify: tui.Justify.SpaceBetween,
+                    gap: 1u8,
+                }) { mut v =>
+                    v.on_click(Msg.SelectHost { idx: host_idx })
+                    v.rich(tui.TextOptions { background: card_bg }) { mut v =>
+                        v.span("●", tui.Style { foreground: dot_c, background: card_bg })
+                    }
+                    if show_spark {
+                        v.canvas("hsp_${i}", tui.CanvasOptions {
+                            background: card_bg,
+                            tag: fleet_canvas_tag(i),
+                            width: tui.Sizing.Fill,
+                            height: tui.Sizing.Fixed { cells: 1u16 },
+                        })
+                    }
+                    if hs.status.is_online() {
+                        v.rich(tui.TextOptions { background: card_bg }) { mut v =>
+                            let cpu_pfx = if per_card_w >= 20u16 { "C" } else { "" }
+                            v.span("${cpu_pfx}${evotop_model.format_pct_int(cpu_pct)}", tui.Style { foreground: cpu_c, background: card_bg, bold: true })
+                            if per_card_w >= 24u16 {
+                                v.span(" M${evotop_model.format_pct_int(mem_pct)}", tui.Style { foreground: mem_c, background: card_bg })
+                            }
+                        }
+                    } else {
+                        v.text(host_status_short(hs.status), tui.TextOptions { foreground: card_sub, background: card_bg })
+                    }
+                }
+            } else {
+                // Standard 2-row card (height 4 with rounded border)
+                let spark_w: u16 = if per_card_w >= 42u16 {
+                    12u16
+                } else if per_card_w >= 34u16 {
+                    8u16
+                } else {
+                    5u16
+                }
+                v.row_keyed("hcard_${i}", tui.Box {
+                    background: card_bg,
+                    border: tui.Border.Rounded,
+                    border_color: border_c,
+                    padding: tui.Insets.x(1u8),
+                    width: tui.Sizing.FillWeight { weight: 1u8 },
+                    height: tui.Sizing.Fixed { cells: 4u16 },
+                    justify: tui.Justify.SpaceBetween,
+                    gap: 1u8,
+                }) { mut v =>
+                    v.on_click(Msg.SelectHost { idx: host_idx })
+
+                    // Left: status dot + arch/temp (host name lives on the fieldset border)
+                    v.col(tui.Box { background: card_bg, width: tui.Sizing.Fill, height: tui.Sizing.Fixed { cells: 2u16 } }) { mut v =>
+                        v.rich(tui.TextOptions { background: card_bg }) { mut v =>
+                            v.span("●", tui.Style { foreground: dot_c, background: card_bg })
+                            if disk_warn && per_card_w >= 34u16 {
+                                v.span(" !DSK", tui.Style { foreground: pal.urgent, background: card_bg, bold: true })
+                            }
+                        }
+                        if hs.status.is_online() {
+                            let temp_s = evotop_model.format_temp_opt(hs.sample.cpu.pkg_temp_c)
+                            let arch_raw = if hs.sample.arch.len() > 0u64 { hs.sample.arch.clone() } else { "linux" }
+                            let arch_s = if per_card_w < 34u16 {
+                                if arch_raw == "x86_64" { "x64" } else if arch_raw == "aarch64" { "arm" } else { arch_raw }
+                            } else {
+                                arch_raw
+                            }
+                            let sub = if temp_s.len() > 0u64 { "${arch_s}·${temp_s}" } else { arch_s }
+                            v.text_untrusted(truncate_utf8(sub, 16u64), tui.TextOptions { foreground: card_sub, background: card_bg })
+                        } else {
+                            v.text_untrusted(hs.status.label(), tui.TextOptions { foreground: card_sub, background: card_bg })
+                        }
+                    }
+
+                    // Middle: live Braille sparkline canvas
+                    if show_spark {
+                        v.canvas("hsp_${i}", tui.CanvasOptions {
+                            background: card_bg,
+                            tag: fleet_canvas_tag(i),
+                            width: tui.Sizing.Fixed { cells: spark_w },
+                            height: tui.Sizing.Fixed { cells: 2u16 },
+                        })
+                    }
+
+                    // Right: C% and M%
+                    v.col(tui.Box { background: card_bg, width: tui.Sizing.Fixed { cells: 6u16 }, height: tui.Sizing.Fixed { cells: 2u16 } }) { mut v =>
+                        if hs.status.is_online() {
+                            v.text("C ${evotop_model.format_pct_int(cpu_pct)}", tui.TextOptions {
+                                foreground: cpu_c,
+                                background: card_bg,
+                                width: tui.Sizing.Fill,
+                                align: tui.TextAlign.End,
+                                bold: true,
+                            })
+                            v.text("M ${evotop_model.format_pct_int(mem_pct)}", tui.TextOptions {
+                                foreground: mem_c,
+                                background: card_bg,
+                                width: tui.Sizing.Fill,
+                                align: tui.TextAlign.End,
+                            })
+                        } else {
+                            v.text("--", tui.TextOptions {
+                                foreground: pal.faint,
+                                background: card_bg,
+                                width: tui.Sizing.Fill,
+                                align: tui.TextAlign.End,
+                            })
+                        }
+                    }
+                }
+            }
+            i += 1u64
+        }
+    }
+    strip_h
+}
+
+// ---- CPU + GPU band ----
+
+priv fn draw_cpu_core_cell(
+    mut v: tui.View<Msg>,
+    co: evotop_model.CoreSample,
+    pal: evotui.TuiPalette,
+    bar_w: u64,
+    show_temp: bool,
+) {
+    let cc = evotui.pct_color(pal, co.pct)
+    let id_s = if co.id < 10u32 { "C${co.id} " } else { "C${co.id}" }
+    let (filled, empty) = evotui.meter_bar_seg(co.pct, bar_w)
+    let pct_s = pad_left(evotop_model.format_pct_int(co.pct), 4u64)
+    let t_s = if show_temp { evotop_model.format_temp_opt(co.temp_c) } else { "" }
+
+    v.rich(tui.TextOptions { background: pal.bg, width: tui.Sizing.Hug }) { mut v =>
+        v.span("${id_s} ", tui.Style { foreground: pal.muted, background: pal.bg })
+        if filled.len() > 0u64 {
+            v.span(filled, tui.Style { foreground: cc, background: pal.bg })
+        }
+        if empty.len() > 0u64 {
+            v.span(empty, tui.Style { foreground: pal.faint, background: pal.bg })
+        }
+        v.span(pct_s, tui.Style { foreground: cc, background: pal.bg, bold: co.pct >= 50.0 })
+        if t_s.len() > 0u64 {
+            v.span(" ${t_s}", tui.Style { foreground: pal.muted, background: pal.bg })
+        }
+    }
+}
+
+priv fn draw_cpu_gpu_band(
+    mut v: tui.View<Msg>,
+    s: AppState,
+    hs: HostSlot,
+    cols: u16,
+    band_h: u16,
+) {
+    let pal = s.pal
+    let cpu = hs.sample.cpu
+    let has_gpu = hs.sample.gpu.is_some() && s.show_gpu
+    let cpu_col = evotui.pct_color(pal, cpu.total_pct)
+    let t_str = evotop_model.format_temp_opt(cpu.pkg_temp_c)
+    let t_col = match cpu.pkg_temp_c { .Some(tc) => temp_color(tc, pal), .None => pal.muted }
+    let w_str = evotop_model.format_watts_opt(cpu.watts)
+
+    let inner_h: u16 = if band_h > 2u16 { band_h - 2u16 } else { 1u16 }
+    let top_gap: u16 = if inner_h >= 5u16 { 1u16 } else { 0u16 }
+    let body_h: u16 = if inner_h > top_gap { inner_h - top_gap } else { inner_h }
+    let any_core_temp = false
+    let cti: u64 = 0u64
+    while cti < cpu.cores.len() {
+        if cpu.cores[cti].temp_c.is_some() {
+            any_core_temp = true
+            break
+        }
+        cti += 1u64
+    }
+    let show_core_temp = cols >= 145u16 && any_core_temp
+    let right_w: u16 = if show_core_temp {
+        50u16
+    } else if cols >= 110u16 {
+        42u16
+    } else if cols >= 80u16 {
+        34u16
+    } else {
+        26u16
+    }
+    let show_chart = cols >= 54u16
+
+    v.col_keyed("cpu_band", tui.Box {
+        background: pal.bg,
+        border: tui.Border.Rounded,
+        border_color: cpu_border_color(pal),
+        padding: tui.Insets.x(1u8),
+        width: tui.Sizing.Fill,
+        height: tui.Sizing.Fixed { cells: band_h },
+    }) { mut v =>
+        if top_gap > 0u16 {
+            v.row(tui.Box {
+                background: pal.bg,
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Fixed { cells: 1u16 },
+            }) { mut v =>
+                v.text("", tui.TextOptions { background: pal.bg })
+            }
+        }
+        // Main CPU+GPU body row: left Braille chart, right summary & 2-col per-core meters
+        v.row(tui.Box {
+            background: pal.bg,
+            width: tui.Sizing.Fill,
+            height: tui.Sizing.Fill,
+            gap: 1u8,
+        }) { mut v =>
+            if show_chart {
+                v.col(tui.Box { background: pal.bg, width: tui.Sizing.Fill, height: tui.Sizing.Fill }) { mut v =>
+                    v.canvas("cpu_canvas", tui.CanvasOptions {
+                        background: pal.bg,
+                        tag: CANVAS_CPU,
+                        width: tui.Sizing.Fill,
+                        height: tui.Sizing.Fill,
+                    })
+                }
+            }
+
+            // Right summary column
+            v.col(tui.Box {
+                background: pal.bg,
+                width: if show_chart { tui.Sizing.Fixed { cells: right_w } } else { tui.Sizing.Fill },
+                height: tui.Sizing.Fill,
+            }) { mut v =>
+                let agg_bar_w: u64 = if right_w >= 48u16 {
+                    18u64
+                } else if right_w >= 40u16 {
+                    14u64
+                } else if right_w >= 32u16 {
+                    10u64
+                } else {
+                    6u64
+                }
+
+                // Aggregate CPU meter row
+                v.row(tui.Box {
+                    background: pal.bg,
+                    width: tui.Sizing.Fill,
+                    height: tui.Sizing.Fixed { cells: 1u16 },
+                    justify: tui.Justify.SpaceBetween,
+                }) { mut v =>
+                    v.row(tui.Box { background: pal.bg, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
+                        v.text("CPU", tui.TextOptions { foreground: pal.fg, background: pal.bg, bold: true })
+                        draw_meter_bar_bg<Msg>(mut v, cpu.total_pct, agg_bar_w, cpu_col, pal.faint, pal.bg)
+                    }
+                    v.rich(tui.TextOptions { background: pal.bg }) { mut v =>
+                        v.span(pad_left(evotop_model.format_pct_int(cpu.total_pct), 4u64), tui.Style { foreground: cpu_col, background: pal.bg, bold: true })
+                        if t_str.len() > 0u64 {
+                            v.span(" ${t_str}", tui.Style { foreground: t_col, background: pal.bg, bold: true })
+                        }
+                        if w_str.len() > 0u64 && right_w >= 40u16 {
+                            v.span(" ${w_str}", tui.Style { foreground: pal.accent, background: pal.bg })
+                        }
+                    }
+                }
+
+                // Per-core 2-column meters (bounded to fit inside body_h)
+                let reserve_rows: u16 = 1u16 + (if has_gpu { 1u16 } else { 0u16 })
+                let avail_core_rows: u64 = if body_h > reserve_rows { (body_h - reserve_rows).to_u64() } else { 0u64 }
+                let ncores = cpu.cores.len()
+                let total_core_rows = (ncores + 1u64) / 2u64
+                let show_rows = if total_core_rows < avail_core_rows { total_core_rows } else { avail_core_rows }
+                let core_bar_w: u64 = if show_core_temp {
+                    11u64
+                } else if right_w >= 40u16 {
+                    12u64
+                } else if right_w >= 32u16 {
+                    8u64
+                } else {
+                    4u64
+                }
+
+                let ri: u64 = 0u64
+                while ri < show_rows {
+                    let left_i = ri
+                    let right_i = ri + total_core_rows
+                    v.row(tui.Box {
+                        background: pal.bg,
+                        width: tui.Sizing.Fill,
+                        height: tui.Sizing.Fixed { cells: 1u16 },
+                        justify: tui.Justify.SpaceBetween,
+                        gap: 2u8,
+                    }) { mut v =>
+                        if left_i < ncores {
+                            draw_cpu_core_cell(mut v, cpu.cores[left_i], pal, core_bar_w, show_core_temp)
+                        }
+                        if right_i < ncores {
+                            draw_cpu_core_cell(mut v, cpu.cores[right_i], pal, core_bar_w, show_core_temp)
+                        }
+                    }
+                    ri += 1u64
+                }
+
+                // GPU row if present
+                if has_gpu {
+                    match hs.sample.gpu {
+                        .Some(g) => {
+                            let gt_s = evotop_model.format_temp_opt(g.temp_c)
+                            let gt_col = match g.temp_c { .Some(tc) => temp_color(tc, pal), .None => pal.muted }
+                            let gw_s = evotop_model.format_watts_opt(g.watts)
+                            v.row(tui.Box {
+                                background: pal.bg,
+                                width: tui.Sizing.Fill,
+                                height: tui.Sizing.Fixed { cells: 1u16 },
+                                justify: tui.Justify.SpaceBetween,
+                            }) { mut v =>
+                                v.row(tui.Box { background: pal.bg, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
+                                    v.text("GPU", tui.TextOptions { foreground: pal.magenta, background: pal.bg, bold: true })
+                                    draw_meter_bar_bg<Msg>(mut v, g.busy_pct, agg_bar_w, pal.magenta, pal.faint, pal.bg)
+                                }
+                                v.rich(tui.TextOptions { background: pal.bg }) { mut v =>
+                                    v.span(pad_left(evotop_model.format_pct_int(g.busy_pct), 4u64), tui.Style { foreground: pal.magenta, background: pal.bg, bold: true })
+                                    if gt_s.len() > 0u64 {
+                                        v.span(" ${gt_s}", tui.Style { foreground: gt_col, background: pal.bg })
+                                    }
+                                    if gw_s.len() > 0u64 && right_w >= 40u16 {
+                                        v.span(" ${gw_s}", tui.Style { foreground: pal.accent, background: pal.bg })
+                                    }
+                                }
+                            }
+                        },
+                        .None => {},
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- Memory panel ----
+
+priv fn draw_mem_line(
+    mut v: tui.View<Msg>,
+    label: str,
+    val_str: str,
+    pct: f64,
+    bar_col: tui.Color,
+    bar_w: u64,
+    show_bytes: bool,
+    pal: evotui.TuiPalette,
+) {
+    v.row(tui.Box {
+        background: pal.bg,
+        width: tui.Sizing.Fill,
+        height: tui.Sizing.Fixed { cells: 1u16 },
+        justify: tui.Justify.SpaceBetween,
+    }) { mut v =>
+        v.row(tui.Box { background: pal.bg, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
+            v.text(pad_right(label, 5u64), tui.TextOptions { foreground: pal.muted, background: pal.bg })
+            if bar_w > 0u64 {
+                draw_meter_bar_bg<Msg>(mut v, pct, bar_w, bar_col, pal.faint, pal.bg)
+            }
+        }
+        if show_bytes {
+            v.text(val_str, tui.TextOptions { foreground: bar_col, background: pal.bg, bold: true })
+        } else {
+            v.text(evotop_model.format_pct_int(pct), tui.TextOptions { foreground: bar_col, background: pal.bg, bold: true })
+        }
+    }
+}
+
+priv fn draw_mem_panel(
+    mut v: tui.View<Msg>,
+    s: AppState,
+    hs: HostSlot,
+    est_w: u16,
+    max_rows: u16,
+) {
+    let pal = s.pal
+    let mem = hs.sample.mem
+    let inner_w: u16 = if est_w > 4u16 { est_w - 4u16 } else { 14u16 }
+    let right_w: u64 = if s.mem_show_bytes { 6u64 } else { 3u64 }
+    let reserved: u64 = 5u64 + 1u64 + right_w
+    let inner_u = inner_w.to_u64()
+    let bar_w: u64 = if inner_u > reserved + 2u64 { inner_u - reserved } else { 0u64 }
+    let inner_h: u16 = if max_rows > 2u16 { max_rows - 2u16 } else { 1u16 }
+    let show_total_row = inner_h >= 5u16
+    let header_rows: u16 = if show_total_row { 1u16 } else { 0u16 }
+    let avail_lines: u16 = if inner_h > header_rows { inner_h - header_rows } else { 1u16 }
+    let show_bytes = s.mem_show_bytes
+
+    v.col_keyed("mem_panel", tui.Box {
+        background: pal.bg,
+        border: tui.Border.Rounded,
+        border_color: mem_border_color(pal),
+        padding: tui.Insets.x(1u8),
+        width: tui.Sizing.FillWeight { weight: 1u8 },
+        height: tui.Sizing.Fill,
+    }) { mut v =>
+        v.on_click(Msg.ToggleMemUnits)
+        if show_total_row {
+            v.row(tui.Box {
+                background: pal.bg,
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Fixed { cells: 1u16 },
+                justify: tui.Justify.SpaceBetween,
+            }) { mut v =>
+                v.text("Total:", tui.TextOptions { foreground: pal.muted, background: pal.bg })
+                v.text(evotop_model.format_bytes_iec(mem.total_bytes), tui.TextOptions { foreground: pal.fg, background: pal.bg, bold: true })
+            }
+        }
+        draw_mem_line(mut v, "Used", evotop_model.format_bytes_compact(mem.used_bytes), mem.used_pct(), pal.urgent, bar_w, show_bytes, pal)
+        if avail_lines >= 2u16 {
+            draw_mem_line(mut v, "Avail", evotop_model.format_bytes_compact(mem.available_bytes), mem.avail_pct(), pal.yellow, bar_w, show_bytes, pal)
+        }
+        if avail_lines >= 3u16 {
+            draw_mem_line(mut v, "Cache", evotop_model.format_bytes_compact(mem.cached_bytes), mem.cached_pct(), pal.accent, bar_w, show_bytes, pal)
+        }
+        if avail_lines >= 4u16 {
+            draw_mem_line(mut v, "Free", evotop_model.format_bytes_compact(mem.free_bytes), mem.free_pct(), pal.green, bar_w, show_bytes, pal)
+        }
+        if avail_lines >= 5u16 && mem.swap_total_bytes > 0u64 {
+            draw_mem_line(mut v, "Swap", evotop_model.format_bytes_compact(mem.swap_used_bytes), mem.swap_pct(), pal.orange, bar_w, show_bytes, pal)
+        }
+        if avail_lines >= 6u16 && s.show_gpu {
+            match hs.sample.gpu {
+                .Some(g) => {
+                    if g.vram_total_bytes > 0u64 {
+                        let vpct = (g.vram_used_bytes.to_f64() / g.vram_total_bytes.to_f64()) * 100.0
+                        draw_mem_line(mut v, "VRAM", evotop_model.format_bytes_compact(g.vram_used_bytes), vpct, pal.magenta, bar_w, show_bytes, pal)
+                    }
+                },
+                .None => {},
+            }
+        }
+    }
+}
+
+// ---- Disks panel ----
+
+/// Sums total capacity across unique filesystems (deduplicating btrfs subvolumes by `(fs_type, fsid)`).
+pub fn disks_total_bytes(disks: [evotop_model.DiskSample]) -> u64 {
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < disks.len() {
+        let d = disks[i]
+        let dup = false
+        if d.fs_type == "btrfs" && d.total_bytes > 0u64 {
+            let j: u64 = 0u64
+            while j < i {
+                let prev = disks[j]
+                if prev.fs_type == "btrfs" {
+                    if d.fsid != 0u64 && prev.fsid != 0u64 {
+                        if prev.fsid == d.fsid {
+                            dup = true
+                            break
+                        }
+                    } else if prev.total_bytes == d.total_bytes
+                        && prev.used_bytes == d.used_bytes
+                        && prev.avail_bytes == d.avail_bytes
+                    {
+                        dup = true
+                        break
+                    }
+                }
+                j += 1u64
+            }
+        }
+        if !dup {
+            total += d.total_bytes
+        }
+        i += 1u64
+    }
+    total
+}
+
+priv fn draw_disks_panel(
+    mut v: tui.View<Msg>,
+    s: AppState,
+    hs: HostSlot,
+    est_w: u16,
+    max_rows: u16,
+) {
+    let pal = s.pal
+    let inner_w: u16 = if est_w > 4u16 { est_w - 4u16 } else { 14u16 }
+    let inner_h: u16 = if max_rows > 2u16 { max_rows - 2u16 } else { 1u16 }
+    let show_total_row = inner_h >= 5u16
+    let header_rows: u16 = if show_total_row { 1u16 } else { 0u16 }
+    let avail_lines: u64 = if inner_h > header_rows { (inner_h - header_rows).to_u64() } else { 1u64 }
+    let lim = if hs.sample.disks.len() < avail_lines { hs.sample.disks.len() } else { avail_lines }
+    let total_disk_b = disks_total_bytes(hs.sample.disks.view_of())
+    let lbl_w: u64 = if inner_w >= 34u16 { 8u64 } else { 6u64 }
+    let show_size = inner_w >= 26u16
+    let show_total = inner_w >= 36u16
+    let size_w: u64 = 0u64
+    if show_size {
+        let si: u64 = 0u64
+        while si < lim {
+            let d = hs.sample.disks[si]
+            let sz_s = if show_total {
+                "${evotop_model.format_bytes_compact(d.used_bytes)}/${evotop_model.format_bytes_compact(d.total_bytes)}"
+            } else {
+                evotop_model.format_bytes_compact(d.used_bytes)
+            }
+            let sw = display_width(sz_s)
+            if sw > size_w {
+                size_w = sw
+            }
+            si += 1u64
+        }
+    }
+    let right_w: u64 = 4u64 + if show_size { 1u64 + size_w } else { 0u64 }
+    let reserved: u64 = lbl_w + 2u64 + right_w
+    let inner_u = inner_w.to_u64()
+    let bar_w: u64 = if inner_u > reserved + 3u64 { inner_u - reserved } else { 0u64 }
+
+    v.col_keyed("disks_panel", tui.Box {
+        background: pal.bg,
+        border: tui.Border.Rounded,
+        border_color: disks_border_color(pal),
+        padding: tui.Insets.x(1u8),
+        width: tui.Sizing.FillWeight { weight: 1u8 },
+        height: tui.Sizing.Fill,
+    }) { mut v =>
+        if hs.sample.disks.len() == 0u64 {
+            v.text("Waiting for disks…", tui.TextOptions { foreground: pal.muted, background: pal.bg })
+        } else {
+            if show_total_row {
+                v.row(tui.Box {
+                    background: pal.bg,
+                    width: tui.Sizing.Fill,
+                    height: tui.Sizing.Fixed { cells: 1u16 },
+                    justify: tui.Justify.SpaceBetween,
+                }) { mut v =>
+                    v.text("Total:", tui.TextOptions { foreground: pal.muted, background: pal.bg })
+                    v.text(evotop_model.format_bytes_iec(total_disk_b), tui.TextOptions { foreground: pal.fg, background: pal.bg, bold: true })
+                }
+            }
+            let di: u64 = 0u64
+            while di < lim {
+                let d = hs.sample.disks[di]
+                let upct = d.used_pct()
+                let is_warn = upct >= s.disk_warn_pct.to_f64()
+                let dcol = if is_warn { pal.urgent } else { evotui.pct_color(pal, upct) }
+                let sz_s = if show_total {
+                    "${evotop_model.format_bytes_compact(d.used_bytes)}/${evotop_model.format_bytes_compact(d.total_bytes)}"
+                } else {
+                    evotop_model.format_bytes_compact(d.used_bytes)
+                }
+
+                v.row(tui.Box {
+                    background: pal.bg,
+                    width: tui.Sizing.Fill,
+                    height: tui.Sizing.Fixed { cells: 1u16 },
+                    justify: tui.Justify.SpaceBetween,
+                }) { mut v =>
+                    v.row(tui.Box { background: pal.bg, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
+                        v.text_untrusted(pad_right(truncate_utf8(d.label.clone(), lbl_w), lbl_w), tui.TextOptions {
+                            foreground: pal.fg,
+                            background: pal.bg,
+                            bold: is_warn,
+                        })
+                        if bar_w > 0u64 {
+                            draw_meter_bar_bg<Msg>(mut v, upct, bar_w, dcol, pal.faint, pal.bg)
+                        }
+                    }
+                    v.rich(tui.TextOptions { background: pal.bg }) { mut v =>
+                        v.span(pad_left(evotop_model.format_pct_int(upct), 4u64), tui.Style { foreground: dcol, background: pal.bg, bold: is_warn })
+                        if show_size {
+                            v.span(" ${sz_s}", tui.Style { foreground: pal.muted, background: pal.bg })
+                        }
+                    }
+                }
+                di += 1u64
+            }
+        }
+    }
+}
+
+// ---- Network panel ----
+
+priv fn draw_net_panel(
+    mut v: tui.View<Msg>,
+    s: AppState,
+) {
+    let pal = s.pal
+
+    v.col_keyed("net_panel", tui.Box {
+        background: pal.bg,
+        border: tui.Border.Rounded,
+        border_color: net_border_color(pal),
+        padding: tui.Insets.x(1u8),
+        width: tui.Sizing.Fill,
+        height: tui.Sizing.Fill,
+    }) { mut v =>
+        v.on_click(Msg.CycleNetIface { delta: 1 })
+        v.canvas("net_canvas", tui.CanvasOptions {
+            background: pal.bg,
+            tag: CANVAS_NET,
+            width: tui.Sizing.Fill,
+            height: tui.Sizing.Fill,
+        })
+    }
+}
+
+// ---- Transient toast bar ----
+
+priv fn draw_status_bar(mut v: tui.View<Msg>, s: AppState, cols: u16) {
+    let pal = s.pal
+    let bar_bg = pal.mantle
+    let max_w: u64 = if cols > 20u16 { (cols - 20u16).to_u64() } else { 1u64 }
+
+    v.row_keyed("status_bar", tui.Box {
+        background: bar_bg,
+        width: tui.Sizing.Fill,
+        height: tui.Sizing.Fixed { cells: 1u16 },
+        padding: tui.Insets.x(1u8),
+        justify: tui.Justify.SpaceBetween,
+    }) { mut v =>
+        v.text_untrusted(truncate_utf8(s.toast_text.clone(), max_w), tui.TextOptions {
+            foreground: if s.toast_ok { pal.green } else { pal.urgent },
+            background: bar_bg,
+            bold: true,
+        })
+
+        // Right connection / interval indicator
+        let iv_s = "${evotop_model.format_1dp(s.interval_ms.to_f64() / 1000.0)}s"
+        v.rich(tui.TextOptions { background: bar_bg }) { mut v =>
+            v.span(
+                if s.daemon_connected { "● " } else { "○ " },
+                tui.Style { foreground: if s.daemon_connected { pal.green } else { pal.urgent }, background: bar_bg },
+            )
+            if cols >= 90u16 {
+                v.span("${iv_s} · ", tui.Style { foreground: pal.muted, background: bar_bg })
+            }
+            v.span(s.clock_hms.clone(), tui.Style { foreground: pal.fg, background: bar_bg })
+        }
+    }
+}
+
+// ---- Modals: Help (?) and Signal confirmation (K / x) ----
+
+priv fn draw_help_modal(mut v: tui.View<Msg>, s: AppState, cols: u16) {
+    let rows: Vec<evotui.HelpRow> = [
+        evotui.HelpRow { key: "1-9 / Tab / h l", desc: "Switch active fleet host (or click card)" },
+        evotui.HelpRow { key: "j / k / ↑ ↓", desc: "Move process selection (PgUp/PgDn/Ctrl+d/u)" },
+        evotui.HelpRow { key: "/", desc: "Filter processes by name, cmd, user, PID" },
+        evotui.HelpRow { key: "s / S", desc: "Cycle sort column forward / backward" },
+        evotui.HelpRow { key: "c / m / p", desc: "Sort by CPU / Memory / PID" },
+        evotui.HelpRow { key: "r / t / I", desc: "Reverse sort / Tree view / Per-core CPU%" },
+        evotui.HelpRow { key: "Enter", desc: "Toggle inline process detail card" },
+        evotui.HelpRow { key: "K / x", desc: "Send SIGTERM (-15) / SIGKILL (-9)" },
+        evotui.HelpRow { key: "n", desc: "Cycle active network interface" },
+        evotui.HelpRow { key: "+ / -", desc: "Faster / slower sample interval" },
+        evotui.HelpRow { key: "R", desc: "Reconnect remote SSH hosts" },
+        evotui.HelpRow { key: "? / Esc / q", desc: "Toggle help / Close modal / Quit" },
+    ]
+    evotui.draw_help_modal(
+        mut v,
+        "evotop TUI — Keyboard & Mouse Shortcuts",
+        rows,
+        cols,
+        s.pal,
+        Msg.CancelModal,
+        Msg.CancelModal,
+    )
+}
+
+priv fn draw_kill_modal(mut v: tui.View<Msg>, s: AppState, cols: u16) {
+    let pal = s.pal
+    let is_kill = s.modal == ModalKind.ConfirmKill
+    let sig_label = if is_kill { "SIGKILL (-9)" } else { "SIGTERM (-15)" }
+    let accent_c = if is_kill { pal.urgent } else { pal.yellow }
+    let bg = pal.surface
+    let w: u16 = if cols >= 58u16 { 52u16 } else if cols > 8u16 { cols - 4u16 } else { 32u16 }
+
+    let target_desc = if s.pending_sig_pid > 0 {
+        let nm = terminal.sanitize_visible(s.pending_sig_name)
+        let usr = terminal.sanitize_visible(s.pending_sig_user)
+        "${nm} (PID ${s.pending_sig_pid}, user ${usr})"
+    } else {
+        "selected process"
+    }
+    let host_lbl = if s.pending_sig_host < s.hosts.len() {
+        terminal.sanitize_visible(s.hosts[s.pending_sig_host].cfg.label)
+    } else {
+        "host"
+    }
+    let desc_max: u64 = if w > 6u16 { (w - 6u16).to_u64() } else { 10u64 }
+
+    v.overlay("kill_modal", tui.Overlay {
+        background: bg,
+        border: tui.Border.Rounded,
+        border_color: accent_c,
+        padding: tui.Insets.xy(2u8, 1u8),
+        width: tui.Sizing.Fixed { cells: w },
+        height: tui.Sizing.Hug,
+        anchor: tui.Anchor.Center,
+        backdrop: true,
+        trap_focus: true,
+    }) { mut v =>
+        v.on_backdrop_click(Msg.CancelModal)
+        v.text("Confirm ${sig_label}", tui.TextOptions { foreground: accent_c, background: bg, bold: true })
+        v.divider(tui.DividerOptions { foreground: pal.border, background: bg })
+        v.text("Send ${sig_label} on ${host_lbl} to:", tui.TextOptions { foreground: pal.muted, background: bg })
+        v.text_untrusted(truncate_utf8(target_desc, desc_max), tui.TextOptions { foreground: pal.fg, background: bg, bold: true })
+        v.spacer(tui.Sizing.Hug, tui.Sizing.Fixed { cells: 1u16 })
+
+        v.row(tui.Box { background: bg, width: tui.Sizing.Fill, height: tui.Sizing.Fixed { cells: 1u16 }, justify: tui.Justify.End, gap: 2u8 }) { mut v =>
+            v.box_keyed("km_cancel", tui.Box { background: pal.surface_hi, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                v.on_click(Msg.CancelModal)
+                v.text(" [n/Esc] Cancel ", tui.TextOptions { foreground: pal.fg, background: pal.surface_hi })
+            }
+            v.box_keyed("km_confirm", tui.Box { background: accent_c, width: tui.Sizing.Hug, height: tui.Sizing.Fixed { cells: 1u16 } }) { mut v =>
+                v.on_click(Msg.ConfirmSignal)
+                v.text(" [y/Enter] Send ${sig_label} ", tui.TextOptions { foreground: evotui.on_fill(pal, accent_c), background: accent_c, bold: true })
+            }
+        }
+    }
+}
+
+// ---- Pre-frame layout & proc cache preparation (eliminates per-frame `state.clone()`) ----
+
+priv fn compute_procs_pane_h(s: AppState, cols: u16, rows: u16) -> u16 {
+    let strip_h: u16 = if s.hosts.len() == 0u64 {
+        3u16
+    } else if rows < 28u16 || cols < 84u16 {
+        3u16
+    } else {
+        4u16
+    }
+    let has_toast = s.toast_text.len() > 0u64
+    let footer_h: u16 = if has_toast { 1u16 } else { 0u16 }
+    let body_h: u16 = if rows > strip_h + footer_h { rows - strip_h - footer_h } else { 4u16 }
+    if s.active_host >= s.hosts.len() {
+        return body_h
+    }
+    let hs = s.hosts[s.active_host]
+    let is_landscape = cols >= 110u16 && rows * 2u16 <= cols
+    let is_tall = cols >= 100u16 && rows * 2u16 > cols
+    let has_gpu = hs.sample.gpu.is_some() && s.show_gpu
+    let core_rows = ((hs.sample.cpu.cores.len() + 1u64) / 2u64).to_u16()
+    let want_cpu_h: u16 = core_rows + 6u16 + (if has_gpu { 1u16 } else { 0u16 })
+
+    if is_landscape {
+        let max_cpu_h: u16 = if body_h >= 34u16 { 13u16 } else if body_h >= 24u16 { 10u16 } else { 7u16 }
+        let min_cpu_h: u16 = if body_h >= 20u16 { 8u16 } else { 5u16 }
+        let cpu_h = if want_cpu_h > max_cpu_h { max_cpu_h } else if want_cpu_h < min_cpu_h { min_cpu_h } else { want_cpu_h }
+        if body_h > cpu_h { body_h - cpu_h } else { 6u16 }
+    } else if is_tall {
+        let max_cpu_h: u16 = if body_h >= 44u16 { 14u16 } else { 11u16 }
+        let min_cpu_h: u16 = 9u16
+        let cpu_h = if want_cpu_h > max_cpu_h { max_cpu_h } else if want_cpu_h < min_cpu_h { min_cpu_h } else { want_cpu_h }
+        let mid_h: u16 = if body_h >= 40u16 { 9u16 } else { 8u16 }
+        if body_h > cpu_h + mid_h { body_h - cpu_h - mid_h } else { 8u16 }
+    } else {
+        let ultra_short = body_h <= 21u16
+        let cpu_h: u16 = if ultra_short { 5u16 } else if body_h >= 30u16 { 8u16 } else { 6u16 }
+        let mid_h: u16 = if ultra_short { 5u16 } else if body_h >= 30u16 { 8u16 } else { 6u16 }
+        if body_h >= 34u16 {
+            let net_h: u16 = 6u16
+            if body_h > cpu_h + mid_h + net_h { body_h - cpu_h - mid_h - net_h } else { 8u16 }
+        } else {
+            if body_h > cpu_h + mid_h { body_h - cpu_h - mid_h } else { 6u16 }
+        }
+    }
+}
+
+/// Prepares `cached_procs`, `proc_page_size`, and `proc_scroll` before `rt.render_with_canvas`
+/// so both `draw_tui` and `paint_all_canvases` borrow `state` immutably with zero `state.clone()`.
+pub fn prepare_frame(mut s: AppState, cols: u16, rows: u16) {
+    ensure_proc_cache(mut s)
+    let total_rows = s.cached_procs.len()
+    let pane_h = compute_procs_pane_h(s, cols, rows)
+    let page = compute_proc_page_size(s, total_rows > 0u64, pane_h)
+    s.proc_page_size = page
+    if total_rows == 0u64 {
+        s.proc_scroll = 0u64
+        return
+    }
+    let sel_idx = selected_proc_index(s, s.cached_procs)
+    if sel_idx < s.proc_scroll {
+        s.proc_scroll = sel_idx
+    } else if sel_idx >= s.proc_scroll + page {
+        s.proc_scroll = sel_idx + 1u64 - page
+    }
+    let max_scroll = if total_rows > page { total_rows - page } else { 0u64 }
+    if s.proc_scroll > max_scroll {
+        s.proc_scroll = max_scroll
+    }
+}
+
+// ---- Main responsive TUI entry point ----
+
+/// Top-level Blood TUI renderer invoked by `tui/main.blood` and headless tests.
+/// Responsive layout:
+/// - Landscape (`cols >= 110 && rows * 2 <= cols`): left col (`mem`+`disks` over `net`), right col (`proc`)
+/// - Tall (`cols >= 100 && rows * 2 > cols`): middle row (`mem`+`disks`+`net`), bottom full-width `proc`
+/// - Compact (`cols < 100`): clean vertical stack adapting gracefully down to `80x24` and smaller splits
+pub fn draw_tui(s: AppState, mut v: tui.View<Msg>) {
+    let cols = v.width()
+    let rows = v.height()
+    let pal = s.pal
+
+    v.col_keyed("root", tui.Box {
+        background: pal.bg,
+        width: tui.Sizing.Fill,
+        height: tui.Sizing.Fill,
+    }) { mut v =>
+        // 1. Top fleet strip
+        let strip_h = draw_fleet_strip(mut v, s, cols, rows)
+
+        // 2. Main content area (full remaining height; reserve 1 row only if a toast is active)
+        let has_toast = s.toast_text.len() > 0u64
+        let footer_h: u16 = if has_toast { 1u16 } else { 0u16 }
+        let body_h: u16 = if rows > strip_h + footer_h { rows - strip_h - footer_h } else { 4u16 }
+
+        if s.active_host >= s.hosts.len() {
+            v.col_keyed("empty_body", tui.Box {
+                background: pal.bg,
+                width: tui.Sizing.Fill,
+                height: tui.Sizing.Fill,
+                align: tui.Align.Center,
+                justify: tui.Justify.Center,
+            }) { mut v =>
+                let msg = if s.daemon_connected {
+                    "Waiting for telemetry samples from evotop daemon…"
+                } else {
+                    "Connecting to evotop daemon at ${s.socket_path}…"
+                }
+                v.text(msg, tui.TextOptions { foreground: pal.muted, background: pal.bg })
+            }
+        } else {
+            let hs = s.hosts[s.active_host]
+            let is_landscape = cols >= 110u16 && rows * 2u16 <= cols
+            let is_tall = cols >= 100u16 && rows * 2u16 > cols
+
+            let has_gpu = hs.sample.gpu.is_some() && s.show_gpu
+            let core_rows = ((hs.sample.cpu.cores.len() + 1u64) / 2u64).to_u16()
+            let want_cpu_h: u16 = core_rows + 6u16 + (if has_gpu { 1u16 } else { 0u16 })
+
+            if is_landscape {
+                let max_cpu_h: u16 = if body_h >= 34u16 { 13u16 } else if body_h >= 24u16 { 10u16 } else { 7u16 }
+                let min_cpu_h: u16 = if body_h >= 20u16 { 8u16 } else { 5u16 }
+                let cpu_h = if want_cpu_h > max_cpu_h { max_cpu_h } else if want_cpu_h < min_cpu_h { min_cpu_h } else { want_cpu_h }
+                let lower_h: u16 = if body_h > cpu_h { body_h - cpu_h } else { 6u16 }
+
+                let left_w: u16 = (cols * 44u16) / 100u16
+                let right_w: u16 = if cols > left_w { cols - left_w } else { 40u16 }
+                let md_h: u16 = if lower_h >= 18u16 { 9u16 } else if lower_h >= 14u16 { 8u16 } else { 6u16 }
+
+                draw_cpu_gpu_band(mut v, s, hs, cols, cpu_h)
+
+                v.row_keyed("landscape_body", tui.Box {
+                    background: pal.bg,
+                    width: tui.Sizing.Fill,
+                    height: tui.Sizing.Fill,
+                }) { mut v =>
+                    v.col_keyed("left_col", tui.Box {
+                        background: pal.bg,
+                        width: tui.Sizing.Fixed { cells: left_w },
+                        height: tui.Sizing.Fill,
+                    }) { mut v =>
+                        v.row_keyed("mem_disks_row", tui.Box {
+                            background: pal.bg,
+                            width: tui.Sizing.Fill,
+                            height: tui.Sizing.Fixed { cells: md_h },
+                        }) { mut v =>
+                            draw_mem_panel(mut v, s, hs, left_w / 2u16, md_h)
+                            draw_disks_panel(mut v, s, hs, left_w - (left_w / 2u16), md_h)
+                        }
+                        draw_net_panel(mut v, s)
+                    }
+                    draw_procs_panel(mut v, s, hs, right_w, lower_h)
+                }
+            } else if is_tall {
+                let max_cpu_h: u16 = if body_h >= 44u16 { 14u16 } else { 11u16 }
+                let min_cpu_h: u16 = 9u16
+                let cpu_h = if want_cpu_h > max_cpu_h { max_cpu_h } else if want_cpu_h < min_cpu_h { min_cpu_h } else { want_cpu_h }
+                let mid_h: u16 = if body_h >= 40u16 { 9u16 } else { 8u16 }
+                let proc_h: u16 = if body_h > cpu_h + mid_h { body_h - cpu_h - mid_h } else { 8u16 }
+
+                let mem_w = (cols * 30u16) / 100u16
+                let dsk_est = (cols * 30u16) / 100u16
+                let net_w = if cols > mem_w + dsk_est { cols - mem_w - dsk_est } else { 36u16 }
+                let md_share = if cols > net_w { cols - net_w } else { cols }
+                let disks_w = md_share - (md_share / 2u16)
+
+                draw_cpu_gpu_band(mut v, s, hs, cols, cpu_h)
+
+                v.row_keyed("tall_mid", tui.Box {
+                    background: pal.bg,
+                    width: tui.Sizing.Fill,
+                    height: tui.Sizing.Fixed { cells: mid_h },
+                }) { mut v =>
+                    draw_mem_panel(mut v, s, hs, mem_w, mid_h)
+                    draw_disks_panel(mut v, s, hs, disks_w, mid_h)
+                    v.col(tui.Box { background: pal.bg, width: tui.Sizing.Fixed { cells: net_w }, height: tui.Sizing.Fill }) { mut v =>
+                        draw_net_panel(mut v, s)
+                    }
+                }
+
+                draw_procs_panel(mut v, s, hs, cols, proc_h)
+            } else {
+                // Compact layout (cols < 100): vertical stack tuned for splits down to 80x24 (and smaller)
+                let ultra_short = body_h <= 21u16
+                let cpu_h: u16 = if ultra_short { 5u16 } else if body_h >= 30u16 { 8u16 } else { 6u16 }
+                let mid_h: u16 = if ultra_short { 5u16 } else if body_h >= 30u16 { 8u16 } else { 6u16 }
+
+                draw_cpu_gpu_band(mut v, s, hs, cols, cpu_h)
+
+                if body_h >= 34u16 {
+                    // Room for Mem+Disks row AND dedicated Net row above Procs
+                    let net_h: u16 = 6u16
+                    let proc_h: u16 = if body_h > cpu_h + mid_h + net_h { body_h - cpu_h - mid_h - net_h } else { 8u16 }
+                    v.row_keyed("compact_md", tui.Box {
+                        background: pal.bg,
+                        width: tui.Sizing.Fill,
+                        height: tui.Sizing.Fixed { cells: mid_h },
+                    }) { mut v =>
+                        draw_mem_panel(mut v, s, hs, cols / 2u16, mid_h)
+                        draw_disks_panel(mut v, s, hs, cols - (cols / 2u16), mid_h)
+                    }
+                    v.col(tui.Box { background: pal.bg, width: tui.Sizing.Fill, height: tui.Sizing.Fixed { cells: net_h } }) { mut v =>
+                        draw_net_panel(mut v, s)
+                    }
+                    draw_procs_panel(mut v, s, hs, cols, proc_h)
+                } else {
+                    // Tight vertical split (e.g. 80x24): compact 3-up Mem/Disks/Net row + Procs below
+                    let proc_h: u16 = if body_h > cpu_h + mid_h { body_h - cpu_h - mid_h } else { 6u16 }
+                    let col3_w = cols / 3u16
+                    v.row_keyed("compact_mdn", tui.Box {
+                        background: pal.bg,
+                        width: tui.Sizing.Fill,
+                        height: tui.Sizing.Fixed { cells: mid_h },
+                    }) { mut v =>
+                        draw_mem_panel(mut v, s, hs, col3_w, mid_h)
+                        draw_disks_panel(mut v, s, hs, col3_w, mid_h)
+                        v.col(tui.Box { background: pal.bg, width: tui.Sizing.FillWeight { weight: 1u8 }, height: tui.Sizing.Fill }) { mut v =>
+                            draw_net_panel(mut v, s)
+                        }
+                    }
+                    draw_procs_panel(mut v, s, hs, cols, proc_h)
+                }
+            }
+        }
+
+        // 3. Transient toast bar (only shown when a signal/action toast is active)
+        if has_toast {
+            draw_status_bar(mut v, s, cols)
+        }
+
+        // 4. Modal overlays (? help, K SIGTERM confirm, x SIGKILL confirm)
+        if s.modal == ModalKind.Help {
+            draw_help_modal(mut v, s, cols)
+        } else if s.modal == ModalKind.ConfirmTerm || s.modal == ModalKind.ConfirmKill {
+            draw_kill_modal(mut v, s, cols)
+        }
+    }
+}

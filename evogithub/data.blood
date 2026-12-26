@@ -6,10 +6,6 @@ pub const SECTION_COUNT: u8 = 2u8
 pub const SECTION_ACTIVITY: u8 = 0u8
 pub const SECTION_REPOS: u8 = 1u8
 
-pub const SPINNER_FRAMES: [str; 10] = [
-    "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
-]
-
 pub const COMMIT_START_GRACE_NS: i64 = 3_000_000_000
 pub const GITHUB_STALE_SEC: i64 = 300
 pub const DIRTY_STALE_SEC: i64 = 60
@@ -44,154 +40,17 @@ pub enum Msg {
     Quit
 }
 
-// ---- Theme Bridge (Linear ui.Color -> 24-bit TrueColor tui.Color) ----
-
-@derive(Copy, Eq)
-pub struct GhPalette {
-    pub bg: tui.Color,
-    pub mantle: tui.Color,
-    pub surface: tui.Color,
-    pub fg: tui.Color,
-    pub muted: tui.Color,
-    pub accent: tui.Color,
-    pub urgent: tui.Color,
-    pub green: tui.Color,
-    pub blue: tui.Color,
-    pub yellow: tui.Color,
-    pub cyan: tui.Color,
-    pub magenta: tui.Color,
-    pub orange: tui.Color,
-    pub divider: tui.Color,
-    pub is_light: bool,
-}
-
-priv fn linear_to_srgb_u8(lin: f32) -> u8 {
-    let c = if lin <= 0.0 { 0.0 } else if lin >= 1.0 { 1.0 } else { lin }
-    let s = if c <= 0.0031308 {
-        c * 12.92
-    } else {
-        1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055
-    }
-    let clamped = if s <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { s }
-    let v = (clamped * 255.0 + 0.5).to_i64()
-    if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
-}
-
-pub fn ui_to_tui_color(c: ui.Color) -> tui.Color {
-    tui.Color.rgb(
-        linear_to_srgb_u8(c.r),
-        linear_to_srgb_u8(c.g),
-        linear_to_srgb_u8(c.b),
-    )
-}
-
-pub fn palette_from_theme(p: theme.Palette) -> GhPalette {
-    GhPalette {
-        bg: ui_to_tui_color(p.bg),
-        mantle: ui_to_tui_color(p.mantle),
-        surface: ui_to_tui_color(p.surface),
-        fg: ui_to_tui_color(p.fg),
-        muted: ui_to_tui_color(p.muted),
-        accent: ui_to_tui_color(p.accent),
-        urgent: ui_to_tui_color(p.urgent),
-        green: ui_to_tui_color(p.green),
-        blue: ui_to_tui_color(p.blue),
-        yellow: ui_to_tui_color(p.yellow),
-        cyan: ui_to_tui_color(p.cyan),
-        magenta: ui_to_tui_color(p.magenta),
-        orange: ui_to_tui_color(p.orange),
-        divider: ui_to_tui_color(p.divider),
-        is_light: theme.color_luma(p.bg) > 0.22,
-    }
-}
-
-pub fn default_gh_palette() -> GhPalette {
-    palette_from_theme(theme.default_palette())
-}
-
-pub fn palette_to_tui_theme(p: GhPalette) -> tui.Theme {
-    let mode = if p.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
-    tui.Theme {
-        sunken: p.mantle,
-        base: p.bg,
-        raised: p.surface,
-        overlay: p.surface,
-        selected: tui.Color.tint(p.surface, p.accent, 48u8),
-        text: tui.InkPen { foreground: p.fg, attributes: 0u16 },
-        title: tui.InkPen { foreground: p.fg, attributes: terminal.ATTR_BOLD.bits },
-        quiet: tui.InkPen { foreground: p.muted, attributes: 0u16 },
-        faint: tui.InkPen { foreground: p.divider, attributes: 0u16 },
-        accent: tui.InkPen { foreground: p.accent, attributes: terminal.ATTR_BOLD.bits },
-        link: tui.InkPen { foreground: p.blue, attributes: terminal.ATTR_UNDERLINE.bits },
-        ok: tui.InkPen { foreground: p.green, attributes: 0u16 },
-        warn: tui.InkPen { foreground: p.yellow, attributes: 0u16 },
-        danger: tui.InkPen { foreground: p.urgent, attributes: 0u16 },
-        border: p.divider,
-        border_focus: p.accent,
-        depth: terminal.ColorDepth.Truecolor,
-        mode,
-    }
-}
-
-priv fn color_rgb(c: tui.Color) -> (u8, u8, u8) {
-    match c.to_term() {
-        .Rgb { r, g, b } => (r, g, b),
-        _ => (0u8, 0u8, 0u8),
-    }
-}
-
-priv fn clamp_unit(v: f64) -> f64 {
-    if !std.f64.is_finite(v) { return 0.0 }
-    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
-}
-
-priv fn clamp_u8_f64(v: f64) -> u8 {
-    if !std.f64.is_finite(v) || v <= 0.0 { return 0u8 }
-    if v >= 255.0 { return 255u8 }
-    (v + 0.5).to_i64().to_u8()
-}
-
-pub fn mix_color(a: tui.Color, b: tui.Color, t: f64) -> tui.Color {
-    let k = clamp_unit(t)
-    let inv = 1.0 - k
-    let (ar, ag, ab) = color_rgb(a)
-    let (br, bg, bb) = color_rgb(b)
-    tui.Color.rgb(
-        clamp_u8_f64(ar.to_f64() * inv + br.to_f64() * k),
-        clamp_u8_f64(ag.to_f64() * inv + bg.to_f64() * k),
-        clamp_u8_f64(ab.to_f64() * inv + bb.to_f64() * k),
-    )
-}
+// ---- Section Hues & Heatmap Level Mapping ----
 
 @budget(max_heap_allocs: 0)
-pub fn activity_border_hue(pal: GhPalette) -> tui.Color {
+pub fn activity_border_hue(pal: evotui.TuiPalette) -> tui.Color {
     pal.magenta
 }
 
 @budget(max_heap_allocs: 0)
-pub fn repos_border_hue(pal: GhPalette) -> tui.Color {
+pub fn repos_border_hue(pal: evotui.TuiPalette) -> tui.Color {
     pal.blue
 }
-
-/// Refined btop/evodash-style section border color (muted pastel unfocused, bright lifted hue when focused).
-pub fn section_border_color(hue: tui.Color, focused: bool, pal: GhPalette) -> tui.Color {
-    if focused {
-        tui.Color.tint(hue, pal.fg, 44u8)
-    } else {
-        let base_border = tui.Color.tint(pal.bg, pal.fg, 58u8)
-        tui.Color.tint(base_border, hue, 184u8)
-    }
-}
-
-pub fn section_title_color(hue: tui.Color, focused: bool, pal: GhPalette) -> tui.Color {
-    if focused {
-        tui.Color.tint(hue, pal.fg, 48u8)
-    } else {
-        hue
-    }
-}
-
-// ---- Heatmap Level Mapping & Braille Spinner ----
 
 /// Maps daily contribution count to 5 intensity levels (`0..=4`), matching `github-status`.
 @budget(max_heap_allocs: 0)
@@ -204,19 +63,14 @@ pub fn heatmap_level(count: i64) -> u8 {
 }
 
 /// Maps heatmap level (`0..=4`) to live theme colors (zero-flash hot-reload friendly).
-pub fn heatmap_level_color(level: u8, pal: GhPalette) -> tui.Color {
+pub fn heatmap_level_color(level: u8, pal: evotui.TuiPalette) -> tui.Color {
     match level {
         0u8 => tui.Color.tint(pal.bg, pal.fg, 40u8),
         1u8 => pal.blue,
-        2u8 => mix_color(pal.blue, pal.cyan, 0.55),
+        2u8 => evotui.mix_color(pal.blue, pal.cyan, 0.55),
         3u8 => pal.cyan,
         _ => pal.magenta,
     }
-}
-
-@budget(max_heap_allocs: 0)
-pub fn spinner_frame(tick: u64) -> str {
-    SPINNER_FRAMES[tick % 10u64]
 }
 
 // ---- Date & Text Helpers ----
@@ -337,32 +191,6 @@ pub fn format_commas(n: i64) -> str {
     out
 }
 
-/// UTF-8 and display-width safe truncation with `…`.
-pub fn truncate_width(s: str, max_cols: u64) -> str {
-    if max_cols == 0u64 || s.len() == 0u64 {
-        return ""
-    }
-    if std.text.str_width(s) <= max_cols {
-        return s.clone()
-    }
-    if max_cols == 1u64 {
-        return "…"
-    }
-    let limit = max_cols - 1u64
-    let b = std.text.Builder.with_capacity(s.len())
-    let used: u64 = 0u64
-    for ch in std.text.chars(s) {
-        let cw = std.text.char_width(ch)
-        if used + cw > limit {
-            break
-        }
-        b.push_char(ch)
-        used += cw
-    }
-    b.push_str("…")
-    b.finish()
-}
-
 pub fn shorten_home_path(path: str, home: str) -> str {
     if home.len() > 0u64 && path.starts_with(home) {
         let rest_start = home.len()
@@ -448,7 +276,7 @@ pub struct GithubSnapshot {
 
 pub struct GhTuiState {
     pub paths: config.Paths,
-    pub pal: GhPalette,
+    pub pal: evotui.TuiPalette,
     pub gh: GithubSnapshot,
     pub raw_gh: str,
     pub raw_dirty: str,
@@ -851,7 +679,7 @@ priv fn read_github_raw_files(p: config.Paths) -> (str, str) needs { std.sys.Fs 
     (gh_raw, dirty_raw)
 }
 
-pub fn empty_state(pal: GhPalette) -> GhTuiState {
+pub fn empty_state(pal: evotui.TuiPalette) -> GhTuiState {
     GhTuiState {
         paths: config.Paths {
             home: "",
@@ -882,7 +710,7 @@ pub fn empty_state(pal: GhPalette) -> GhTuiState {
 }
 
 pub fn load_cached_state(move p: config.Paths) -> GhTuiState needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let pal = palette_from_theme(theme.load_live_with_looks(p.theme_dir, p.state_dir, p.config_dir))
+    let pal = evotui.load_live_palette_dirs(p.theme_dir, p.state_dir)
     let (gh_raw, dirty_raw) = read_github_raw_files(p)
     let gh = parse_github_snapshot(gh_raw, dirty_raw)
     let now_ns = std.sys.Clock.wall().ns
@@ -917,7 +745,7 @@ pub fn load_cached_state(move p: config.Paths) -> GhTuiState needs { std.sys.Fs,
 }
 
 pub fn reload_theme(mut s: GhTuiState) -> bool needs { std.sys.Fs } {
-    let next = palette_from_theme(theme.load_live_with_looks(s.paths.theme_dir, s.paths.state_dir, s.paths.config_dir))
+    let next = evotui.load_live_palette_dirs(s.paths.theme_dir, s.paths.state_dir)
     if next != s.pal {
         s.pal = next
         return true

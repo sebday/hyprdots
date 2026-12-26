@@ -1,0 +1,562 @@
+namespace evotop_collector
+
+@derive(Copy)
+pub enum HostCmd {
+    SetInterval { ms: u64 }
+    SendSignal { req_id: u64, pid: i32, sig: i32 }
+    SetNice { req_id: u64, pid: i32, prio: i32 }
+    Reconnect
+    Shutdown
+}
+
+pub enum CollectorEvent {
+    Sample { host_idx: u64, sample: evotop_model.HostSample }
+    Status { host_idx: u64, status: evotop_model.HostStatus }
+    ActionDone { req_id: u64, host_idx: u64, ok: bool, message: str }
+}
+
+pub struct WorkerBoot {
+    pub host_idx: u64,
+    pub host: evotop_config.HostConfig,
+    pub interval_ms: u64,
+}
+
+priv fn emit_event(
+    evt_ch: std.sync.Channel<CollectorEvent>,
+    wake: sys.WakeSignal,
+    move ev: CollectorEvent,
+) needs { sys.SysHost } {
+    let _ = evt_ch.try_send(move ev)
+    wake.signal()
+}
+
+pub fn drain_host_cmds(
+    cmd_queues: std.sync.Mutex<Vec<Vec<HostCmd>>>,
+    host_idx: u64,
+) -> Vec<HostCmd> {
+    cmd_queues.with { mut qs =>
+        if host_idx < qs.len() && qs[host_idx].len() > 0u64 {
+            std.mem.replace(mut qs[host_idx], [])
+        } else {
+            []
+        }
+    }
+}
+
+priv const MAX_LINE_ACC_BYTES: u64 = 8388608u64
+priv const MAX_STDERR_TAIL_BYTES: u64 = 4096u64
+
+priv fn ssh_command(target: str, interval_ms: u64, oneshot: bool) -> std.sys.Command {
+    let cmd = std.sys.command("ssh")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, "BatchMode=yes")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, "ConnectTimeout=5")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, "ServerAliveInterval=5")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, "ServerAliveCountMax=3")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, "ControlMaster=no")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, "StrictHostKeyChecking=yes")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, "ClearAllForwardings=yes")
+    std.sys.arg(mut cmd, "-T")
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, target)
+    let once_flag = if oneshot { " --once" } else { "" }
+    let boot = remote_bootstrap_arg()
+    // Quote bootstrap safely for remote login shell
+    let quoted = boot.replace("'", "'\"'\"'")
+    std.sys.arg(mut cmd, "python3 -u -c '${quoted}' ${interval_ms}${once_flag}")
+    cmd
+}
+
+priv fn bytes_to_str_opt(b: std.bytes.Bytes) -> Option<str> {
+    try {
+        Option.Some(b.to_str()?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+}
+
+priv fn append_capped_tail(mut tail: std.bytes.Bytes, chunk: std.bytes.Bytes, cap: u64) {
+    if chunk.len() == 0u64 {
+        return
+    }
+    if chunk.len() >= cap {
+        let off = chunk.len() - cap
+        tail.clear()
+        let span = std.bytes.Span { off: off.to_u32(), len: cap.to_u32() }
+        tail.push_bytes(chunk.view_span(span))
+        return
+    }
+    tail.push_bytes(chunk.view_of())
+    if tail.len() > cap {
+        tail.consume(tail.len() - cap)
+    }
+}
+
+priv fn drain_stderr_nonblocking(mut child: std.sys.IoChild, mut stderr_tail: std.bytes.Bytes, timeout_ns: u64) {
+    let loops: u32 = 0u32
+    while loops < 8u32 {
+        let tmp = std.bytes.Bytes.with_capacity(2048u64)
+        let n = try {
+            std.sys.IoChild.read_stderr_within(mut child, mut tmp, if loops == 0u32 { timeout_ns } else { 0u64 })?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n == 0u64 {
+            break
+        }
+        append_capped_tail(mut stderr_tail, tmp, MAX_STDERR_TAIL_BYTES)
+        loops += 1u32
+    }
+}
+
+priv fn push_line_chunk(
+    mut line_buf: std.bytes.Bytes,
+    chunk: std.bytes.Bytes,
+    mut discarding_long_line: bool,
+) {
+    let view = chunk.view_of()
+    let start: u64 = 0u64
+    let n = chunk.len()
+    if discarding_long_line {
+        let nl = std.bytes.find_byte(view, 0u64, n, 10u8)
+        if nl >= n {
+            return
+        }
+        discarding_long_line = false
+        start = nl + 1u64
+        if start >= n {
+            return
+        }
+    }
+    let rem = n - start
+    if line_buf.len() + rem > MAX_LINE_ACC_BYTES {
+        line_buf.clear()
+        let nl = std.bytes.find_byte(view, start, n, 10u8)
+        if nl >= n {
+            discarding_long_line = true
+            return
+        }
+        start = nl + 1u64
+        if start < n {
+            let tail_len = n - start
+            if tail_len <= MAX_LINE_ACC_BYTES {
+                let span = std.bytes.Span { off: start.to_u32(), len: tail_len.to_u32() }
+                line_buf.push_bytes(chunk.view_span(span))
+            } else {
+                discarding_long_line = true
+            }
+        }
+        return
+    }
+    if start == 0u64 {
+        line_buf.push_bytes(view)
+    } else {
+        let span = std.bytes.Span { off: start.to_u32(), len: rem.to_u32() }
+        line_buf.push_bytes(chunk.view_span(span))
+    }
+}
+
+priv fn extract_byte_lines(mut buf: std.bytes.Bytes) -> Vec<str> {
+    let lines: Vec<str> = []
+    let pos: u64 = 0u64
+    let n = buf.len()
+    while pos < n {
+        let nl = std.bytes.find_byte(buf.view_of(), pos, n, 10u8)
+        if nl >= n {
+            break
+        }
+        let line_end = if nl > pos && buf.view_of()[nl - 1u64] == 13u8 { nl - 1u64 } else { nl }
+        let span = std.bytes.Span { off: pos.to_u32(), len: (line_end - pos).to_u32() }
+        let decoded: Option<str> = try {
+            Option.Some(std.bytes.to_str(buf.view_span(span))?)
+        } catch {
+            std.Malformed { .. } => Option.None,
+        }
+        match decoded {
+            .Some(s) => lines.push(s),
+            .None => {},
+        }
+        pos = nl + 1u64
+    }
+    if pos > 0u64 {
+        buf.consume(pos)
+    }
+    lines
+}
+
+/// One-shot remote sample for `evotop check-hosts` and `evotop status --json`.
+pub fn fetch_ssh_once(host: evotop_config.HostConfig) -> (bool, evotop_model.HostSample, str) needs { std.sys.Process } {
+    if !evotop_config.valid_ssh_target(host.target) {
+        return (false, evotop_model.HostSample.empty(host.label), "invalid ssh target")
+    }
+    let cmd = ssh_command(host.target, 500u64, true)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Capture,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let child = try {
+        std.sys.spawn_io(cmd, opts)?
+    } catch {
+        std.sys.IoError { .. } => return (false, evotop_model.HostSample.empty(host.label), "failed to spawn ssh"),
+    }
+    let script = remote_sampler_source()
+    let script_bytes: [u8] = script
+    let wrote = try {
+        std.sys.IoChild.write_all(mut child, script_bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    std.sys.IoChild.close_stdin(mut child)
+    if !wrote {
+        std.sys.IoChild.abort(move child)
+        return (false, evotop_model.HostSample.empty(host.label), "ssh stdin write failed")
+    }
+
+    let line_buf = std.bytes.Bytes.with_capacity(16384u64)
+    let discarding_long_line = false
+    let err_tail = std.bytes.Bytes.new()
+    let got_sample: Option<evotop_model.HostSample> = .None
+    let loops: u32 = 0u32
+    while loops < 80u32 {
+        drain_stderr_nonblocking(mut child, mut err_tail, 0u64)
+        let chunk = std.bytes.Bytes.with_capacity(16384u64)
+        let n = try {
+            std.sys.IoChild.read_stdout_within(mut child, mut chunk, 100000000u64)?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n > 0u64 {
+            push_line_chunk(mut line_buf, chunk, mut discarding_long_line)
+            let ready = extract_byte_lines(mut line_buf)
+            let ri: u64 = 0u64
+            while ri < ready.len() {
+                match parse_remote_line(ready[ri], host.label) {
+                    .Sample { sample } => {
+                        got_sample = .Some(sample)
+                        break
+                    },
+                    _ => {},
+                }
+                ri += 1u64
+            }
+            if got_sample is .Some(_) {
+                break
+            }
+        } else {
+            let exited = try {
+                match std.sys.IoChild.try_wait(mut child)? {
+                    .Some(_) => true,
+                    .None => false,
+                }
+            } catch {
+                std.sys.IoError { .. } => true,
+            }
+            if exited { break }
+        }
+        loops += 1u32
+    }
+    drain_stderr_nonblocking(mut child, mut err_tail, 50000000u64)
+    std.sys.IoChild.abort(move child)
+
+    match move got_sample {
+        .Some(sample) => return (true, sample, ""),
+        .None => {},
+    }
+    // Check any final partial line without trailing newline
+    if line_buf.len() > 0u64 && !discarding_long_line {
+        if bytes_to_str_opt(line_buf) is .Some(last_line) {
+            match parse_remote_line(last_line, host.label) {
+                .Sample { sample } => return (true, sample, ""),
+                _ => {},
+            }
+        }
+    }
+    let stderr_txt = bytes_to_str_opt(err_tail) ?? ""
+    let err_msg = if stderr_txt.trim().len() > 0u64 { stderr_txt.trim() } else { "no sample received" }
+    (false, evotop_model.HostSample.empty(host.label), err_msg)
+}
+
+priv fn write_json_cmd(mut child: std.sys.IoChild, line: str) -> bool {
+    let payload = "${line}\n"
+    let bytes: [u8] = payload
+    try {
+        std.sys.IoChild.write_all(mut child, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Long-running worker for a single SSH host with auto-reconnect and instant stdin command forwarding.
+pub fn run_ssh_worker(
+    host_idx: u64,
+    host: evotop_config.HostConfig,
+    initial_interval_ms: u64,
+    cmd_queues: std.sync.Mutex<Vec<Vec<HostCmd>>>,
+    stop_flag: std.sync.Atomic<bool>,
+    evt_ch: std.sync.Channel<CollectorEvent>,
+    wake: sys.WakeSignal,
+) needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks, sys.SysHost } {
+    let interval_ms = initial_interval_ms
+    let attempt: u32 = 0u32
+    let running = true
+
+    if !evotop_config.valid_ssh_target(host.target) {
+        emit_event(evt_ch, wake, CollectorEvent.Status {
+            host_idx,
+            status: evotop_model.HostStatus.Offline { error: "invalid ssh target" },
+        })
+        return
+    }
+
+    while running && !stop_flag.load(std.sync.Ordering.Acquire) {
+        if attempt == 0u32 {
+            emit_event(evt_ch, wake, CollectorEvent.Status {
+                host_idx,
+                status: evotop_model.HostStatus.Connecting,
+            })
+        } else {
+            emit_event(evt_ch, wake, CollectorEvent.Status {
+                host_idx,
+                status: evotop_model.HostStatus.Reconnecting { attempt, error: "reconnecting" },
+            })
+        }
+
+        let cmd = ssh_command(host.target, interval_ms, false)
+        let opts = std.sys.SpawnOptions {
+            stdin: .Pipe,
+            stdout: .Capture,
+            stderr: .Capture,
+            own_group: true,
+            reset_sigpipe: true,
+        }
+        let spawned: Option<std.sys.IoChild> = try {
+            Option.Some(std.sys.spawn_io(cmd, opts)?)
+        } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("evotop[${host.label}]: spawn_io failed path=${path}")
+                Option.None
+            },
+        }
+
+        let last_err = "ssh connect failed"
+        let manual_reconnect = false
+        match move spawned {
+            .Some(child) => {
+                let stderr_tail = std.bytes.Bytes.new()
+                let script = remote_sampler_source()
+                let sb: [u8] = script
+                let sent_script = try {
+                    std.sys.IoChild.write_all(mut child, sb)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+
+                if sent_script {
+                    let line_buf = std.bytes.Bytes.with_capacity(16384u64)
+                    let discarding_long_line = false
+                    let online = false
+                    let want_reconnect = false
+
+                    while running && !want_reconnect {
+                        if stop_flag.load(std.sync.Ordering.Acquire) {
+                            let _ = write_json_cmd(mut child, "{\"cmd\":\"quit\"}")
+                            running = false
+                            break
+                        }
+                        // Process full batch so Shutdown / SetInterval behind Reconnect are never dropped
+                        let batch = drain_host_cmds(cmd_queues, host_idx)
+                        let bi: u64 = 0u64
+                        while bi < batch.len() {
+                            match batch[bi] {
+                                .Shutdown => {
+                                    let _ = write_json_cmd(mut child, "{\"cmd\":\"quit\"}")
+                                    running = false
+                                    break
+                                },
+                                .Reconnect => {
+                                    want_reconnect = true
+                                    manual_reconnect = true
+                                },
+                                .SetInterval { ms } => {
+                                    interval_ms = evotop_config.clamp_interval(ms)
+                                    if !want_reconnect {
+                                        let _ = write_json_cmd(mut child, "{\"cmd\":\"interval\",\"ms\":${interval_ms}}")
+                                    }
+                                },
+                                .SendSignal { req_id, pid, sig } => {
+                                    if !host.allow_signals {
+                                        emit_event(evt_ch, wake, CollectorEvent.ActionDone {
+                                            req_id,
+                                            host_idx,
+                                            ok: false,
+                                            message: "signals disabled for ${host.label}",
+                                        })
+                                    } else if want_reconnect || !write_json_cmd(mut child, "{\"cmd\":\"signal\",\"id\":${req_id},\"pid\":${pid},\"sig\":${sig}}") {
+                                        emit_event(evt_ch, wake, CollectorEvent.ActionDone {
+                                            req_id,
+                                            host_idx,
+                                            ok: false,
+                                            message: "ssh pipe closed on ${host.label}",
+                                        })
+                                        want_reconnect = true
+                                    }
+                                },
+                                .SetNice { req_id, pid, prio } => {
+                                    if !host.allow_signals {
+                                        emit_event(evt_ch, wake, CollectorEvent.ActionDone {
+                                            req_id,
+                                            host_idx,
+                                            ok: false,
+                                            message: "signals disabled for ${host.label}",
+                                        })
+                                    } else if want_reconnect || !write_json_cmd(mut child, "{\"cmd\":\"nice\",\"id\":${req_id},\"pid\":${pid},\"prio\":${prio}}") {
+                                        emit_event(evt_ch, wake, CollectorEvent.ActionDone {
+                                            req_id,
+                                            host_idx,
+                                            ok: false,
+                                            message: "ssh pipe closed on ${host.label}",
+                                        })
+                                        want_reconnect = true
+                                    }
+                                },
+                            }
+                            bi += 1u64
+                        }
+                        if !running || want_reconnect { break }
+
+                        // Non-blocking drain of stderr so >64KB stderr never deadlocks ssh
+                        drain_stderr_nonblocking(mut child, mut stderr_tail, 0u64)
+
+                        let chunk = std.bytes.Bytes.with_capacity(16384u64)
+                        let n = try {
+                            std.sys.IoChild.read_stdout_within(mut child, mut chunk, 120000000u64)?
+                        } catch {
+                            std.sys.IoError { .. } => 0u64,
+                        }
+                        if n > 0u64 {
+                            push_line_chunk(mut line_buf, chunk, mut discarding_long_line)
+                            let ready = extract_byte_lines(mut line_buf)
+                            let ri: u64 = 0u64
+                            while ri < ready.len() {
+                                match parse_remote_line(ready[ri], host.label) {
+                                    .Sample { sample } => {
+                                        if !online {
+                                            online = true
+                                            attempt = 0u32
+                                            emit_event(evt_ch, wake, CollectorEvent.Status {
+                                                host_idx,
+                                                status: evotop_model.HostStatus.Online,
+                                            })
+                                        }
+                                        emit_event(evt_ch, wake, CollectorEvent.Sample { host_idx, sample })
+                                    },
+                                    .Ack { req_id, ok, error } => {
+                                        let msg = if ok { "ok on ${host.label}" } else { "${host.label}: ${error}" }
+                                        emit_event(evt_ch, wake, CollectorEvent.ActionDone {
+                                            req_id,
+                                            host_idx,
+                                            ok,
+                                            message: msg,
+                                        })
+                                    },
+                                    .Ignore => {},
+                                }
+                                ri += 1u64
+                            }
+                        } else {
+                            let exited = try {
+                                match std.sys.IoChild.try_wait(mut child)? {
+                                    .Some(_) => true,
+                                    .None => false,
+                                }
+                            } catch {
+                                std.sys.IoError { .. } => true,
+                            }
+                            if exited {
+                                last_err = "ssh stream closed"
+                                break
+                            }
+                        }
+                    }
+                }
+                drain_stderr_nonblocking(mut child, mut stderr_tail, 20000000u64)
+                let etxt = bytes_to_str_opt(stderr_tail) ?? ""
+                if etxt.trim().len() > 0u64 {
+                    last_err = etxt.trim()
+                }
+                std.sys.Stdio.eprintln("evotop[${host.label}]: stream ended (${last_err}) sent_script=${sent_script}")
+                std.sys.IoChild.abort(move child)
+            },
+            .None => {},
+        }
+
+        if !running || stop_flag.load(std.sync.Ordering.Acquire) { break }
+
+        // Explicit manual reconnect skips backoff and reconnects immediately
+        if manual_reconnect {
+            attempt = 0u32
+            continue
+        }
+
+        attempt += 1u32
+        emit_event(evt_ch, wake, CollectorEvent.Status {
+            host_idx,
+            status: evotop_model.HostStatus.Reconnecting { attempt, error: last_err.clone() },
+        })
+
+        let backoff_ms: u64 = if attempt <= 1u32 { 2000u64 }
+            else if attempt == 2u32 { 4000u64 }
+            else if attempt == 3u32 { 8000u64 }
+            else { 15000u64 }
+        let waited: u64 = 0u64
+        while running && waited < backoff_ms && !stop_flag.load(std.sync.Ordering.Acquire) {
+            let batch = drain_host_cmds(cmd_queues, host_idx)
+            let wake_now = false
+            let bi: u64 = 0u64
+            while bi < batch.len() {
+                match batch[bi] {
+                    .Shutdown => { running = false; break },
+                    .Reconnect => { wake_now = true; attempt = 0u32 },
+                    .SetInterval { ms } => { interval_ms = evotop_config.clamp_interval(ms) },
+                    .SendSignal { req_id, .. } => {
+                        emit_event(evt_ch, wake, CollectorEvent.ActionDone {
+                            req_id,
+                            host_idx,
+                            ok: false,
+                            message: "${host.label} is offline",
+                        })
+                    },
+                    .SetNice { req_id, .. } => {
+                        emit_event(evt_ch, wake, CollectorEvent.ActionDone {
+                            req_id,
+                            host_idx,
+                            ok: false,
+                            message: "${host.label} is offline",
+                        })
+                    },
+                }
+                bi += 1u64
+            }
+            if !running || wake_now { break }
+            let _ = try {
+                std.tasks.sleep(std.time.millis(200))?
+                true
+            } catch {
+                std.tasks.Cancelled { .. } => { running = false; false },
+            }
+            waited += 200u64
+        }
+    }
+}

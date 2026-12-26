@@ -1,0 +1,133 @@
+namespace evotop_model
+
+pub fn format_1dp(v: f64) -> str {
+    let clean = if v != v { 0.0 } else { v }
+    let neg = clean < 0.0
+    let a = if neg { -clean } else { clean }
+    let tenths = (a * 10.0 + 0.5).to_i64()
+    let whole = tenths / 10
+    let frac = tenths % 10
+    let sign = if neg && tenths > 0 { "-" } else { "" }
+    "${sign}${whole}.${frac}"
+}
+
+pub fn format_2dp(v: f64) -> str {
+    let clean = if v != v { 0.0 } else { v }
+    let neg = clean < 0.0
+    let a = if neg { -clean } else { clean }
+    let hundredths = (a * 100.0 + 0.5).to_i64()
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    let sign = if neg && hundredths > 0 { "-" } else { "" }
+    let fs = if frac < 10 { "0${frac}" } else { "${frac}" }
+    "${sign}${whole}.${fs}"
+}
+
+pub fn format_bytes_iec(bytes: u64) -> str {
+    let b = bytes.to_f64()
+    let kib: f64 = 1024.0
+    let mib: f64 = 1048576.0
+    let gib: f64 = 1073741824.0
+    let tib: f64 = 1099511627776.0
+    if b >= tib { return "${format_2dp(b / tib)} TiB" }
+    if b >= gib {
+        if b >= gib * 100.0 { return "${(b / gib + 0.5).to_i64()} GiB" }
+        return "${format_1dp(b / gib)} GiB"
+    }
+    if b >= mib {
+        if b >= mib * 100.0 { return "${(b / mib + 0.5).to_i64()} MiB" }
+        return "${format_1dp(b / mib)} MiB"
+    }
+    if b >= kib {
+        return "${(b / kib + 0.5).to_i64()} KiB"
+    }
+    "${bytes} B"
+}
+
+pub fn format_bytes_compact(bytes: u64) -> str {
+    let b = bytes.to_f64()
+    let kib: f64 = 1024.0
+    let mib: f64 = 1048576.0
+    let gib: f64 = 1073741824.0
+    let tib: f64 = 1099511627776.0
+    if b >= tib { return "${format_1dp(b / tib)}T" }
+    if b >= gib { return "${format_1dp(b / gib)}G" }
+    if b >= mib { return "${(b / mib + 0.5).to_i64()}M" }
+    if b >= kib { return "${(b / kib + 0.5).to_i64()}K" }
+    "${bytes}B"
+}
+
+pub fn format_rate_iec(bps: f64) -> str {
+    let b = if bps < 0.0 || bps != bps { 0.0 } else { bps }
+    let kib: f64 = 1024.0
+    let mib: f64 = 1048576.0
+    let gib: f64 = 1073741824.0
+    if b >= gib { return "${format_2dp(b / gib)} GiB/s" }
+    if b >= mib { return "${format_2dp(b / mib)} MiB/s" }
+    if b >= kib { return "${(b / kib + 0.5).to_i64()} KiB/s" }
+    "${(b + 0.5).to_i64()} B/s"
+}
+
+pub fn format_rate_compact(bps: f64) -> str {
+    let b = if bps < 0.0 || bps != bps { 0.0 } else { bps }
+    let kib: f64 = 1024.0
+    let mib: f64 = 1048576.0
+    let gib: f64 = 1073741824.0
+    if b >= gib { return "${format_1dp(b / gib)}G" }
+    if b >= mib { return "${format_1dp(b / mib)}M" }
+    if b >= kib { return "${(b / kib + 0.5).to_i64()}K" }
+    "${(b + 0.5).to_i64()}B"
+}
+
+pub fn format_uptime(sec: u64) -> str {
+    let days = sec / 86400u64
+    let rem = sec % 86400u64
+    let hrs = rem / 3600u64
+    let mins = (rem % 3600u64) / 60u64
+    let ms = if mins < 10u64 { "0${mins}" } else { "${mins}" }
+    let hs = if hrs < 10u64 { "0${hrs}" } else { "${hrs}" }
+    if days > 0u64 {
+        "up ${days}d ${hs}:${ms}"
+    } else {
+        "up ${hs}:${ms}"
+    }
+}
+
+pub fn format_elapsed(sec: u64) -> str {
+    let hrs = sec / 3600u64
+    let mins = (sec % 3600u64) / 60u64
+    let secs = sec % 60u64
+    let hs = if hrs < 10u64 { "0${hrs}" } else { "${hrs}" }
+    let ms = if mins < 10u64 { "0${mins}" } else { "${mins}" }
+    let ss = if secs < 10u64 { "0${secs}" } else { "${secs}" }
+    "${hs}:${ms}:${ss}"
+}
+
+pub fn format_freq_ghz(mhz: f64) -> str {
+    if mhz <= 0.0 { return "" }
+    "${format_1dp(mhz / 1000.0)} GHz"
+}
+
+pub fn format_temp_opt(t: Option<f64>) -> str {
+    match t {
+        .Some(c) => "${(c + 0.5).to_i64()}°C",
+        .None => "",
+    }
+}
+
+pub fn format_watts_opt(w: Option<f64>) -> str {
+    match w {
+        .Some(val) => "${format_1dp(val)}W",
+        .None => "",
+    }
+}
+
+pub fn format_pct_int(v: f64) -> str {
+    let c = clamp_pct(v)
+    "${(c + 0.5).to_i64()}%"
+}
+
+pub fn format_cpu_pct(v: f64) -> str {
+    let clean = if v < 0.0 || v != v { 0.0 } else { v }
+    format_1dp(clean)
+}

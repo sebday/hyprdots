@@ -1,0 +1,604 @@
+namespace evoplayer
+
+priv fn make_fixture_model() -> Model {
+    let s = blank_model("/tmp/evoplayer-test.sock")
+    s.title = "Archangel"
+    s.artist = "Burial"
+    s.album = "Untrue"
+    s.genre = "Dubstep"
+    s.year = "2007"
+    s.label = "Hyperdub"
+    s.state = PlayState.Playing
+    s.path = "/music/burial/02-archangel.flac"
+    s.liked = true
+    s.shuffle = false
+    s.repeat = true
+    s.volume = 78
+    s.position_sec = 84.0
+    s.duration_sec = 238.0
+    s.position = "1:24"
+    s.duration = "3:58"
+    s.queue_count = 3
+    s.playlist_count = 4
+    s.genre_count = 12
+    s.mix_count = 6
+    s.queue_seconds = 8040.0
+    s.tracks = [
+        TrackRow {
+            path: "/music/burial/01-untrue.flac",
+            title: "Untrue",
+            artist: "Burial",
+            album: "Untrue",
+            genre: "Dubstep",
+            year: "2007",
+            label: "Hyperdub",
+            duration: "6:16",
+            duration_sec: 376.0,
+            thumb: "",
+            art: "",
+            liked: false,
+        },
+        TrackRow {
+            path: "/music/burial/02-archangel.flac",
+            title: "Archangel",
+            artist: "Burial",
+            album: "Untrue",
+            genre: "Dubstep",
+            year: "2007",
+            label: "Hyperdub",
+            duration: "3:58",
+            duration_sec: 238.0,
+            thumb: "",
+            art: "",
+            liked: true,
+        },
+        TrackRow {
+            path: "/music/burial/03-near-dark.flac",
+            title: "Near Dark",
+            artist: "Burial",
+            album: "Untrue",
+            genre: "Dubstep",
+            year: "2007",
+            label: "Hyperdub",
+            duration: "3:54",
+            duration_sec: 234.0,
+            thumb: "",
+            art: "",
+            liked: false,
+        },
+    ]
+    s.wave = [30, 80, 140, 210, 250, 190, 110, 60, 175, 230, 160, 95, 40, 180, 220, 130]
+    s.viz = [0.2, 0.5, 0.85, 0.6, 0.35, 0.75, 0.9, 0.4]
+    s.sel = 1
+    s
+}
+
+priv fn render_headless(mut s: Model, cols: u16, rows: u16) -> (tui.Runtime<Msg>, str) {
+    let caps = terminal.caps_for("xterm-ghostty", "truecolor", .None, .Some("ghostty"))
+    let cfg = tui.RunConfig { alt_screen: true, init_cap: 512u64 }
+    let rt = tui.Runtime.new<Msg>(cols, rows, ui.tokens.Theme.Dark, caps, cfg)
+    rt.set_theme(evotui.to_tui_theme(s.pal, caps.color))
+    sync_layout_metrics(mut s, cols, rows)
+    let _ = rt.render_with_canvas(
+        1000u64,
+        { mut v => draw_tui(s, mut v) },
+        { decl, laid, mut grid => paint_all_canvases(decl, laid, mut grid, s) },
+    )
+    let text = rt.capture_text()
+    (rt, text)
+}
+
+priv fn key_ev(code: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key {
+        code,
+        mods,
+        kind: terminal.KEY_PRESS,
+        key: 0u32,
+        us_key: .None,
+    }
+}
+
+priv fn click_ev(col: u32, row: u32) -> terminal.Event {
+    terminal.Event.Mouse {
+        kind: terminal.MOUSE_PRESS,
+        button: 0u8,
+        mods: 0u8,
+        col,
+        row,
+    }
+}
+
+priv fn click_keyed_msg(mut rt: tui.Runtime<Msg>, key: str) -> Option<Msg> {
+    match keyed_node_rect(rt.view.decl, rt.laid, key) {
+        .Some(a) => match rt.route_event(click_ev(a.x.to_u32(), a.y.to_u32())) {
+            .Some(ix) => rt.msg_at(ix),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+test "palette: TOML and JSON parsing override colors and derive borders" {
+    let base = evotui.default_palette()
+    let toml_txt = "# theme\nbackground = \"#101218\"\nforeground = '#e0e6f0'\naccent = \"#ff6600\"\ncolor2 = \"#22cc66\"\n"
+    let p1 = evotui.parse_colors_toml(toml_txt, base)
+    assert(evotui.color_rgb(p1.bg) == (0x10u8, 0x12u8, 0x18u8))
+    assert(evotui.color_rgb(p1.fg) == (0xe0u8, 0xe6u8, 0xf0u8))
+    assert(evotui.color_rgb(p1.accent) == (0xffu8, 0x66u8, 0x00u8))
+    assert(evotui.color_rgb(p1.green) == (0x22u8, 0xccu8, 0x66u8))
+    assert(base != p1)
+
+    let json_txt = "{\"accent\":\"#00ccff\",\"urgent\":\"#ee2244\"}"
+    let p2 = evotui.parse_theme_json(json_txt, p1)
+    assert(evotui.color_rgb(p2.accent) == (0x00u8, 0xccu8, 0xffu8))
+    assert(evotui.color_rgb(p2.urgent) == (0xeeu8, 0x22u8, 0x44u8))
+    assert(evotui.color_rgb(p2.bg) == (0x10u8, 0x12u8, 0x18u8))
+
+    let sb = evotui.border_color(p2, p2.green, false)
+    assert(sb.raw() != p2.border.raw())
+    assert(evotui.on_fill(p2, tui.Color.rgb(240u8, 240u8, 240u8)).raw() == p2.bg.raw())
+    assert(evotui.on_fill(p2, tui.Color.rgb(10u8, 10u8, 10u8)).raw() == p2.fg.raw())
+}
+
+test "clock labels and long clock format cleanly" {
+    assert(clock_label(0.0) == "0:00")
+    assert(clock_label(65.2) == "1:05")
+    assert(clock_label(260.5) == "4:20")
+    assert(long_clock(8040.0) == "2h 14m")
+    assert(long_clock(900.0) == "15m")
+}
+
+test "fieldset notch width and UTF-8 truncation" {
+    assert(evotui.superscript_digit(1u64) == "¹")
+    assert(evotui.superscript_digit(4u64) == "⁴")
+    assert(evotui.notch_width("¹", "Queue") == 10u64)
+    assert(evotui.notch_width("", "") == 0u64)
+    let fitted = fit_fieldset_title("Very Long Playlist Name Here", "²", 16u64)
+    assert(std.text.str_width(fitted) <= 11u64)
+    assert(fitted.ends_with("…"))
+}
+
+test "braille dot bits and waveform profile painting" {
+    assert(evotui.braille_dot_bit(0u64, 0u64) == 0x01u8)
+    assert(evotui.braille_dot_bit(1u64, 3u64) == 0x80u8)
+
+    let s = make_fixture_model()
+    let prof = sample_wave_profile(s, 40u64)
+    assert(prof.len() == 40u64)
+    let max_a = 0.0
+    for i in 0u64..prof.len() {
+        if prof[i] > max_a { max_a = prof[i] }
+    }
+    assert(max_a > 0.7)
+
+    let grid = terminal.new_grid(40u64, 3u64)
+    paint_wave_canvas(mut grid, ui.tokens.Area { x: 0u16, y: 0u16, w: 40u16, h: 3u16 }, s)
+    let saw_braille = false
+    let saw_playhead = false
+    for r in 0u64..3u64 {
+        for c in 0u64..40u64 {
+            let txt = terminal.cell_text(grid, c, r)
+            if txt == "┃" {
+                saw_playhead = true
+            }
+            for cp in txt.chars() {
+                if cp >= 0x2801u32 && cp <= 0x28FFu32 {
+                    saw_braille = true
+                }
+            }
+        }
+    }
+    assert(saw_braille)
+    assert(saw_playhead)
+}
+
+test "key and mouse mapping handles normal, search, help, and modifiers" {
+    let s = make_fixture_model()
+    s.page_size = 20
+
+    // Normal mode
+    assert(map_terminal_event(s, key_ev(113u32, 0u8)) == .Some(Msg.Quit))
+    assert(map_terminal_event(s, key_ev(99u32, terminal.MOD_CTRL)) == .Some(Msg.Quit))
+    assert(map_terminal_event(s, key_ev(32u32, 0u8)) == .Some(Msg.Toggle))
+    assert(map_terminal_event(s, key_ev(106u32, 0u8)) == .Some(Msg.StepSel { delta: 1 }))
+    assert(map_terminal_event(s, key_ev(107u32, 0u8)) == .Some(Msg.StepSel { delta: -1 }))
+    assert(map_terminal_event(s, key_ev(100u32, terminal.MOD_CTRL)) == .Some(Msg.StepSel { delta: 10 }))
+    assert(map_terminal_event(s, key_ev(117u32, terminal.MOD_CTRL)) == .Some(Msg.StepSel { delta: -10 }))
+    assert(map_terminal_event(s, key_ev(103u32, 0u8)) == .Some(Msg.SelectFirst))
+    assert(map_terminal_event(s, key_ev(71u32, terminal.MOD_SHIFT)) == .Some(Msg.SelectLast))
+    assert(map_terminal_event(s, key_ev(49u32, 0u8)) == .Some(Msg.ShowQueue))
+    assert(map_terminal_event(s, key_ev(50u32, 0u8)) == .Some(Msg.ShowPlaylists))
+    assert(map_terminal_event(s, key_ev(51u32, 0u8)) == .Some(Msg.ShowGenres))
+    assert(map_terminal_event(s, key_ev(52u32, 0u8)) == .Some(Msg.ShowMixes))
+    assert(map_terminal_event(s, key_ev(53u32, 0u8)) == .Some(Msg.OpenSearch))
+    assert(map_terminal_event(s, key_ev(terminal.KEY_TAB, 0u8)) == .Some(Msg.NextTab))
+    assert(map_terminal_event(s, key_ev(terminal.KEY_TAB, terminal.MOD_SHIFT)) == .Some(Msg.PrevTab))
+    assert(map_terminal_event(s, key_ev(63u32, terminal.MOD_SHIFT)) == .Some(Msg.ToggleHelp))
+    assert(map_terminal_event(s, key_ev(47u32, 0u8)) == .Some(Msg.OpenSearch))
+    assert(map_terminal_event(s, key_ev(101u32, 0u8)) == .Some(Msg.OpenTagEditor { index: 1 }))
+    assert(map_terminal_event(s, key_ev(108u32, 0u8)) == .Some(Msg.Like))
+    assert(map_terminal_event(s, key_ev(115u32, 0u8)) == .Some(Msg.Shuffle))
+    assert(map_terminal_event(s, key_ev(114u32, 0u8)) == .Some(Msg.Repeat))
+    assert(map_terminal_event(s, key_ev(45u32, 0u8)) == .Some(Msg.VolDown))
+    assert(map_terminal_event(s, key_ev(61u32, 0u8)) == .Some(Msg.VolUp))
+
+    // Normal mode rejects Ctrl/Alt-modified keys and KEY_RELEASE
+    assert(map_terminal_event(s, key_ev(113u32, terminal.MOD_ALT)) == .None)
+    let rel = terminal.Event.Key { code: 113u32, mods: 0u8, kind: terminal.KEY_RELEASE, key: 0u32, us_key: .None }
+    assert(map_terminal_event(s, rel) == .None)
+
+    // Mouse wheel scroll
+    let wheel_up = terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_UP, button: 0u8, mods: 0u8, col: 10u32, row: 10u32 }
+    let wheel_dn = terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_DOWN, button: 0u8, mods: 0u8, col: 10u32, row: 10u32 }
+    assert(map_terminal_event(s, wheel_up) == .Some(Msg.StepSel { delta: -3 }))
+    assert(map_terminal_event(s, wheel_dn) == .Some(Msg.StepSel { delta: 3 }))
+
+    // Search mode: '5' and 'e' type into query instead of triggering shortcuts
+    s.search_focus = true
+    assert(map_terminal_event(s, key_ev(113u32, 0u8)) == .Some(Msg.SearchChar { ch: 113u32 }))
+    assert(map_terminal_event(s, key_ev(53u32, 0u8)) == .Some(Msg.SearchChar { ch: 53u32 }))
+    assert(map_terminal_event(s, key_ev(101u32, 0u8)) == .Some(Msg.SearchChar { ch: 101u32 }))
+    assert(map_terminal_event(s, key_ev(terminal.KEY_BACKSPACE, 0u8)) == .Some(Msg.SearchBackspace))
+    assert(map_terminal_event(s, key_ev(terminal.KEY_ENTER, 0u8)) == .Some(Msg.SearchConfirm))
+    assert(map_terminal_event(s, key_ev(terminal.KEY_ESCAPE, 0u8)) == .Some(Msg.CloseSearch))
+
+    // Help modal traps keys
+    s.search_focus = false
+    s.help_open = true
+    assert(map_terminal_event(s, key_ev(106u32, 0u8)) == .None)
+    assert(map_terminal_event(s, key_ev(terminal.KEY_ESCAPE, 0u8)) == .Some(Msg.CloseHelp))
+    assert(map_terminal_event(s, key_ev(63u32, 0u8)) == .Some(Msg.CloseHelp))
+    assert(map_terminal_event(s, key_ev(113u32, 0u8)) == .Some(Msg.Quit))
+}
+
+test "search UTF-8 backspace and paste sanitization" {
+    let s = blank_model("/tmp/test.sock")
+    assert(search_push_paste(mut s, "café\u{1b}[31m\nbeat"))
+    assert(!s.query.contains("\u{1b}"))
+    assert(s.query.starts_with("café"))
+    s.query = "café"
+    assert(search_backspace(mut s))
+    assert(s.query == "caf")
+    assert(search_backspace(mut s))
+    assert(s.query == "ca")
+    s.query = "音楽"
+    assert(search_backspace(mut s))
+    assert(s.query == "音")
+}
+
+test "view tab cycling and help modal UI transitions" {
+    assert(view_tab_next(ViewTab.Queue) == ViewTab.Playlists)
+    assert(view_tab_next(ViewTab.Playlists) == ViewTab.Genres)
+    assert(view_tab_next(ViewTab.Genres) == ViewTab.Mixes)
+    assert(view_tab_next(ViewTab.Mixes) == ViewTab.Queue)
+    assert(view_tab_prev(ViewTab.Queue) == ViewTab.Mixes)
+    assert(parse_play_state("playing") == PlayState.Playing)
+    assert(parse_play_state("paused") == PlayState.Paused)
+    assert(parse_play_state("stopped") == PlayState.Stopped)
+
+    let s = make_fixture_model()
+    assert(!s.help_open)
+    assert(apply_ui_msg(mut s, Msg.ToggleHelp) == .Some(tui.Action.Redraw))
+    assert(s.help_open)
+    assert(apply_ui_msg(mut s, Msg.CloseHelp) == .Some(tui.Action.Redraw))
+    assert(!s.help_open)
+}
+
+test "kitty escape sequence helpers emit expected commands" {
+    let seq = kitty_place(7u32, 3u16, 2u16, 10u16, 5u16)
+    assert(seq.contains("\u{1b}[3;4H"))
+    assert(seq.contains("i=7"))
+    assert(seq.contains("c=10"))
+    assert(seq.contains("r=5"))
+    assert(kitty_clear() == "\u{1b}_Ga=d,d=a,q=2\u{1b}\\")
+    assert(kitty_clear_all() == "\u{1b}_Ga=d,d=A,q=2\u{1b}\\")
+    assert(kitty_delete_id(42u32) == "\u{1b}_Ga=d,d=I,i=42,q=2\u{1b}\\")
+    let tx = kitty_transmit_b64(9u32, "AQID")
+    assert(tx.contains("a=t,f=100,i=9,q=2,m=0;AQID"))
+
+    // Verify rounded-corner alpha mask zeroes corners while preserving interior
+    let px: Vec<u8> = Vec.with_capacity(40u64 * 40u64 * 4u64)
+    for _ in 0u64..(40u64 * 40u64 * 4u64) {
+        px.push(255u8)
+    }
+    round_image_corners(mut px, 40u32, 40u32, 8.0)
+    assert(px[3u64] == 0u8)
+    assert(px[(39u64 * 40u64 + 39u64) * 4u64 + 3u64] == 0u8)
+    assert(px[(20u64 * 40u64 + 20u64) * 4u64 + 3u64] == 255u8)
+}
+
+test "headless render: standard 120x36 paints rounded fieldset notches, waveform, and tracks" {
+    let s = make_fixture_model()
+    let (rt, text) = render_headless(mut s, 120u16, 36u16)
+    assert(text.contains("╭"))
+    assert(text.contains("┐"))
+    assert(text.contains("┌"))
+    assert(text.contains("╰"))
+    assert(text.contains("┘"))
+    assert(text.contains("└"))
+    assert(text.contains("¹Queue"))
+    assert(text.contains("²Playlists"))
+    assert(text.contains("³Genres"))
+    assert(text.contains("⁴Mixes"))
+    assert(text.contains("⁵Search"))
+    assert(!text.contains("/Search"))
+    assert(text.contains("▶ Archangel"))
+    assert(text.contains("Burial · 2007 · Dubstep"))
+    assert(!text.contains("Burial  ·  Untrue"))
+    assert(!text.contains("78%"))
+    assert(text.contains("1:24"))
+    assert(text.contains("3:58"))
+    assert(!text.contains("1:24 / 3:58"))
+    assert(text.contains("Archangel"))
+    assert(text.contains("Burial"))
+    assert(text.contains("Near Dark"))
+    assert(text.contains("3 tracks · 2h 14m"))
+    assert(text.contains("? help"))
+    assert(!text.contains("space play"))
+    assert(text.contains("artist"))
+    assert(text.contains("genre"))
+    assert(text.contains("year"))
+    assert(text.contains("time"))
+    assert(!text.contains("ARTIST"))
+    assert(!text.contains("GENRE"))
+
+    // Verify single-row Now Playing controls ordering:
+    // [▶] [⏮] [⏭] -> (- [bar] +) -> (⇄ ↻ ♡) -> (artist · year · genre)
+    match (
+        keyed_node_rect(rt.view.decl, rt.laid, "btn_play"),
+        keyed_node_rect(rt.view.decl, rt.laid, "btn_prev"),
+        keyed_node_rect(rt.view.decl, rt.laid, "btn_next"),
+        keyed_node_rect(rt.view.decl, rt.laid, "btn_vdown"),
+        keyed_node_rect(rt.view.decl, rt.laid, "vol_bar"),
+        keyed_node_rect(rt.view.decl, rt.laid, "btn_vup"),
+        keyed_node_rect(rt.view.decl, rt.laid, "btn_shuf"),
+        keyed_node_rect(rt.view.decl, rt.laid, "btn_rep"),
+        keyed_node_rect(rt.view.decl, rt.laid, "btn_like"),
+        keyed_node_rect(rt.view.decl, rt.laid, "now_meta"),
+    ) {
+        (.Some(a_play), .Some(a_prev), .Some(a_next), .Some(a_vd), .Some(a_vb), .Some(a_vu), .Some(a_sh), .Some(a_rp), .Some(a_lk), .Some(a_mt)) => {
+            assert(a_play.y == a_prev.y && a_prev.y == a_next.y && a_next.y == a_vd.y)
+            assert(a_vd.y == a_vb.y && a_vb.y == a_vu.y && a_vu.y == a_sh.y)
+            assert(a_sh.y == a_rp.y && a_rp.y == a_lk.y && a_lk.y == a_mt.y)
+            assert(a_play.x < a_prev.x && a_prev.x < a_next.x)
+            assert(a_next.x < a_vd.x && a_vd.x < a_vb.x && a_vb.x < a_vu.x)
+            assert(a_vu.x < a_sh.x && a_sh.x < a_rp.x && a_rp.x < a_lk.x)
+            assert(a_lk.x < a_mt.x)
+            assert(a_play.w == 3u16)
+            // Verify vol_bar left/mid/right click maps to 0 / ~50 / 100
+            assert(hit_vol_bar(rt.view.decl, rt.laid, a_vb.x.to_i16(), a_vb.y.to_i16()) == .Some(Msg.SetVolume { volume: 0 }))
+            assert(hit_vol_bar(rt.view.decl, rt.laid, (a_vb.x + a_vb.w - 1u16).to_i16(), a_vb.y.to_i16()) == .Some(Msg.SetVolume { volume: 100 }))
+            match hit_vol_bar(rt.view.decl, rt.laid, (a_vb.x + a_vb.w / 2u16).to_i16(), a_vb.y.to_i16()) {
+                .Some(Msg.SetVolume { volume }) => assert(volume >= 40 && volume <= 60),
+                _ => assert(false),
+            }
+        },
+        _ => assert(false),
+    }
+
+    // Verify every control button hitbox routes to its exact Msg
+    assert(click_keyed_msg(mut rt, "btn_play") == .Some(Msg.Toggle))
+    assert(click_keyed_msg(mut rt, "btn_prev") == .Some(Msg.Prev))
+    assert(click_keyed_msg(mut rt, "btn_next") == .Some(Msg.Next))
+    assert(click_keyed_msg(mut rt, "btn_vdown") == .Some(Msg.VolDown))
+    assert(click_keyed_msg(mut rt, "btn_vup") == .Some(Msg.VolUp))
+    assert(click_keyed_msg(mut rt, "btn_shuf") == .Some(Msg.Shuffle))
+    assert(click_keyed_msg(mut rt, "btn_rep") == .Some(Msg.Repeat))
+    assert(click_keyed_msg(mut rt, "btn_like") == .Some(Msg.Like))
+
+    // Verify play and pause buttons share identical fixed odd width (3 cells) with 1-cell centered glyphs
+    assert(display_width("\u{f040a}") == 1u64)
+    assert(display_width("\u{f03e4}") == 1u64)
+    let paused = make_fixture_model()
+    paused.state = PlayState.Paused
+    let (prt_p, _) = render_headless(mut paused, 120u16, 36u16)
+    match keyed_node_rect(prt_p.view.decl, prt_p.laid, "btn_play") {
+        .Some(pause_a) => assert(pause_a.w == 3u16),
+        .None => assert(false),
+    }
+
+    // Verify Track rows span full inner width edge-to-edge (between borders) with 1-col padding,
+    // 2-row height, 4x2 art slots, start after 1-row empty breathing space, and hit-test for right-click
+    match (keyed_node_rect(rt.view.decl, rt.laid, "list_panel"), keyed_node_rect(rt.view.decl, rt.laid, "tr_0"), keyed_node_rect(rt.view.decl, rt.laid, "tr_art_0"), keyed_node_rect(rt.view.decl, rt.laid, "tr_2")) {
+        (.Some(lp_a), .Some(row_a), .Some(art_a), .Some(row2_a)) => {
+            assert(row_a.h == 2u16)
+            assert(row_a.y == lp_a.y + 2u16)
+            assert(row_a.x == lp_a.x + 1u16)
+            assert(row_a.w == lp_a.w - 2u16)
+            assert(art_a.w == 4u16)
+            assert(art_a.h == 2u16)
+            assert(art_a.x == row_a.x + 1u16)
+            assert(art_a.y == row_a.y)
+            assert(hit_track_row_index(rt.view.decl, rt.laid, s, (row_a.x + 5u16).to_i16(), row_a.y.to_i16()) == .Some(0))
+            assert(hit_track_row_index(rt.view.decl, rt.laid, s, (row2_a.x + 5u16).to_i16(), (row2_a.y + 1u16).to_i16()) == .Some(2))
+        },
+        _ => assert(false),
+    }
+
+    // Verify clicking the waveform canvas maps to SeekFraction
+    match evotui.find_keyed_node(rt.view.decl, "wave_canvas") {
+        .Some(node) => {
+            let area = tui.node_visible_rect(rt.view.decl, rt.laid, node)
+            assert(area.w > 10u16)
+            assert(area.h >= 2u16)
+            let mid_x = (area.x + area.w / 2u16).to_i16()
+            let mid_y = area.y.to_i16()
+            match hit_wave_seek(rt.view.decl, rt.laid, s, mid_x, mid_y) {
+                .Some(Msg.SeekFraction { permille }) => {
+                    assert(permille >= 450 && permille <= 550)
+                },
+                _ => assert(false),
+            }
+        },
+        .None => assert(false),
+    }
+
+    // Verify Now Playing sits above the nav strip, which sits above the list panel
+    match (evotui.find_keyed_node(rt.view.decl, "now_panel"), evotui.find_keyed_node(rt.view.decl, "nav_queue"), evotui.find_keyed_node(rt.view.decl, "list_panel")) {
+        (.Some(now_n), .Some(nav_n), .Some(list_n)) => {
+            let now_a = tui.node_visible_rect(rt.view.decl, rt.laid, now_n)
+            let nav_a = tui.node_visible_rect(rt.view.decl, rt.laid, nav_n)
+            let list_a = tui.node_visible_rect(rt.view.decl, rt.laid, list_n)
+            assert(now_a.y < nav_a.y)
+            assert(nav_a.y < list_a.y)
+        },
+        _ => assert(false),
+    }
+
+    // Verify clicking nav_playlists top border notch maps to ShowPlaylists
+    match evotui.find_keyed_node(rt.view.decl, "nav_playlists") {
+        .Some(node) => {
+            let area = tui.node_visible_rect(rt.view.decl, rt.laid, node)
+            let hit = hit_fieldset_msg(rt.view.decl, rt.laid, s, (area.x + 3u16).to_i16(), area.y.to_i16())
+            assert(hit == .Some(Msg.ShowPlaylists))
+        },
+        .None => assert(false),
+    }
+}
+
+test "headless render: compact 80x24 and tiny 48x16 and help modal render cleanly" {
+    let s = make_fixture_model()
+    let (_, compact) = render_headless(mut s, 80u16, 24u16)
+    assert(compact.contains("╭"))
+    assert(compact.contains("▶ Archangel"))
+
+    let (_, tiny) = render_headless(mut s, 48u16, 16u16)
+    assert(tiny.len() > 0u64)
+
+    s.help_open = true
+    let (_, help_txt) = render_headless(mut s, 100u16, 32u16)
+    assert(help_txt.contains("Keyboard & Mouse Shortcuts"))
+    assert(help_txt.contains("[Esc / ?] Close"))
+
+    let filtered = filter_playlist_rows([
+        IndexRow { name: "current", count: 1851, kind: "system", thumb: "" },
+        IndexRow { name: "liked", count: 42, kind: "system", thumb: "" },
+        IndexRow { name: "techno", count: 18, kind: "tag", thumb: "" },
+    ])
+    assert(filtered.len() == 2u64)
+    assert(filtered[0u64].name == "liked")
+    assert(filtered[1u64].name == "techno")
+
+    // Verify Playlists & Genres render as a multi-column artwork card grid
+    let ps = make_fixture_model()
+    ps.view = ViewTab.Playlists
+    ps.index_rows = filtered
+    ps.sel = 0
+    let (prt, ptxt) = render_headless(mut ps, 120u16, 36u16)
+    assert(ptxt.contains("liked"))
+    assert(ptxt.contains("techno"))
+    assert(ptxt.contains("2 playlists"))
+    assert(!ptxt.contains("PLAYLIST"))
+    assert(!ptxt.contains("share"))
+    match (keyed_node_rect(prt.view.decl, prt.laid, "ix_0"), keyed_node_rect(prt.view.decl, prt.laid, "ix_1"), keyed_node_rect(prt.view.decl, prt.laid, "ix_art_0")) {
+        (.Some(c0), .Some(c1), .Some(art0)) => {
+            assert(c0.y == c1.y)
+            assert(c1.x > c0.x)
+            assert(c0.h == 8u16)
+            assert(art0.w == 10u16)
+            assert(art0.h == 5u16)
+        },
+        _ => assert(false),
+    }
+
+    // Verify grid 2D keyboard navigation (left/right by 1, up/down by grid_cols)
+    assert(map_terminal_event(ps, key_ev(terminal.KEY_RIGHT, 0u8)) == .Some(Msg.StepSel { delta: 1 }))
+    assert(map_terminal_event(ps, key_ev(terminal.KEY_LEFT, 0u8)) == .Some(Msg.StepSel { delta: -1 }))
+    assert(map_terminal_event(ps, key_ev(terminal.KEY_DOWN, 0u8)) == .Some(Msg.StepSel { delta: index_grid_cols(120u16) }))
+    assert(map_terminal_event(ps, key_ev(terminal.KEY_UP, 0u8)) == .Some(Msg.StepSel { delta: -index_grid_cols(120u16) }))
+    // 'e' does nothing on Playlists index grid
+    assert(map_terminal_event(ps, key_ev(101u32, 0u8)) == .None)
+}
+
+test "tag editor modal: open, keyboard/mouse editing, key trap, cancel, and save transitions" {
+    let s = make_fixture_model()
+    assert(path_basename("/music/burial/02-archangel.flac") == "02-archangel.flac")
+    assert(path_basename("plain.mp3") == "plain.mp3")
+
+    // Open tag editor on track 1 (currently playing track)
+    assert(open_tag_editor_from_row(mut s, 1))
+    assert(s.tag_open)
+    assert(s.tag_path == "/music/burial/02-archangel.flac")
+    assert(s.tag_title == "Archangel")
+    assert(s.tag_artist == "Burial")
+    assert(s.tag_album == "Untrue")
+    assert(s.tag_genre == "Dubstep")
+    assert(s.tag_year == "2007")
+    assert(s.tag_label == "Hyperdub")
+    assert(s.tag_field == TagField.Title)
+
+    // Populate tags from RPC JSON payload
+    let rpc_json = std.json.Value.parse("{\"title\":\"Archangel\",\"artist\":\"Burial\",\"album\":\"Untrue\",\"genre\":\"Dubstep\",\"year\":\"2007\",\"label\":\"Hyperdub\",\"tags\":\"ukg, dark\"}") ?? std.json.Value.Null
+    apply_tag_details_json(mut s, rpc_json)
+    assert(s.tag_tags == "ukg, dark")
+
+    // Key trapping while tag modal is open
+    assert(map_terminal_event(s, key_ev(113u32, 0u8)) == .Some(Msg.TagChar { ch: 113u32 })) // 'q' types, does NOT quit
+    assert(map_terminal_event(s, key_ev(32u32, 0u8)) == .Some(Msg.TagChar { ch: 32u32 }))   // Space types, does NOT toggle play
+    assert(map_terminal_event(s, key_ev(53u32, 0u8)) == .Some(Msg.TagChar { ch: 53u32 }))   // '5' types, does NOT open search
+    assert(map_terminal_event(s, key_ev(47u32, 0u8)) == .Some(Msg.TagChar { ch: 47u32 }))   // '/' types, does NOT open search
+    assert(map_terminal_event(s, key_ev(terminal.KEY_TAB, 0u8)) == .Some(Msg.TagNextField))
+    assert(map_terminal_event(s, key_ev(terminal.KEY_TAB, terminal.MOD_SHIFT)) == .Some(Msg.TagPrevField))
+    assert(map_terminal_event(s, key_ev(terminal.KEY_DOWN, 0u8)) == .Some(Msg.TagNextField))
+    assert(map_terminal_event(s, key_ev(terminal.KEY_UP, 0u8)) == .Some(Msg.TagPrevField))
+    assert(map_terminal_event(s, key_ev(terminal.KEY_BACKSPACE, 0u8)) == .Some(Msg.TagBackspace))
+    assert(map_terminal_event(s, key_ev(terminal.KEY_ENTER, 0u8)) == .Some(Msg.TagSave))
+    assert(map_terminal_event(s, key_ev(115u32, terminal.MOD_CTRL)) == .Some(Msg.TagSave))  // Ctrl+S saves
+    assert(map_terminal_event(s, key_ev(terminal.KEY_ESCAPE, 0u8)) == .Some(Msg.TagCancel))
+    assert(map_terminal_event(s, key_ev(99u32, terminal.MOD_CTRL)) == .Some(Msg.Quit))      // Ctrl+C still quits
+    assert(map_terminal_event(s, key_ev(100u32, terminal.MOD_CTRL)) == .None)
+    let scroll_ev = terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_DOWN, button: 0u8, mods: 0u8, col: 10u32, row: 10u32 }
+    assert(map_terminal_event(s, scroll_ev) == .None)
+
+    // Field cycling and UTF-8 editing
+    assert(apply_ui_msg(mut s, Msg.TagNextField) == .Some(tui.Action.Redraw))
+    assert(s.tag_field == TagField.Artist)
+    assert(apply_ui_msg(mut s, Msg.TagPrevField) == .Some(tui.Action.Redraw))
+    assert(s.tag_field == TagField.Title)
+    assert(apply_ui_msg(mut s, Msg.TagFocus { field: TagField.Tags }) == .Some(tui.Action.Redraw))
+    assert(s.tag_field == TagField.Tags)
+    assert(apply_ui_msg(mut s, Msg.TagChar { ch: 44u32 }) == .Some(tui.Action.Redraw))
+    assert(apply_ui_msg(mut s, Msg.TagChar { ch: 32u32 }) == .Some(tui.Action.Redraw))
+    assert(tag_push_paste(mut s, "café\u{1b}[31m"))
+    assert(s.tag_tags == "ukg, dark, café")
+    assert(apply_ui_msg(mut s, Msg.TagBackspace) == .Some(tui.Action.Redraw))
+    assert(s.tag_tags == "ukg, dark, caf")
+
+    // Headless render of tag modal overlay + mouse click focus & buttons
+    let (rt, txt) = render_headless(mut s, 120u16, 36u16)
+    assert(txt.contains("Edit Track Tags"))
+    assert(txt.contains("02-archangel.flac"))
+    assert(txt.contains("Title"))
+    assert(txt.contains("Artist"))
+    assert(txt.contains("Album"))
+    assert(txt.contains("Genre"))
+    assert(txt.contains("Year"))
+    assert(txt.contains("Tags"))
+    assert(txt.contains("[Save]"))
+    assert(txt.contains("[Cancel]"))
+    assert(click_keyed_msg(mut rt, "tag_field_genre") == .Some(Msg.TagFocus { field: TagField.Genre }))
+    assert(click_keyed_msg(mut rt, "tag_field_year") == .Some(Msg.TagFocus { field: TagField.Year }))
+    assert(click_keyed_msg(mut rt, "tag_btn_save") == .Some(Msg.TagSave))
+    assert(click_keyed_msg(mut rt, "tag_btn_cancel") == .Some(Msg.TagCancel))
+
+    // Cancel closes modal without mutating track list
+    assert(apply_ui_msg(mut s, Msg.TagCancel) == .Some(tui.Action.Redraw))
+    assert(!s.tag_open)
+    assert(s.tracks[1u64].title == "Archangel")
+
+    // Re-open, edit Title + Genre, and apply local save update + toast confirmation
+    assert(open_tag_editor_from_row(mut s, 1))
+    s.tag_title = "Archangel (VIP)"
+    s.tag_genre = "Future Garage"
+    apply_saved_tags_local(mut s)
+    assert(!s.tag_open)
+    assert(s.tracks[1u64].title == "Archangel (VIP)")
+    assert(s.tracks[1u64].genre == "Future Garage")
+    assert(s.title == "Archangel (VIP)")
+    assert(s.genre == "Future Garage")
+    assert(s.status_msg == "✓ Saved tags")
+
+    let (_, after_txt) = render_headless(mut s, 120u16, 36u16)
+    assert(after_txt.contains("✓ Saved tags"))
+    assert(after_txt.contains("Burial · 2007 · Future Garage"))
+}

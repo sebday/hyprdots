@@ -377,7 +377,7 @@ pub fn key_to_msg(code: u32, mods: u8, kind: u8, s: GhTuiState) -> Option<Msg> {
         if !is_press || has_ctrl || has_alt {
             return .None
         }
-        if code == 63u32 || code == terminal.KEY_ESCAPE {
+        if evotui.is_help_key(code, has_shift) || code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER {
             return .Some(Msg.CloseHelp)
         }
         if code == 113u32 || code == 81u32 {
@@ -429,7 +429,7 @@ pub fn key_to_msg(code: u32, mods: u8, kind: u8, s: GhTuiState) -> Option<Msg> {
     if !is_press || has_ctrl || has_alt {
         return .None
     }
-    if code == 63u32 {
+    if evotui.is_help_key(code, has_shift) {
         return .Some(Msg.ToggleHelp)
     }
     if code == 113u32 || code == 81u32 || code == terminal.KEY_ESCAPE {
@@ -480,9 +480,12 @@ priv fn ensure_dir(dir: str) needs { std.sys.Fs } {
     }
 }
 
-priv fn setup_inotify(p: config.Paths) -> sys.DirWatcher needs { sys.SysHost, std.sys.Fs, std.sys.Env } {
+priv fn setup_inotify(p: config.Paths) -> evotui.ThemeWatcher needs { sys.SysHost, std.sys.Fs, std.sys.Env } {
+    let extra: Vec<str> = []
     if p.cache_dir.len() > 0u64 {
-        ensure_dir("${p.cache_dir}/github")
+        let gh_dir = "${p.cache_dir}/github"
+        ensure_dir(gh_dir)
+        extra.push(gh_dir)
     }
     let commit_dir = github_commit_lock_dir()
     let push_dir = github_push_lock_dir()
@@ -490,28 +493,17 @@ priv fn setup_inotify(p: config.Paths) -> sys.DirWatcher needs { sys.SysHost, st
     ensure_dir(push_dir)
     ensure_dir(p.state_dir)
     ensure_dir(p.config_dir)
-
-    let w = sys.DirWatcher.open()
-    if w.is_open() {
-        if p.cache_dir.len() > 0u64 {
-            let _ = w.watch_dir("${p.cache_dir}/github")
-        }
-        let _ = w.watch_dir(commit_dir)
-        let _ = w.watch_dir(push_dir)
-        if p.home.len() > 0u64 {
-            let _ = w.watch_dir("${p.home}/.themes")
-        }
-        let _ = w.watch_dir(p.theme_dir)
-        let _ = w.watch_dir(p.state_dir)
-        let _ = w.watch_dir(p.config_dir)
-    }
-    w
+    extra.push(commit_dir)
+    extra.push(push_dir)
+    extra.push(p.config_dir.clone())
+    let themes_root = if p.home.len() > 0u64 { "${p.home}/.themes" } else { "" }
+    evotui.ThemeWatcher.open_dirs(themes_root, p.theme_dir, p.state_dir, extra)
 }
 
-priv fn sync_runtime_theme(mut rt: tui.Runtime<Msg>, pal: GhPalette) {
+priv fn sync_runtime_theme(mut rt: tui.Runtime<Msg>, pal: evotui.TuiPalette) {
     let mode = if pal.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
     rt.set_mode(mode)
-    rt.set_theme(palette_to_tui_theme(pal))
+    rt.set_theme(evotui.to_tui_theme(pal, rt.caps.color))
     rt.mark_dirty()
 }
 
@@ -561,7 +553,8 @@ priv fn run_tui() -> u8 needs {
     let mode = if state.pal.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
 
     let rt = tui.Runtime.new<Msg>(cols, rows, mode, caps, run_cfg)
-    rt.set_theme(palette_to_tui_theme(state.pal))
+    rt.set_ground_follow(false)
+    rt.set_theme(evotui.to_tui_theme(state.pal, caps.color))
     rt.set_title("GitHub")
 
     let now_start = host.now()
@@ -653,8 +646,7 @@ priv fn run_tui() -> u8 needs {
         }
 
         if (ready & terminal.WAIT_EXTRA) != 0 {
-            let _ = watcher.drain()
-            let _ = watcher.watch_dir(state.paths.theme_dir)
+            let _ = watcher.drain_and_rearm()
             if reload_theme(mut state) {
                 sync_runtime_theme(mut rt, state.pal)
             }
@@ -783,7 +775,7 @@ priv fn run_tui() -> u8 needs {
         if tick_now >= next_theme_ns {
             next_theme_ns = tick_now + theme_poll_ns
             if reload_theme(mut state) {
-                let _ = watcher.watch_dir(state.paths.theme_dir)
+                let _ = watcher.drain_and_rearm()
                 sync_runtime_theme(mut rt, state.pal)
             }
         }

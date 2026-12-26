@@ -10,7 +10,7 @@ if [[ ! -x "$BIN" ]] && [[ -x "${HOME}/.local/bin/evodash" ]]; then
 fi
 
 dash_pids() {
-	pgrep -f '^(/usr/bin/)?ghostty([[:space:]].*)?[[:space:]]--class=evodash([[:space:]]|$)' 2>/dev/null || true
+	pgrep -f '^(/usr/bin/)?ghostty([[:space:]].*)?[[:space:]]--class=(evo\.dash|evodash)([[:space:]]|$)' 2>/dev/null || true
 }
 
 close_dashboard() {
@@ -21,7 +21,19 @@ close_dashboard() {
 		found=1
 		kill "$pid" 2>/dev/null || true
 	done < <(dash_pids)
-	[[ "$found" -eq 1 ]]
+	if [[ "$found" -eq 0 ]]; then
+		return 1
+	fi
+	local i
+	for i in $(seq 40); do
+		[[ -z "$(dash_pids)" ]] && return 0
+		sleep 0.05
+	done
+	while IFS= read -r pid; do
+		[[ -n "$pid" ]] || continue
+		kill -KILL "$pid" 2>/dev/null || true
+	done < <(dash_pids)
+	return 0
 }
 
 open_dashboard() {
@@ -36,7 +48,7 @@ open_dashboard() {
 		cd "$ROOT" 2>/dev/null || true
 		setsid /usr/bin/ghostty \
 			--gtk-single-instance=false \
-			--class=evodash \
+			--class=evo.dash \
 			--title=Dashboard \
 			-e "$BIN" >/dev/null 2>&1 </dev/null &
 	)

@@ -1,0 +1,113 @@
+namespace evotop
+
+test "local collector produces real host sample" {
+    provide { std.sys.Host, sys.SysHost } {
+        let lc = evotop_collector.LocalCollector.new("local")
+        let s = lc.sample()
+        assert(s.hostname.len() > 0u64)
+        assert(s.cpu.cores.len() > 0u64)
+        assert(s.mem.total_bytes > 0u64)
+        assert(s.procs.len() > 0u64)
+    }
+}
+
+test "daemon snapshot and sample wire events decode cleanly in evotop_tui" {
+    let cfg = evotop_config.parse_toml("[[hosts]]\nid = \"workstation\"\nlabel = \"workstation\"\nkind = \"local\"\n")
+    let srv = evotop_daemon.Server.new(cfg)
+
+    let smp = evotop_model.HostSample.empty("workstation")
+    smp.arch = "x86_64"
+    smp.cpu_model = "Xeon E5-1620"
+    smp.uptime_sec = 86400u64
+    smp.load1 = 1.75
+    smp.load5 = 1.50
+    smp.load15 = 1.25
+    smp.total_procs = 240u32
+    smp.cpu.total_pct = 37.5
+    smp.cpu.user_pct = 28.0
+    smp.cpu.sys_pct = 9.5
+    smp.cpu.freq_mhz = 3500.0
+    smp.cpu.pkg_temp_c = .Some(48.0)
+    smp.cpu.cores.push(evotop_model.CoreSample { id: 0u32, pct: 40.0, temp_c: .Some(47.0) })
+    smp.mem = evotop_model.MemSample {
+        total_bytes: 34359738368u64,
+        used_bytes: 12884901888u64,
+        available_bytes: 21474836480u64,
+        cached_bytes: 8589934592u64,
+        free_bytes: 4294967296u64,
+        swap_total_bytes: 4294967296u64,
+        swap_used_bytes: 1048576u64,
+    }
+    smp.disks.push(evotop_model.DiskSample {
+        mount: "/",
+        label: "root",
+        fs_type: "btrfs",
+        fsid: 99u64,
+        total_bytes: 500000000000u64,
+        used_bytes: 200000000000u64,
+        avail_bytes: 300000000000u64,
+        read_bps: 1024.0,
+        write_bps: 2048.0,
+        io_pct: 4.0,
+    })
+    smp.nets.push(evotop_model.NetSample {
+        iface: "enp4s0",
+        rx_bps: 131072.0,
+        tx_bps: 65536.0,
+        rx_total_bytes: 1000000u64,
+        tx_total_bytes: 500000u64,
+        is_up: true,
+    })
+    smp.procs.push(evotop_model.ProcRow {
+        pid: 4242,
+        ppid: 1,
+        user: "seb",
+        name: "evotop",
+        cmd: "evotop serve",
+        state: "S",
+        cpu_pct: 4.2,
+        mem_bytes: 33554432u64,
+        mem_pct: 0.1,
+        threads: 4,
+        nice: 0,
+        elapsed_sec: 1200u64,
+        io_read_bytes: 4096u64,
+        io_write_bytes: 2048u64,
+        io_bps: 512.0,
+    })
+
+    srv.hosts[0].status = evotop_model.HostStatus.Online
+    srv.hosts[0].sample = smp.clone()
+    srv.hosts[0].sample_count = 1u64
+    srv.hosts[0].history.record(smp, "enp4s0")
+
+    // 1. Snapshot wire round-trip (daemon -> TUI)
+    let snap_line = ipc.encode_event("snapshot", evotop_daemon.build_snapshot_json(srv, true))
+    let ui = evotop_tui.new_state("/tmp", "/tmp/evotop.sock", evotop_tui.default_palette())
+    assert(evotop_tui.apply_daemon_line(mut ui, snap_line, 1000))
+    assert(ui.toast_text.len() == 0u64)
+    assert(ui.hosts.len() == 1u64)
+    assert(ui.hosts[0].sample.cpu.total_pct > 37.0)
+    assert(ui.hosts[0].sample.mem.total_bytes == 34359738368u64)
+    assert(ui.hosts[0].sample.load1 > 1.7)
+    assert(ui.hosts[0].sample.disks.len() == 1u64)
+    assert(ui.hosts[0].sample.nets.len() == 1u64)
+    assert(ui.hosts[0].sample.procs.len() == 1u64)
+    assert(ui.hosts[0].sample.total_procs == 240u32)
+
+    // 2. Live sample event wire round-trip (daemon -> TUI)
+    smp.cpu.total_pct = 55.0
+    smp.uptime_sec = 86402u64
+    let sample_json = std.json.encode(smp)
+    let live_line = "{\"event\":\"sample\",\"data\":{\"host_idx\":0,\"sample\":${sample_json}}}"
+    assert(evotop_tui.apply_daemon_line(mut ui, live_line, 2000))
+    assert(ui.hosts[0].sample.cpu.total_pct > 54.0)
+    assert(ui.hosts[0].sample.uptime_sec == 86402u64)
+    assert(ui.hosts[0].sample_count == 2u64)
+
+    // 3. Legacy v1 snapshot (missing protocol_version) triggers a visible mismatch warning toast
+    let legacy_snap = "{\"event\":\"snapshot\",\"data\":{\"interval_ms\":2000,\"hosts\":[]}}"
+    assert(evotop_tui.apply_daemon_line(mut ui, legacy_snap, 3000))
+    assert(!ui.toast_ok)
+    assert(ui.toast_text.len() > 0u64)
+}

@@ -274,8 +274,21 @@ pub fn main() -> u8 {
         }
 
         // Notify evo-overlays that lock is engaged (clears open overlays/OSD/toasts)
-        let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
-        let ipc_sock = if rt.len() > 0u64 && rt.starts_with("/") { "${rt}/evoshell/ipc.sock" } else { "" }
+        let ipc_sock = match std.sys.Env.var("EVOSHELL_IPC_SOCK") {
+            .Some(v) => if v.len() > 0u64 { v } else { "" },
+            .None => "",
+        }
+        if ipc_sock.len() == 0u64 {
+            let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+            let st_home = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+            if rt.len() > 0u64 && rt.starts_with("/") {
+                ipc_sock = "${rt}/evoshell/ipc.sock"
+            } else if st_home.len() > 0u64 && st_home.starts_with("/") {
+                ipc_sock = "${st_home}/evoshell/ipc.sock"
+            } else if home.len() > 0u64 && home.starts_with("/") {
+                ipc_sock = "${home}/.local/state/evoshell/ipc.sock"
+            }
+        }
         if ipc_sock.len() > 0u64 {
             let fd_opt: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(ipc_sock)?) } catch { _ => .None }
             match move fd_opt {

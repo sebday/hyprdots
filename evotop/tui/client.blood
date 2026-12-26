@@ -1,0 +1,308 @@
+namespace evotop_tui
+
+priv const TOKEN_SOCK: u64 = 1u64
+priv const TOKEN_RPC_WAKE: u64 = 2u64
+
+priv fn sleep_interruptible(total_ms: u64, stop_flag: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+    let elapsed: u64 = 0u64
+    while elapsed < total_ms {
+        if stop_flag.load(std.sync.Ordering.Acquire) {
+            return
+        }
+        let step = if total_ms - elapsed < 100u64 { total_ms - elapsed } else { 100u64 }
+        let _ = try {
+            std.tasks.sleep(std.time.millis(step.to_i64()))?
+            true
+        } catch {
+            std.tasks.Cancelled { .. } => return,
+        }
+        elapsed += step
+    }
+}
+
+priv fn push_msg(rx_ch: std.sync.Channel<Msg>, waker: terminal.Waker, move msg: Msg) needs { terminal.TermWakeSys } {
+    let _ = rx_ch.try_send(move msg)
+    let _ = waker.wake()
+}
+
+priv fn drain_disconnected_rpcs(
+    rpc_ch: std.sync.Channel<PendingRpc>,
+    rx_ch: std.sync.Channel<Msg>,
+    waker: terminal.Waker,
+) needs { terminal.TermWakeSys } {
+    let failed_any = false
+    loop {
+        match rpc_ch.try_recv() {
+            .Ok(_) => { failed_any = true },
+            .Err(_) => break,
+        }
+    }
+    if failed_any {
+        push_msg(rx_ch, waker, Msg.RpcError { message: "evotop daemon not reachable" })
+    }
+}
+
+priv fn update_sock_interest(
+    mut poll: std.sys.Poller,
+    fd: std.os.BorrowedFd,
+    want_write: bool,
+) -> bool needs { std.sys.Poll } {
+    let interest = if want_write {
+        std.sys.Interest.of(.Readable).with(.Writable)
+    } else {
+        std.sys.Interest.of(.Readable)
+    }
+    try {
+        std.sys.Poll.modify_fd(mut poll, fd, std.sys.Token { raw: TOKEN_SOCK }, interest)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Background reader/writer task streaming NDJSON events from `$XDG_RUNTIME_DIR/evotop.sock`
+/// (`state.subscribe`) into `rx_ch`, sending queued interactive RPCs from `rpc_ch`
+/// non-blockingly over the same connection, and waking the terminal loop via `waker`.
+pub fn run_daemon_reader(
+    sock_path: str,
+    rx_ch: std.sync.Channel<Msg>,
+    rpc_ch: std.sync.Channel<PendingRpc>,
+    rpc_wake_fd: i32,
+    stop_flag: std.sync.Atomic<bool>,
+    waker: terminal.Waker,
+) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.tasks.Tasks, sys.SysHost, terminal.TermWakeSys } {
+    let was_connected = false
+    let ready = Vec.with_capacity<std.sys.PollEvent>(8u64)
+    let next_rpc_id: i64 = 2
+
+    while !stop_flag.load(std.sync.Ordering.Acquire) {
+        if rpc_wake_fd >= 0 {
+            let _ = sys.SysHost.eventfd_drain(rpc_wake_fd)
+        }
+        let conn_opt: Option<std.os.Fd> = try {
+            Option.Some(std.sys.Unix.connect(sock_path)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        let .Some(conn) = move conn_opt else {
+            if was_connected {
+                was_connected = false
+                push_msg(rx_ch, waker, Msg.DaemonDisconnected)
+            }
+            drain_disconnected_rpcs(rpc_ch, rx_ch, waker)
+            sleep_interruptible(800u64, stop_flag)
+            continue
+        }
+
+        let sub_ok = try {
+            std.sys.Net.set_nonblocking(conn, true)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !sub_ok {
+            std.sys.Net.close_quiet(move conn)
+            if was_connected {
+                was_connected = false
+                push_msg(rx_ch, waker, Msg.DaemonDisconnected)
+            }
+            sleep_interruptible(800u64, stop_flag)
+            continue
+        }
+
+        let poll_opt: Option<std.sys.Poller> = try {
+            Option.Some(std.sys.Poll.open()?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        let .Some(poll) = move poll_opt else {
+            std.sys.Net.close_quiet(move conn)
+            sleep_interruptible(800u64, stop_flag)
+            continue
+        }
+
+        let reg_ok = try {
+            std.sys.Poll.register_fd(
+                mut poll,
+                conn.borrow(),
+                std.sys.Token { raw: TOKEN_SOCK },
+                std.sys.Interest.of(.Readable).with(.Writable),
+            )?
+            if rpc_wake_fd >= 0 {
+                std.sys.Poll.register(
+                    mut poll,
+                    rpc_wake_fd,
+                    std.sys.Token { raw: TOKEN_RPC_WAKE },
+                    std.sys.Interest.of(.Readable),
+                )?
+            }
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !reg_ok {
+            std.sys.Poll.close(mut poll) ?? ()
+            std.sys.Net.close_quiet(move conn)
+            sleep_interruptible(800u64, stop_flag)
+            continue
+        }
+
+        let outbox = std.bytes.Bytes.with_capacity(4096u64)
+        outbox.push_str(ipc.encode_request(1, "state.subscribe", std.json.Value.Null))
+        outbox.push_byte(10u8)
+
+        was_connected = true
+        push_msg(rx_ch, waker, Msg.DaemonConnected)
+
+        let buf = std.bytes.Bytes.with_capacity(8192u64)
+        let dead = false
+        while !dead && !stop_flag.load(std.sync.Ordering.Acquire) {
+            // Queue any pending UI RPCs into outbox
+            loop {
+                match rpc_ch.try_recv() {
+                    .Ok(rpc) => {
+                        let req_id = next_rpc_id
+                        next_rpc_id += 1
+                        outbox.push_str(ipc.encode_request(req_id, rpc.method, rpc.params))
+                        outbox.push_byte(10u8)
+                    },
+                    .Err(_) => break,
+                }
+            }
+
+            // Flush outbox non-blockingly
+            while outbox.len() > 0u64 {
+                let sent: i64 = try {
+                    std.sys.Net.send_from(conn, outbox, 0u64)?.to_i64()
+                } catch {
+                    std.sys.IoError { kind, .. } => {
+                        if kind == std.sys.IoKind.WouldBlock { -1 } else { -2 }
+                    },
+                }
+                if sent == -1 { break }
+                if sent <= 0 {
+                    dead = true
+                    break
+                }
+                outbox.consume(sent.to_u64())
+            }
+            if dead { break }
+            if !update_sock_interest(mut poll, conn.borrow(), outbox.len() > 0u64) {
+                dead = true
+                break
+            }
+
+            ready.clear()
+            let wait_res: i32 = try {
+                let _ = std.sys.Poll.wait(mut poll, mut ready, Option.Some(250000000u64))?
+                1
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind.is_interrupted() { 0 } else { -1 }
+                },
+            }
+            if wait_res == 0 {
+                continue
+            }
+            if wait_res < 0 {
+                dead = true
+                break
+            }
+            if stop_flag.load(std.sync.Ordering.Acquire) {
+                break
+            }
+
+            let saw_sock_read = false
+            let saw_hangup = false
+            let ri: u64 = 0u64
+            while ri < ready.len() {
+                let ev = ready[ri]
+                if ev.token.raw == TOKEN_RPC_WAKE {
+                    if rpc_wake_fd >= 0 {
+                        let _ = sys.SysHost.eventfd_drain(rpc_wake_fd)
+                    }
+                } else if ev.token.raw == TOKEN_SOCK {
+                    if ev.readable || ev.hangup || ev.error {
+                        saw_sock_read = true
+                    }
+                    if ev.hangup || ev.error {
+                        saw_hangup = true
+                    }
+                }
+                ri += 1u64
+            }
+
+            if saw_sock_read {
+                loop {
+                    if buf.len() >= ipc.MAX_LINE_BYTES {
+                        dead = true
+                        break
+                    }
+                    let got: i64 = try {
+                        std.sys.Net.recv_upto(conn, mut buf, 16384u64)?.to_i64()
+                    } catch {
+                        std.sys.IoError { kind, .. } => {
+                            if kind == std.sys.IoKind.WouldBlock { -1 } else { -2 }
+                        },
+                    }
+                    if got == -1 { break }
+                    if got <= 0 {
+                        dead = true
+                        break
+                    }
+                }
+
+                let sent_any = false
+                loop {
+                    let line_opt: Option<str> = try {
+                        ipc.take_line(mut buf)?
+                    } catch {
+                        std.Malformed { .. } => {
+                            dead = true
+                            Option.None
+                        },
+                    }
+                    match line_opt {
+                        .Some(line) => {
+                            // Surface any failed RPC response as a toast error
+                            let rb: [u8] = line
+                            let cur = std.json.Cursor.new(rb)
+                            let ev_opt: Option<str> = try { cur.opt_str("event")? } catch { std.json.Bad { .. } => Option.None }
+                            if ev_opt.is_some() {
+                                let _ = rx_ch.try_send(Msg.DaemonLine { line })
+                                sent_any = true
+                            } else {
+                                let ok = try { cur.bool_or("ok", true)? } catch { std.json.Bad { .. } => true }
+                                if !ok {
+                                    let err = try { cur.str_or("error", "RPC failed")? } catch { std.json.Bad { .. } => "RPC failed" }
+                                    let _ = rx_ch.try_send(Msg.RpcError { message: err })
+                                    sent_any = true
+                                }
+                            }
+                        },
+                        .None => break,
+                    }
+                }
+                if sent_any {
+                    let _ = waker.wake()
+                }
+                if saw_hangup {
+                    dead = true
+                }
+            }
+        }
+
+        if rpc_wake_fd >= 0 {
+            std.sys.Poll.deregister(mut poll, rpc_wake_fd) ?? ()
+        }
+        std.sys.Poll.deregister_fd(mut poll, conn.borrow()) ?? ()
+        std.sys.Poll.close(mut poll) ?? ()
+        std.sys.Net.close_quiet(move conn)
+
+        if !stop_flag.load(std.sync.Ordering.Acquire) {
+            was_connected = false
+            push_msg(rx_ch, waker, Msg.DaemonDisconnected)
+            sleep_interruptible(600u64, stop_flag)
+        }
+    }
+}

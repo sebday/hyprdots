@@ -8,7 +8,6 @@ EVOSHELL_REPO="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
 PROJECTS_DIR="$(dirname "$EVOSHELL_REPO")"
 EVOSYNC_REPO="${EVOLAPTOP_EVOSYNC:-${PROJECTS_DIR}/evosync}"
 EVOPLAYER_REPO="${EVOLAPTOP_EVOPLAYER:-${PROJECTS_DIR}/evoplayer}"
-EVOTOP_REPO="${EVOLAPTOP_EVOTOP:-${PROJECTS_DIR}/evotop}"
 CONF_FILE="${EVOLAPTOP_CONF:-${XDG_CONFIG_HOME:-${HOME}/.config}/evoshell/laptop.conf}"
 WGPU_LIB="/usr/local/lib/libwgpu_native.so"
 
@@ -144,7 +143,11 @@ build_local_binaries() {
       "overlays.main:evo-overlays" \
       "lock.main:evo-lock" \
       "evoctl.main:evoctl" \
-      "evodash.main:evodash"
+      "evodash.main:evodash" \
+      "evogithub.main:evogithub" \
+      "evoplayer.main:evoplayer" \
+      "evotop.main:evotop" \
+      "evotop_tui.main:evotop-tui"
     do
       target="${entry%%:*}"
       out="${entry#*:}"
@@ -177,7 +180,7 @@ build_local_binaries() {
   fi
 
   if [[ -f "${EVOPLAYER_REPO}/workspace.blood" ]]; then
-    echo "==> Building evoplayer..."
+    echo "==> Building headless evoplayer..."
     mkdir -p "${EVOPLAYER_REPO}/.build"
     (
       cd "$EVOPLAYER_REPO"
@@ -186,11 +189,6 @@ build_local_binaries() {
       clang -O2 -Wall -Wextra mpris/bridge.c -o .build/evoplayer-mpris.tmp $(pkg-config --cflags --libs dbus-1)
       mv -f .build/evoplayer-mpris.tmp .build/evoplayer-mpris
     )
-  fi
-
-  if [[ -f "${EVOTOP_REPO}/Makefile" ]]; then
-    echo "==> Building evotop..."
-    make -C "$EVOTOP_REPO" BLOOD="$blood_bin" build
   fi
 }
 
@@ -287,7 +285,7 @@ for u in "$@"; do
   fi
 
   echo "  binaries (${uhome}/Projects/evoshell/.build):"
-  for b in evobar evo-overlays evo-lock evoctl evodash; do
+  for b in evobar evo-overlays evo-lock evoctl evodash evogithub evoplayer evotop evotop-tui; do
     p="${uhome}/Projects/evoshell/.build/${b}"
     if [[ -e "$p" ]]; then
       ts="$(stat -c '%y' "$p" 2>/dev/null | cut -d. -f1)"
@@ -431,7 +429,7 @@ cmd_push() {
 
   echo "==> Staging release payload locally..."
   # Evoshell binaries & C bridges
-  for bin in evobar evo-overlays evo-lock evoctl evodash \
+  for bin in evobar evo-overlays evo-lock evoctl evodash evogithub evoplayer evotop evotop-tui \
              evo-idle-bridge evo-notify-bridge evo-polkit-bridge evo-tray-bridge; do
     if [[ -x "${EVOSHELL_REPO}/.build/${bin}" ]]; then
       cp -a "${EVOSHELL_REPO}/.build/${bin}" "${stage_local}/evoshell/.build/${bin}"
@@ -444,7 +442,6 @@ source_host=$(uname -n)
 evoshell_sha=$(repo_sha "$EVOSHELL_REPO")
 evosync_sha=$(repo_sha "$EVOSYNC_REPO")
 evoplayer_sha=$(repo_sha "$EVOPLAYER_REPO")
-evotop_sha=$(repo_sha "$EVOTOP_REPO")
 EOF
 
   # Runtime assets, themes, scripts, modules (excluding vendor symlink and host-local current theme)
@@ -487,10 +484,6 @@ EOF
     if [[ -d "${EVOPLAYER_REPO}/share" ]]; then
       rsync -a "${EVOPLAYER_REPO}/share/" "${stage_local}/companions/evoplayer/share/"
     fi
-  fi
-  if [[ -x "${EVOTOP_REPO}/.build/evotop" ]]; then
-    mkdir -p "${stage_local}/companions/evotop/.build"
-    cp -a "${EVOTOP_REPO}/.build/evotop" "${stage_local}/companions/evotop/.build/evotop"
   fi
 
   echo "==> Uploading staged payload to ${HOST}:${stage_remote}..."
@@ -580,10 +573,6 @@ for u in "$@"; do
     run_root mkdir -p "${uhome}/Projects/evoplayer"
     run_root rsync -a "${stage}/companions/evoplayer/" "${uhome}/Projects/evoplayer/"
   fi
-  if [[ -d "${stage}/companions/evotop" ]]; then
-    run_root mkdir -p "${uhome}/Projects/evotop"
-    run_root rsync -a "${stage}/companions/evotop/" "${uhome}/Projects/evotop/"
-  fi
 
   if [[ "$u" != "$ssh_user" ]]; then
     sudo chown -R "${uid}:${gid}" "${uhome}/Projects"
@@ -650,9 +639,6 @@ UNITEOF"
     if run_root test -x "${uhome}/Projects/evoplayer/.build/evoplayer-mpris"; then
       run_as ln -sfn "${uhome}/Projects/evoplayer/.build/evoplayer-mpris" "${uhome}/.local/lib/evoplayer/evoplayer-mpris"
     fi
-  fi
-  if run_root test -x "${uhome}/Projects/evotop/.build/evotop"; then
-    run_as ln -sfn "${uhome}/Projects/evotop/.build/evotop" "${uhome}/.local/bin/evotop"
   fi
 
   # Reload systemd --user, disable legacy quickshell units, restart Blood services

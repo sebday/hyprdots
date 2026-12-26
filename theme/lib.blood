@@ -15,7 +15,6 @@ pub struct Palette {
     pub magenta: ui.Color,
     pub orange: ui.Color,
     pub divider: ui.Color,
-    pub font_size: f32,
     pub active_opacity: f32,
     pub inactive_opacity: f32,
     pub corner_radius: f32,
@@ -38,23 +37,66 @@ pub fn default_palette() -> Palette {
         cyan: ui.Color.from_rgb(0x94e2d5u32, 1.0),
         magenta: ui.Color.from_rgb(0xf5c2e7u32, 1.0),
         orange: ui.Color.from_rgb(0xfab387u32, 1.0),
-        divider: ui.Color.over_srgb(bg, fg, 0.12),
-        font_size: 13.0,
+        divider: ui.Color.over_srgb(bg, fg, 0.14),
         active_opacity: 0.98,
         inactive_opacity: 0.88,
         corner_radius: 7.0,
     }
 }
 
-/// Relative luminance in [0.0, 1.0] for an sRGB `ui.Color`.
+/// WCAG 2.1 relative luminance in `[0.0, 1.0]` for linear-light `ui.Color` channels.
+@budget(max_heap_allocs: 0)
 pub fn color_luma(c: ui.Color) -> f32 {
     0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
 }
 
-/// Picks readable foreground ink (`p.bg` on light fills, `p.fg` on dark fills) for badges, pills, and active buttons.
-/// `ui.Color` channels are linear light, where perceptual midpoint (`L* ~ 54`) sits near `0.22`.
+/// WCAG 2.1 contrast ratio in `[1.0, 21.0]` between two linear-light `ui.Color` values.
+@budget(max_heap_allocs: 0)
+pub fn contrast_ratio(a: ui.Color, b: ui.Color) -> f32 {
+    let la = color_luma(a)
+    let lb = color_luma(b)
+    let hi = if la > lb { la } else { lb }
+    let lo = if la > lb { lb } else { la }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Picks the higher-WCAG-contrast ink (`p.bg` or `p.fg`) against `fill` on both dark and light themes.
+@budget(max_heap_allocs: 0)
 pub fn on_fill(fill: ui.Color, p: Palette) -> ui.Color {
-    if color_luma(fill) > 0.22 { p.bg } else { p.fg }
+    if contrast_ratio(fill, p.bg) >= contrast_ratio(fill, p.fg) {
+        p.bg
+    } else {
+        p.fg
+    }
+}
+
+/// Lifts `ink` toward `toward` until WCAG contrast against both `bg1` and `bg2` meets `min_ratio`.
+priv fn lift_muted_contrast(ink: ui.Color, toward: ui.Color, bg1: ui.Color, bg2: ui.Color, min_ratio: f32) -> ui.Color {
+    let c1 = contrast_ratio(ink, bg1)
+    let c2 = contrast_ratio(ink, bg2)
+    let cur = if c1 < c2 { c1 } else { c2 }
+    if cur >= min_ratio {
+        return ink
+    }
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    let best = toward
+    let step: u64 = 0u64
+    while step < 12u64 {
+        let mid = (lo + hi) * 0.5
+        let cand = ui.Color.mix_srgb(ink, toward, mid)
+        let r1 = contrast_ratio(cand, bg1)
+        let r2 = contrast_ratio(cand, bg2)
+        let r = if r1 < r2 { r1 } else { r2 }
+        if r >= min_ratio {
+            best = cand
+            hi = mid
+        } else {
+            lo = mid
+        }
+        step += 1u64
+    }
+    best
 }
 
 @budget(max_heap_allocs: 0)
@@ -105,6 +147,26 @@ priv fn sub_str(s: str, lo: u64, hi: u64) -> str {
     v.to_owned()
 }
 
+/// Strips inline `#` comments outside quoted strings from a TOML line.
+pub fn strip_toml_comment(line: str) -> str {
+    let in_str = false
+    let quote: u8 = 0u8
+    let i: u64 = 0u64
+    while i < line.len() {
+        let b = line.byte(i)
+        if !in_str && (b == 34u8 || b == 39u8) {
+            in_str = true
+            quote = b
+        } else if in_str && b == quote {
+            in_str = false
+        } else if !in_str && b == 35u8 {
+            return sub_str(line, 0u64, i).trim()
+        }
+        i += 1u64
+    }
+    line.trim()
+}
+
 priv fn unquote_toml_val(raw: str) -> str {
     let s = raw.trim()
     if s.len() >= 2u64 {
@@ -117,6 +179,16 @@ priv fn unquote_toml_val(raw: str) -> str {
     s
 }
 
+priv fn finalize_derived(mut p: Palette, has_surface: bool) {
+    let dl = color_luma(p.surface) - color_luma(p.bg)
+    if !has_surface || dl * dl < 0.000001 {
+        p.surface = ui.Color.over_srgb(p.bg, p.fg, 0.08)
+    }
+    p.orange = ui.Color.mix_srgb(p.urgent, p.yellow, 0.5)
+    p.divider = ui.Color.over_srgb(p.bg, p.fg, 0.14)
+    p.muted = lift_muted_contrast(p.muted, p.fg, p.bg, p.mantle, 3.5)
+}
+
 pub fn parse_colors_toml(text: str, move base: Palette) -> Palette {
     let p = move base
     let has_surface = false
@@ -126,8 +198,8 @@ pub fn parse_colors_toml(text: str, move base: Palette) -> Palette {
     let has_magenta = false
     let has_cyan = false
     for line_v in text.lines() {
-        let line = line_v.trim()
-        if line.len() == 0u64 || line.starts_with("#") {
+        let line = strip_toml_comment(line_v)
+        if line.len() == 0u64 {
             continue
         }
         let eq_pos = try {
@@ -183,12 +255,7 @@ pub fn parse_colors_toml(text: str, move base: Palette) -> Palette {
         }
         else if key == "color8" { p.muted = pick_color(val, p.muted) }
     }
-    let dl = color_luma(p.surface) - color_luma(p.bg)
-    if !has_surface || dl * dl < 0.000001 {
-        p.surface = ui.Color.over_srgb(p.bg, p.fg, 0.08)
-    }
-    p.orange = ui.Color.mix_srgb(p.urgent, p.yellow, 0.5)
-    p.divider = ui.Color.over_srgb(p.bg, p.fg, 0.14)
+    finalize_derived(mut p, has_surface)
     p
 }
 
@@ -219,16 +286,7 @@ pub fn parse_theme_json(text: str, move base: Palette) -> Palette {
         .Some(v) => { p.urgent = pick_color(v.as_str() ?? "", p.urgent) },
         .None => {},
     }
-    match parsed.get_view("fontPixelSize") {
-        .Some(v) => {
-            let sz = v.as_f64() ?? 13.0
-            if sz >= 9.0 && sz <= 24.0 {
-                p.font_size = sz.to_f32()
-            }
-        },
-        .None => {},
-    }
-    p.divider = ui.Color.over_srgb(p.bg, p.fg, 0.14)
+    finalize_derived(mut p, true)
     p
 }
 

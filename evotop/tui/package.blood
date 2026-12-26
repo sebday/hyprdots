@@ -1,0 +1,17 @@
+Package {
+    name: "evotop_tui"
+    version: "0.1.0"
+    entry: "evotop_tui.main"
+    deps: [
+        Dep { name: "evotop_paths", source: .Path { path: "../paths" } }
+        Dep { name: "evotop_config", source: .Path { path: "../config" } }
+        Dep { name: "evotop_model", source: .Path { path: "../model" } }
+        Dep { name: "ipc", source: .Path { path: "../../ipc" } }
+        Dep { name: "sys", source: .Path { path: "../../sys" }, allow_ffi: true }
+        Dep { name: "evotui", source: .Path { path: "../../evotui" }, allow_ffi: true, caps: [.Env] }
+        Dep { name: "tui", source: .Blood, allow_ffi: true, caps: [.Env] }
+        Dep { name: "terminal", source: .Blood, allow_ffi: true, caps: [.Env] }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: .Some { value: Ffi {} }
+}

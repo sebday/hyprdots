@@ -336,8 +336,19 @@ pub fn ipc_socket_path() -> str needs { std.sys.Env } {
         .Some(v) => if v.len() > 0u64 { return v },
         .None => {},
     }
-    let rt = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
-    "${rt}/evoshell/ipc.sock"
+    match std.sys.Env.var("XDG_RUNTIME_DIR") {
+        .Some(rt) => if rt.len() > 0u64 && rt.starts_with("/") { return "${rt}/evoshell/ipc.sock" },
+        .None => {},
+    }
+    match std.sys.Env.var("XDG_STATE_HOME") {
+        .Some(st) => if st.len() > 0u64 && st.starts_with("/") { return "${st}/evoshell/ipc.sock" },
+        .None => {},
+    }
+    match std.sys.Env.var("HOME") {
+        .Some(home) => if home.len() > 0u64 && home.starts_with("/") { return "${home}/.local/state/evoshell/ipc.sock" },
+        .None => {},
+    }
+    ""
 }
 
 pub service DaemonHost {

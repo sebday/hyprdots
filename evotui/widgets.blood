@@ -1,0 +1,306 @@
+namespace evotui
+
+// ---- Shared TUI Widgets, Text Width Helpers, Meters, Braille & Help Modal ----
+
+/// Canonical 10-frame Braille spinner (100ms cadence).
+pub const SPINNER_FRAMES: [str; 10] = [
+    "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
+]
+
+@budget(max_heap_allocs: 0)
+pub fn spinner_frame(tick: u64) -> str {
+    SPINNER_FRAMES[tick % 10u64]
+}
+
+/// Matches `?` under both legacy terminals (`code == 63`) and Kitty keyboard protocol (`Shift + /`, `code == 47 && has_shift`).
+@budget(max_heap_allocs: 0)
+pub fn is_help_key(code: u32, has_shift: bool) -> bool {
+    code == 63u32 || (code == 47u32 && has_shift)
+}
+
+/// Display-width-aware UTF-8 truncation appending `"…"` when `s` exceeds `max_cols` terminal cells.
+pub fn truncate_width(s: str, max_cols: u64) -> str {
+    if max_cols == 0u64 || s.len() == 0u64 {
+        return ""
+    }
+    if std.text.str_width(s) <= max_cols {
+        return s.clone()
+    }
+    if max_cols == 1u64 {
+        return "…"
+    }
+    let limit = max_cols - 1u64
+    let b = std.text.Builder.with_capacity(s.len())
+    let used: u64 = 0u64
+    for ch in std.text.chars(s) {
+        let cw = std.text.char_width(ch)
+        if used + cw > limit {
+            break
+        }
+        b.push_char(ch)
+        used += cw
+    }
+    b.push_str("…")
+    b.finish()
+}
+
+pub fn pad_right(s: str, width: u64) -> str {
+    let w = std.text.str_width(s)
+    if w >= width {
+        return truncate_width(s, width)
+    }
+    let b = std.text.Builder.with_capacity(s.len() + (width - w))
+    b.push_str(s)
+    let rem = width - w
+    let i: u64 = 0u64
+    while i < rem {
+        b.push_str(" ")
+        i += 1u64
+    }
+    b.finish()
+}
+
+pub fn pad_left(s: str, width: u64) -> str {
+    let w = std.text.str_width(s)
+    if w >= width {
+        return truncate_width(s, width)
+    }
+    let rem = width - w
+    let b = std.text.Builder.with_capacity(s.len() + rem)
+    let i: u64 = 0u64
+    while i < rem {
+        b.push_str(" ")
+        i += 1u64
+    }
+    b.push_str(s)
+    b.finish()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_pct(pct: f64) -> f64 {
+    if pct != pct || pct < 0.0 { 0.0 } else if pct > 100.0 { 100.0 } else { pct }
+}
+
+/// Splits a `0..100%` meter bar of cell width `width` into `(filled, empty)` using `█▓▒░`.
+pub fn meter_bar(pct: f64, width: u64) -> (str, str) {
+    if width == 0u64 {
+        return ("", "")
+    }
+    let p = clamp_pct(pct)
+    let exact = (p / 100.0) * width.to_f64()
+    let full = exact.to_u64()
+    let clamped_full = if full > width { width } else { full }
+    let frac = exact - clamped_full.to_f64()
+
+    let filled = std.text.Builder.with_capacity(width * 3u64)
+    let i: u64 = 0u64
+    while i < clamped_full {
+        filled.push_str("█")
+        i += 1u64
+    }
+
+    let used_cells = clamped_full
+    if used_cells < width {
+        if frac >= 0.62 {
+            filled.push_str("▓")
+            used_cells += 1u64
+        } else if frac >= 0.28 {
+            filled.push_str("▒")
+            used_cells += 1u64
+        } else if clamped_full == 0u64 && p > 0.5 {
+            filled.push_str("▒")
+            used_cells += 1u64
+        }
+    }
+
+    let empty = std.text.Builder.with_capacity((width - used_cells) * 3u64)
+    let j = used_cells
+    while j < width {
+        empty.push_str("░")
+        j += 1u64
+    }
+    (filled.finish(), empty.finish())
+}
+
+/// Compact segmented meter bar `(filled, empty)` using `▪` / `▫` glyphs.
+pub fn meter_bar_seg(pct: f64, width: u64) -> (str, str) {
+    if width == 0u64 {
+        return ("", "")
+    }
+    let p = clamp_pct(pct)
+    let filled_n_raw = ((p / 100.0) * width.to_f64() + 0.5).to_u64()
+    let filled_n = if filled_n_raw == 0u64 && p > 0.5 {
+        1u64
+    } else if filled_n_raw > width {
+        width
+    } else {
+        filled_n_raw
+    }
+
+    let fb = std.text.Builder.with_capacity(filled_n * 3u64)
+    let i: u64 = 0u64
+    while i < filled_n {
+        fb.push_str("▪")
+        i += 1u64
+    }
+    let eb = std.text.Builder.with_capacity((width - filled_n) * 3u64)
+    let j = filled_n
+    while j < width {
+        eb.push_str("▫")
+        j += 1u64
+    }
+    (fb.finish(), eb.finish())
+}
+
+/// Renders a two-tone Unicode meter bar (`█▓▒░`) into a `tui.View`.
+pub fn draw_meter_bar<Msg>(
+    mut v: tui.View<Msg>,
+    pct: f64,
+    width: u64,
+    fill_col: tui.Color,
+    track_col: tui.Color,
+    bg: tui.Color,
+) {
+    if width == 0u64 { return }
+    let (filled, empty) = meter_bar(pct, width)
+    let f_st = tui.Style { foreground: fill_col, background: bg }
+    let e_st = tui.Style { foreground: track_col, background: bg }
+    v.rich(tui.TextOptions { background: bg }) { mut v =>
+        if filled.len() > 0u64 {
+            v.span(filled, f_st)
+        }
+        if empty.len() > 0u64 {
+            v.span(empty, e_st)
+        }
+    }
+}
+
+// ---- Braille Primitives ----
+
+/// Single-dot bitmask for a 2×4 Braille cell (`dx` in `0..=1`, `dy` in `0..=3`, top-to-bottom).
+@budget(max_heap_allocs: 0)
+pub fn braille_dot_bit(dx: u64, dy: u64) -> u8 {
+    if dx == 0u64 {
+        if dy == 0u64 { 0x01u8 }
+        else if dy == 1u64 { 0x02u8 }
+        else if dy == 2u64 { 0x04u8 }
+        else if dy == 3u64 { 0x40u8 }
+        else { 0x00u8 }
+    } else if dx == 1u64 {
+        if dy == 0u64 { 0x08u8 }
+        else if dy == 1u64 { 0x10u8 }
+        else if dy == 2u64 { 0x20u8 }
+        else if dy == 3u64 { 0x80u8 }
+        else { 0x00u8 }
+    } else {
+        0x00u8
+    }
+}
+
+/// 5-entry vertical-fill Braille column mask (`dots` in `0..=4`; `invert = false` fills bottom-up).
+@budget(max_heap_allocs: 0)
+pub fn braille_col_mask(dx: u64, dots: u64, invert: bool) -> u8 {
+    if dots == 0u64 { return 0x00u8 }
+    if dx == 0u64 {
+        if invert {
+            if dots == 1u64 { 0x01u8 }
+            else if dots == 2u64 { 0x03u8 }
+            else if dots == 3u64 { 0x07u8 }
+            else { 0x47u8 }
+        } else {
+            if dots == 1u64 { 0x40u8 }
+            else if dots == 2u64 { 0x44u8 }
+            else if dots == 3u64 { 0x46u8 }
+            else { 0x47u8 }
+        }
+    } else {
+        if invert {
+            if dots == 1u64 { 0x08u8 }
+            else if dots == 2u64 { 0x18u8 }
+            else if dots == 3u64 { 0x38u8 }
+            else { 0xB8u8 }
+        } else {
+            if dots == 1u64 { 0x80u8 }
+            else if dots == 2u64 { 0xA0u8 }
+            else if dots == 3u64 { 0xB0u8 }
+            else { 0xB8u8 }
+        }
+    }
+}
+
+/// Writes a Braille cell (`0x2800 | mask`) into `g` safely within grid bounds.
+pub fn put_braille_mask(mut g: terminal.Grid, col: u64, row: u64, mask: u8, st: terminal.Style) {
+    put_scalar_safe(mut g, col, row, 0x2800u32 + mask.to_u32(), st)
+}
+
+// ---- Canonical Centered Help Modal ----
+
+pub struct HelpRow {
+    pub key: str,
+    pub desc: str,
+}
+
+/// Renders the canonical centered `Border.Rounded` help modal overlay with backdrop click-to-close.
+pub fn draw_help_modal<Msg>(
+    mut v: tui.View<Msg>,
+    title: str,
+    rows: Vec<HelpRow>,
+    cols: u16,
+    pal: TuiPalette,
+    move close_backdrop: Msg,
+    move close_btn: Msg,
+) {
+    let w: u16 = if cols >= 64u16 { 60u16 } else if cols > 4u16 { cols - 2u16 } else { cols }
+    let bg = pal.surface
+    let btn_bg = tui.Color.tint(pal.surface, pal.fg, 24u8)
+
+    v.overlay("help_modal", tui.Overlay {
+        background: bg,
+        border: .Rounded,
+        border_color: pal.accent,
+        padding: tui.Insets.xy(2u8, 1u8),
+        width: .Fixed { cells: w },
+        height: .Hug,
+        anchor: .Center,
+        backdrop: true,
+        trap_focus: true,
+    }) { mut v =>
+        v.on_backdrop_click(move close_backdrop)
+        v.text(title, tui.TextOptions {
+            foreground: pal.accent,
+            background: bg,
+            width: .Fill,
+            bold: true,
+        })
+        v.divider(tui.DividerOptions { foreground: subtle_divider(pal), background: bg })
+
+        for i in 0u64..rows.len() {
+            let hr = rows[i]
+            v.row(tui.Box { background: bg, width: .Fill, height: .Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
+                v.text(hr.key, tui.TextOptions {
+                    foreground: pal.yellow,
+                    background: bg,
+                    width: .Fixed { cells: 14u16 },
+                    bold: true,
+                })
+                v.text(hr.desc, tui.TextOptions {
+                    foreground: pal.fg,
+                    background: bg,
+                    width: .Fill,
+                })
+            }
+        }
+
+        v.divider(tui.DividerOptions { foreground: subtle_divider(pal), background: bg })
+        v.row(tui.Box { background: bg, width: .Fill, height: .Fixed { cells: 1u16 }, justify: .End }) { mut v =>
+            v.box_keyed("help_close", tui.Box { background: btn_bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
+                v.on_click(move close_btn)
+                v.text(" [Esc / ?] Close ", tui.TextOptions {
+                    foreground: pal.accent,
+                    background: btn_bg,
+                    bold: true,
+                })
+            }
+        }
+    }
+}

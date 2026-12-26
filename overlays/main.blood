@@ -974,6 +974,10 @@ priv fn runtime_evoshell_dir(home: str) -> str needs { std.sys.Env } {
         .Some(rt) => if rt.len() > 0u64 && rt.starts_with("/") { return "${rt}/evoshell" },
         .None => {},
     }
+    match std.sys.Env.var("XDG_STATE_HOME") {
+        .Some(st) => if st.len() > 0u64 && st.starts_with("/") { return "${st}/evoshell" },
+        .None => {},
+    }
     if home.len() > 0u64 && home.starts_with("/") {
         return "${home}/.local/state/evoshell"
     }
@@ -2142,6 +2146,10 @@ priv fn handle_ipc_clients(
             .None => break,
         }
         handled += 1u64
+        if !sys.check_peercred(conn) {
+            std.sys.Net.close_quiet(move conn)
+            continue
+        }
         let conn_raw = std.os.into_raw(move conn)
         defer std.sys.Net.close_quiet(std.os.from_raw(conn_raw))
 
@@ -2420,25 +2428,25 @@ pub fn main() -> u8 {
         let state_dir = "${home}/.local/state/evoshell"
         let config_dir = "${home}/.config/evoshell"
 
-        // Bind IPC Unix socket
+        // Bind IPC Unix socket (0700 parent, S_ISSOCK safe stale unlink, 0600 non-blocking listener)
         let sock_path = ipc_socket_path(home)
         if sock_path.len() == 0u64 { return 1u8 }
         let sock_dir = try { std.path.parent(sock_path)? } catch { std.NotFound { .. } => "/" }
-        let _ = try { std.sys.Fs.make_dir_all(sock_dir)?; true } catch { _ => false }
+        let sock_grand = try { std.path.parent(sock_dir)? } catch { std.NotFound { .. } => "" }
+        if sock_grand.len() > 0u64 && sock_grand != "/" && sock_grand != "/tmp" && sock_grand != "/var/tmp" {
+            let _ = try { std.sys.Fs.make_dir_all(sock_grand)?; true } catch { _ => false }
+        }
+        let (dir_ok, _) = sys.ensure_private_dir(sock_dir)
+        if !dir_ok { return 1u8 }
         let probe: Option<std.os.Fd> = try { .Some(std.sys.Unix.connect(sock_path)?) } catch { _ => .None }
         let already = match move probe {
             .Some(fd) => { std.sys.Net.close_quiet(move fd); true },
             .None => false,
         }
         if already { return 0u8 }
-        let _ = try { std.sys.Fs.remove(sock_path)?; true } catch { _ => false }
 
-        let listener = try {
-            std.sys.Unix.listen_with_mode(sock_path, 64, 0o600u32)?
-        } catch {
-            std.sys.IoError { .. } => return 1u8,
-        }
-        let _ = try { std.sys.Net.set_nonblocking(listener, true)?; true } catch { _ => false }
+        let (listener_opt, _) = sys.listen_unix_0600(sock_path, 64)
+        let .Some(listener) = move listener_opt else { return 1u8 }
         let listen_fd = std.os.into_raw(move listener)
 
         // Watch ~/.themes (so symlink swaps of ~/.themes/current always notify) + theme/state/config dirs

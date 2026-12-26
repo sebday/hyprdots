@@ -62,15 +62,23 @@ case "$target" in
                 exec "${_ipc_dir}/_system" restart
                 ;;
             toggle|summon|hide)
+                panel_action="$method"
+                case "$method" in
+                    summon) panel_action="open" ;;
+                    hide) panel_action="close" ;;
+                esac
                 case "$arg1" in
-                    evo.panels.player)
-                        exec "${_ipc_dir}/evoplayer" "$method"
+                    evo.panels.player|evo.player)
+                        exec "${_ipc_dir}/evoplayer" "$panel_action"
                         ;;
-                    evo.panels.top)
-                        exec "${_ipc_dir}/evotop" "$method"
+                    evo.panels.top|evo.top)
+                        exec "${_ipc_dir}/evotop" "$panel_action"
                         ;;
-                    evo.shopify)
-                        exec "${_ipc_dir}/evodash" "$method"
+                    evo.shopify|evo.dash|evo.panels.dash)
+                        exec "${_ipc_dir}/evodash" "$panel_action"
+                        ;;
+                    evo.github|evo.panels.github)
+                        exec "${_ipc_dir}/evogithub" "$panel_action"
                         ;;
                     *)
                         exec "$EVOCTL" "$method" "$arg1" "$arg2" >/dev/null

@@ -1,0 +1,467 @@
+namespace evotop_tui
+
+priv fn format_hms_local() -> str needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let offset = try {
+        std.sys.Clock.zone_offset(wall)?
+    } catch {
+        std.sys.IoError { .. } => 0,
+    }
+    let sec = (wall.ns / 1000000000) + offset
+    let day_sec = ((sec % 86400) + 86400) % 86400
+    let h = day_sec / 3600
+    let m = (day_sec % 3600) / 60
+    let s = day_sec % 60
+    let hs = if h < 10 { "0${h}" } else { "${h}" }
+    let ms = if m < 10 { "0${m}" } else { "${m}" }
+    let ss = if s < 10 { "0${s}" } else { "${s}" }
+    "${hs}:${ms}:${ss}"
+}
+
+/// Maps a terminal keyboard or mouse-scroll event into an optional `Msg`.
+pub fn map_terminal_event(s: AppState, ev: terminal.Event) -> Option<Msg> {
+    match ev {
+        .Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE {
+                return .None
+            }
+            let has_ctrl = (mods & terminal.MOD_CTRL) != 0u8
+            let has_alt = (mods & terminal.MOD_ALT) != 0u8
+            let has_shift = (mods & terminal.MOD_SHIFT) != 0u8
+
+            // Ctrl+C always quits cleanly
+            if code == 3u32 || (has_ctrl && (code == 99u32 || code == 67u32)) {
+                return .Some(Msg.Quit)
+            }
+
+            // Modal-specific bindings take precedence
+            if s.modal == ModalKind.ConfirmTerm || s.modal == ModalKind.ConfirmKill {
+                if code == terminal.KEY_ENTER || code == 121u32 || code == 89u32 {
+                    return .Some(Msg.ConfirmSignal)
+                }
+                if code == terminal.KEY_ESCAPE || code == 110u32 || code == 78u32 || code == 113u32 {
+                    return .Some(Msg.CancelModal)
+                }
+                return .None
+            }
+            if s.modal == ModalKind.Help {
+                if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || evotui.is_help_key(code, has_shift) {
+                    return .Some(Msg.CancelModal)
+                }
+                if code == 113u32 || code == 81u32 {
+                    return .Some(Msg.Quit)
+                }
+                return .None
+            }
+
+            // Filter typing mode
+            if s.filter_focused {
+                if code == terminal.KEY_ESCAPE { return .Some(Msg.ClearFilterOrClose) }
+                if code == terminal.KEY_ENTER { return .Some(Msg.BlurFilter) }
+                if code == terminal.KEY_BACKSPACE { return .Some(Msg.BackspaceFilter) }
+                if code == terminal.KEY_UP { return .Some(Msg.StepProc { delta: -1 }) }
+                if code == terminal.KEY_DOWN { return .Some(Msg.StepProc { delta: 1 }) }
+                if code == terminal.KEY_PAGE_UP {
+                    let pg = if s.proc_page_size > 1u64 { s.proc_page_size.to_i64() } else { 10 }
+                    return .Some(Msg.StepProc { delta: -pg })
+                }
+                if code == terminal.KEY_PAGE_DOWN {
+                    let pg = if s.proc_page_size > 1u64 { s.proc_page_size.to_i64() } else { 10 }
+                    return .Some(Msg.StepProc { delta: pg })
+                }
+                if !has_ctrl && !has_alt && code >= 32u32 && code <= 126u32 {
+                    return .Some(Msg.TypeFilterChar { ch: code })
+                }
+                return .None
+            }
+
+            // Ctrl+d / Ctrl+u half-page scroll in process list
+            if has_ctrl && !has_alt {
+                let half = if s.proc_page_size > 2u64 { (s.proc_page_size / 2u64).to_i64() } else { 6 }
+                if code == 100u32 { return .Some(Msg.StepProc { delta: half }) }
+                if code == 117u32 { return .Some(Msg.StepProc { delta: -half }) }
+                return .None
+            }
+
+            // Navigation & actions (normal mode)
+            if has_alt {
+                return .None
+            }
+
+            if code == 113u32 || code == 81u32 { return .Some(Msg.Quit) } // q / Q
+            if code == terminal.KEY_ESCAPE { return .Some(Msg.ClearFilterOrClose) }
+            if evotui.is_help_key(code, has_shift) { return .Some(Msg.ToggleHelp) } // ?
+            if code == 47u32 { return .Some(Msg.FocusFilter) } // /
+
+            // Host switching: 1-9, Tab, Shift+Tab, h/l, Left/Right
+            if code >= 49u32 && code <= 57u32 {
+                return .Some(Msg.SelectHost { idx: (code - 49u32).to_u64() })
+            }
+            if code == terminal.KEY_TAB {
+                return .Some(if has_shift { Msg.PrevHost } else { Msg.NextHost })
+            }
+            if code == 104u32 || code == terminal.KEY_LEFT { return .Some(Msg.PrevHost) } // h / Left
+            if code == 108u32 || code == terminal.KEY_RIGHT { return .Some(Msg.NextHost) } // l / Right
+
+            // Process list navigation: j/k, Up/Down, PgUp/PgDn, Home/End, g/G
+            if code == 106u32 || code == terminal.KEY_DOWN { return .Some(Msg.StepProc { delta: 1 }) } // j / Down
+            if code == 75u32 || (code == 107u32 && has_shift) { return .Some(Msg.AskTerm) } // K -> SIGTERM confirm
+            if code == 107u32 || code == terminal.KEY_UP { return .Some(Msg.StepProc { delta: -1 }) } // k / Up
+            if code == terminal.KEY_PAGE_UP {
+                let pg = if s.proc_page_size > 1u64 { s.proc_page_size.to_i64() } else { 10 }
+                return .Some(Msg.StepProc { delta: -pg })
+            }
+            if code == terminal.KEY_PAGE_DOWN {
+                let pg = if s.proc_page_size > 1u64 { s.proc_page_size.to_i64() } else { 10 }
+                return .Some(Msg.StepProc { delta: pg })
+            }
+            if code == terminal.KEY_HOME || code == 103u32 { return .Some(Msg.StepProc { delta: -100000 }) } // Home / g
+            if code == terminal.KEY_END || code == 71u32 { return .Some(Msg.StepProc { delta: 100000 }) } // End / G
+
+            // Process sorting & modes: s/S, c, m, p, r, t, P/I
+            if code == 83u32 || (code == 115u32 && has_shift) { return .Some(Msg.CycleSort { delta: -1 }) } // S
+            if code == 115u32 { return .Some(Msg.CycleSort { delta: 1 }) } // s
+            if code == 99u32 { return .Some(Msg.SetSort { field: evotop_model.SortField.Cpu }) } // c
+            if code == 109u32 { return .Some(Msg.SetSort { field: evotop_model.SortField.Mem }) } // m
+            if code == 112u32 { return .Some(Msg.SetSort { field: evotop_model.SortField.Pid }) } // p
+            if code == 82u32 || (code == 114u32 && has_shift) { return .Some(Msg.ReconnectAll) } // R
+            if code == 114u32 { return .Some(Msg.ToggleReverse) } // r
+            if code == 116u32 { return .Some(Msg.ToggleTree) } // t
+            if code == 73u32 || code == 80u32 { return .Some(Msg.TogglePerCore) } // I / P
+
+            // Detail & kill: Enter, x
+            if code == terminal.KEY_ENTER { return .Some(Msg.ToggleProcDetail) }
+            if code == 120u32 || code == 88u32 { return .Some(Msg.AskKill) } // x -> SIGKILL confirm
+
+            // Network & interval controls
+            if code == 110u32 { return .Some(Msg.CycleNetIface { delta: 1 }) } // n
+            if code == 43u32 || code == 61u32 { return .Some(Msg.StepInterval { delta: -1 }) } // +/= faster
+            if code == 45u32 { return .Some(Msg.StepInterval { delta: 1 }) } // - slower
+
+            .None
+        },
+        .Mouse { kind, .. } => {
+            // Block mouse scrolling behind open modals so target selection cannot shift
+            if s.modal != ModalKind.None {
+                return .None
+            }
+            if kind == terminal.MOUSE_SCROLL_UP {
+                return .Some(Msg.StepProc { delta: -3 })
+            }
+            if kind == terminal.MOUSE_SCROLL_DOWN {
+                return .Some(Msg.StepProc { delta: 3 })
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn flush_pending_rpcs(
+    mut s: AppState,
+    rpc_ch: std.sync.Channel<PendingRpc>,
+    rpc_wake: sys.WakeSignal,
+) needs { sys.SysHost } {
+    let rpcs = std.mem.replace(mut s.pending_rpcs, [])
+    let sent_any = false
+    std.Vec.drain_with(move rpcs) { move rpc =>
+        let _ = rpc_ch.try_send(move rpc)
+        sent_any = true
+    }
+    if sent_any {
+        rpc_wake.signal()
+    }
+}
+
+priv fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+/// Runs the interactive terminal TUI against the `evotop serve` daemon socket.
+pub fn run_tui() -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Process,
+    std.sys.Stdio,
+    std.sys.Unix,
+    std.sys.Net,
+    std.sys.Poll,
+    std.tasks.Tasks,
+    sys.SysHost,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    terminal.TermWakeSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    std.sys.Process.ignore_sigpipe()
+    let p = evotop_paths.load()
+    let cfg = evotop_config.load(p)
+    let pal = evotui.load_live_palette(p.home)
+    let state = new_state(p.home, p.socket_path, pal)
+    state.interval_ms = cfg.interval_ms
+    state.history_len = cfg.history_len
+    state.disk_warn_pct = cfg.disk_warn_pct
+    state.show_gpu = cfg.show_gpu
+    state.sort = evotop_model.sort_field_from_str(cfg.proc_sort)
+    state.reverse = cfg.proc_reverse
+    state.tree = cfg.proc_tree
+    state.per_core = cfg.proc_per_core
+    state.clock_hms = format_hms_local()
+
+    // Pre-populate configured hosts as Connecting so fleet strip renders immediately
+    let hi: u64 = 0u64
+    while hi < cfg.hosts.len() {
+        let hc = cfg.hosts[hi]
+        state.hosts.push(HostSlot.empty(hc.id, hc.label, hc.kind == evotop_config.HostKind.Ssh, cfg.history_len))
+        hi += 1u64
+    }
+
+    let run_cfg = tui.RunConfig {
+        alt_screen: true,
+        inline_rows: 0u16,
+        mouse: true,
+        kitty: true,
+        probes: true,
+        tick_ms: 250u64,
+        title: "Evotop",
+        init_cap: 512u64,
+    }
+
+    let host = tui.open_host(run_cfg)
+    if !host.is_tty() {
+        let _ = terminal.Host.close(move host)
+        std.sys.Stdio.eprintln("evotop-tui: stdout/stdin is not a TTY")
+        return 1u8
+    }
+
+    let caps = terminal.caps_from_env()
+    let ws = host.size()
+    let init_cols = if ws.ws_col > 0u16 { ws.ws_col } else { 120u16 }
+    let init_rows = if ws.ws_row > 0u16 { ws.ws_row } else { 40u16 }
+    let mode = if state.pal.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    let rt = tui.Runtime.new<Msg>(init_cols, init_rows, mode, caps, run_cfg)
+    rt.set_ground_follow(false)
+    rt.set_theme(evotui.to_tui_theme(state.pal, caps.color))
+    rt.set_title("Evotop")
+    rt.note_host_size(ws)
+
+    let wch = terminal.WakeChannel.open()
+    let theme_watcher = evotui.ThemeWatcher.open(state.home)
+    let waker = wch.waker()
+    let rx_ch = std.sync.Channel.new<Msg>(256u64)
+    let rpc_ch = std.sync.Channel.new<PendingRpc>(64u64)
+    let rpc_wake = sys.WakeFd.open()
+    let rpc_waker = rpc_wake.waker()
+    let rpc_wake_fd = rpc_wake.raw_fd()
+    let stop_flag = std.sync.Atomic.new(false)
+    let sock_for_worker = state.socket_path.clone()
+
+    let scratch_vec: Vec<u8> = Vec.with_capacity<u8>(4096u64)
+    let si: u64 = 0u64
+    while si < 4096u64 {
+        scratch_vec.push(0u8)
+        si += 1u64
+    }
+    let empty_bytes: Vec<u8> = []
+    let events: Vec<terminal.Event> = Vec.with_capacity<terminal.Event>(32u64)
+
+    scope {
+        let reader_task = fork {
+            run_daemon_reader(sock_for_worker, rx_ch, rpc_ch, rpc_wake_fd, stop_flag, waker)
+        }
+
+        let now0 = host.now()
+        let next_clock_ns = now0 + 1000000000u64
+        let next_theme_ns = now0 + 2000000000u64
+        let need_render = true
+
+        while !state.should_quit {
+            if need_render || rt.is_dirty() {
+                let now_ns = host.now()
+                prepare_frame(mut state, rt.cols, rt.rows)
+                let _ = rt.render_with_canvas(
+                    now_ns,
+                    { mut v => draw_tui(state, mut v) },
+                    { decl, laid, mut grid => paint_all_canvases(decl, laid, mut grid, state) },
+                )
+                let _ = host.apply(mut rt.modes)
+                if !rt.flush(mut host) {
+                    break
+                }
+                need_render = false
+            }
+
+            let now_wait = host.now()
+            let theme_poll_active = !theme_watcher.is_open()
+            let app_deadline = if theme_poll_active { min_u64(next_clock_ns, next_theme_ns) } else { next_clock_ns }
+            let key_deadline = rt.keys.wait_deadline(app_deadline)
+            let target_deadline = if key_deadline > 0u64 { min_u64(app_deadline, key_deadline) } else { app_deadline }
+            let wait_ns: i64 = if target_deadline > now_wait {
+                (target_deadline - now_wait).to_i64()
+            } else {
+                0
+            }
+
+            let wait_rc = wch.wait_host(mut host, theme_watcher.raw_fd(), wait_ns)
+            let now_after = host.now()
+            let now_i64 = now_after.to_i64()
+
+            if wait_rc < 0 {
+                break
+            }
+
+            if (wait_rc & terminal.WAIT_EXTRA) != 0i32 {
+                if theme_watcher.poll_reload(state.pal) is .Some(fresh_pal) {
+                    state.pal = fresh_pal
+                    let next_mode = if state.pal.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+                    rt.set_mode(next_mode)
+                    rt.set_theme(evotui.to_tui_theme(state.pal, rt.caps.color))
+                    rt.mark_dirty()
+                    let _ = apply_msg(mut state, Msg.ThemeTick, now_i64)
+                    need_render = true
+                }
+            }
+
+            if (wait_rc & terminal.WAIT_RESIZE) != 0i32 || (wait_rc & terminal.WAIT_RESUMED) != 0i32 {
+                let cur_ws = host.size()
+                rt.note_host_size(cur_ws)
+                if cur_ws.ws_col > 0u16 && cur_ws.ws_row > 0u16 {
+                    rt.resize(cur_ws.ws_col, cur_ws.ws_row)
+                }
+                rt.mark_dirty()
+                need_render = true
+            }
+
+            events.clear()
+            if (wait_rc & terminal.WAIT_INPUT) != 0i32 {
+                let dst = scratch_vec.items.slice_mut(0u64, 4096u64)
+                let n = host.read(now_after, mut dst)
+                if n < 0 {
+                    break
+                }
+                if n > 0 {
+                    let got = scratch_vec.items.slice_mut(0u64, n.to_u64())
+                    rt.step_host_bytes(got, host.last_read_was_report(), now_after, mut events)
+                }
+            } else {
+                rt.step_bytes(empty_bytes.view_of(), now_after, mut events)
+            }
+
+            let ei: u64 = 0u64
+            while ei < events.len() {
+                let ev = events[ei]
+                match rt.route_event(ev) {
+                    .Some(msg_ix) => {
+                        match rt.msg_at(msg_ix) {
+                            .Some(clicked_msg) => {
+                                if apply_msg(mut state, move clicked_msg, now_i64) {
+                                    need_render = true
+                                }
+                            },
+                            .None => {},
+                        }
+                    },
+                    .None => {
+                        match map_terminal_event(state, ev) {
+                            .Some(key_msg) => {
+                                if apply_msg(mut state, move key_msg, now_i64) {
+                                    need_render = true
+                                }
+                            },
+                            .None => {
+                                if state.modal == ModalKind.None {
+                                    match ev {
+                                        .Mouse { kind: mk, button: btn, .. } => {
+                                            if mk == terminal.MOUSE_PRESS && btn == 0u8 {
+                                                if hit_fieldset_msg(rt.view.decl, rt.laid, state, rt.mouse_col, rt.mouse_row) is .Some(fmsg) {
+                                                    if apply_msg(mut state, move fmsg, now_i64) {
+                                                        need_render = true
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        _ => {},
+                                    }
+                                }
+                            },
+                        }
+                    },
+                }
+                ei += 1u64
+            }
+            rt.compact_rx()
+
+            // Drain daemon messages from background reader task
+            loop {
+                match rx_ch.try_recv() {
+                    .Ok(dmsg) => {
+                        if apply_msg(mut state, move dmsg, now_i64) {
+                            need_render = true
+                        }
+                    },
+                    .Err(_) => break,
+                }
+            }
+
+            // Periodic 1s local clock tick
+            if now_after >= next_clock_ns {
+                next_clock_ns = now_after + 1000000000u64
+                let hms = format_hms_local()
+                if apply_msg(mut state, Msg.ClockTick { hms }, now_i64) {
+                    need_render = true
+                }
+            }
+
+            // Fallback 2s live theme poll ONLY when inotify watcher is unavailable
+            if !theme_watcher.is_open() && now_after >= next_theme_ns {
+                next_theme_ns = now_after + 2000000000u64
+                let fresh_pal = evotui.load_live_palette(state.home)
+                if state.pal != fresh_pal {
+                    state.pal = fresh_pal
+                    let next_mode = if state.pal.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+                    rt.set_mode(next_mode)
+                    rt.set_theme(evotui.to_tui_theme(state.pal, rt.caps.color))
+                    rt.mark_dirty()
+                    let _ = apply_msg(mut state, Msg.ThemeTick, now_i64)
+                    need_render = true
+                }
+            }
+
+            if state.pending_rpcs.len() > 0u64 {
+                flush_pending_rpcs(mut state, rpc_ch, rpc_waker)
+            }
+        }
+
+        stop_flag.store(true, std.sync.Ordering.Release)
+        rpc_waker.signal()
+        std.sync.Channel.close(rx_ch)
+        std.sync.Channel.close(rpc_ch)
+        std.tasks.Task.join_ok(move reader_task)
+    }
+
+    let _ = terminal.Host.close(move host)
+    theme_watcher.close()
+    rpc_wake.close()
+    terminal.WakeChannel.close(move wch)
+    let _ = std.sync.Atomic.into_inner(move stop_flag)
+    std.sync.Channel.release(move rx_ch)
+    std.sync.Channel.release(move rpc_ch)
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        sys.SysHost,
+        terminal.HostSys,
+        terminal.TermWakeCtlSys,
+        terminal.TermWakeSys,
+        std.os.Libc,
+        std.os.ExitCleanup,
+    } {
+        run_tui()
+    }
+}

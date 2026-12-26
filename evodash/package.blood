@@ -6,7 +6,7 @@ Package {
         Dep { name: "config", source: .Path { path: "../config" } }
         Dep { name: "proc", source: .Path { path: "../proc" } }
         Dep { name: "sys", source: .Path { path: "../sys" }, allow_ffi: true }
-        Dep { name: "theme", source: .Path { path: "../theme" } }
+        Dep { name: "evotui", source: .Path { path: "../evotui" }, allow_ffi: true, caps: [.Env] }
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
     ]

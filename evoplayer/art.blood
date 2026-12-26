@@ -1,0 +1,331 @@
+namespace evoplayer
+
+priv const MAX_ART_CACHE: u64 = 128u64
+
+priv fn art_id(path: str) -> u32 {
+    let h = path.hash()
+    let id = (h & 0x7fffffffu64).to_u32()
+    if id == 0u32 { 1u32 } else { id }
+}
+
+pub fn find_art(s: Model, path: str) -> Option<u64> {
+    if path.len() == 0u64 {
+        return .None
+    }
+    loop (i: u64 = 0u64) {
+        if i >= s.arts.len() {
+            break
+        }
+        if s.arts[i].path == path {
+            return .Some(i)
+        }
+        continue(i + 1u64)
+    }
+    .None
+}
+
+priv fn evict_oldest_art(mut s: Model) {
+    if s.arts.len() < MAX_ART_CACHE {
+        return
+    }
+    let victim: u64 = if s.arts[0u64].path == s.art && s.arts.len() > 1u64 { 1u64 } else { 0u64 }
+    let evicted: Option<ArtImage> = try {
+        .Some(s.arts.remove(victim)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    match evicted {
+        .Some(old) => {
+            if s.kitty && old.sent && old.id != 0u32 {
+                s.evicted_ids.push(old.id)
+                s.art_dirty = true
+            }
+        },
+        .None => {},
+    }
+}
+
+priv fn push_failed_art(mut s: Model, path: str) {
+    evict_oldest_art(mut s)
+    s.arts.push(ArtImage {
+        path: path.clone(),
+        id: 0u32,
+        w: 0u32,
+        h: 0u32,
+        rgba: [],
+        png_b64: "",
+        sent: false,
+        failed: true,
+    })
+}
+
+priv fn round_image_corners(mut pixels: Vec<u8>, w: u32, h: u32, radius: f64) {
+    if w == 0u32 || h == 0u32 || radius <= 0.0 {
+        return
+    }
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let max_r = if wf < hf { wf * 0.5 } else { hf * 0.5 }
+    let r = if radius > max_r { max_r } else { radius }
+    let r_ceil = (r + 1.0).to_u32()
+    let wu = w.to_u64()
+
+    let y: u32 = 0u32
+    while y < h {
+        let in_top = y < r_ceil
+        let in_bot = y + r_ceil >= h
+        if !in_top && !in_bot {
+            y = if h > r_ceil { h - r_ceil } else { h }
+            continue
+        }
+        let yc = if in_top { r } else { hf - r }
+        let dy = (y.to_f64() + 0.5) - yc
+
+        let x: u32 = 0u32
+        while x < w {
+            let in_left = x < r_ceil
+            let in_right = x + r_ceil >= w
+            if !in_left && !in_right {
+                x = if w > r_ceil { w - r_ceil } else { w }
+                continue
+            }
+            let xc = if in_left { r } else { wf - r }
+            let dx = (x.to_f64() + 0.5) - xc
+            let dist = std.f64.sqrt(dx * dx + dy * dy)
+            if dist > r - 0.5 {
+                let off = (y.to_u64() * wu + x.to_u64()) * 4u64 + 3u64
+                if off < pixels.len() {
+                    if dist >= r + 0.5 {
+                        pixels[off] = 0u8
+                    } else {
+                        let cov = r + 0.5 - dist
+                        let scaled = pixels[off].to_f64() * cov + 0.5
+                        pixels[off] = if scaled <= 0.0 { 0u8 } else if scaled >= 255.0 { 255u8 } else { scaled.to_i64().to_u8() }
+                    }
+                }
+            }
+            x += 1u32
+        }
+        y += 1u32
+    }
+}
+
+pub fn ensure_art(mut s: Model, path: str) needs { std.sys.Fs } {
+    if path.len() == 0u64 || find_art(s, path) is .Some(_) {
+        return
+    }
+    let bytes = std.sys.Fs.read(path) ?? []
+    if bytes.len() == 0u64 {
+        push_failed_art(mut s, path)
+        return
+    }
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(bytes.view_of(), image.Caps.default())?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
+    }
+    let .Some(src) = decoded else {
+        push_failed_art(mut s, path)
+        return
+    }
+    let fitted: Option<image.Image> = try {
+        .Some(image.resample(src, 240u32, 240u32, image.Filter.Lanczos)?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
+    }
+    let .Some(img) = fitted else {
+        push_failed_art(mut s, path)
+        return
+    }
+    round_image_corners(mut img.pixels, img.w, img.h, 6.0)
+    let b64 = if s.kitty {
+        let png: Option<Vec<u8>> = try {
+            .Some(image.png_encode(img)?)
+        } catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None,
+        }
+        match png {
+            .Some(raw) => std.enc.base64_str(raw.view_of(), std.enc.Base64.Standard),
+            .None => {
+                push_failed_art(mut s, path)
+                return
+            },
+        }
+    } else {
+        ""
+    }
+    evict_oldest_art(mut s)
+    s.arts.push(ArtImage {
+        path: path.clone(),
+        id: art_id(path),
+        w: img.w,
+        h: img.h,
+        rgba: if s.kitty { [] } else { img.pixels },
+        png_b64: b64,
+        sent: false,
+        failed: false,
+    })
+    s.art_dirty = true
+}
+
+priv fn sample_rgb_at(s: Model, ix: u64, x: u32, y: u32) -> (u8, u8, u8) {
+    if ix >= s.arts.len() {
+        return (48u8, 48u8, 64u8)
+    }
+    let aw = s.arts[ix].w
+    let ah = s.arts[ix].h
+    if aw == 0u32 || ah == 0u32 || s.arts[ix].rgba.len() < 4u64 {
+        return (48u8, 48u8, 64u8)
+    }
+    let sx = if x >= aw { aw - 1u32 } else { x }
+    let sy = if y >= ah { ah - 1u32 } else { y }
+    let i = ((sy.to_u64() * aw.to_u64()) + sx.to_u64()) * 4u64
+    if i + 2u64 >= s.arts[ix].rgba.len() {
+        return (48u8, 48u8, 64u8)
+    }
+    (s.arts[ix].rgba[i], s.arts[ix].rgba[i + 1u64], s.arts[ix].rgba[i + 2u64])
+}
+
+priv fn draw_art_halfblocks<M>(mut v: tui.View<M>, s: Model, ix: u64, cols: u16, rows: u16, bg: tui.Color) {
+    let aw = s.arts[ix].w
+    let ah = s.arts[ix].h
+    v.col(tui.Box {
+        width: tui.Sizing.Fixed { cells: cols },
+        height: tui.Sizing.Fixed { cells: rows },
+        background: bg,
+    }) { mut v =>
+        loop (row: u16 = 0u16) {
+            if row >= rows {
+                break
+            }
+            v.rich(tui.TextOptions {
+                width: tui.Sizing.Fixed { cells: cols },
+                height: tui.Sizing.Fixed { cells: 1u16 },
+                background: bg,
+            }) { mut v =>
+                loop (col: u16 = 0u16) {
+                    if col >= cols {
+                        break
+                    }
+                    let px = (col.to_u32() * aw) / cols.to_u32()
+                    let top_y = (row.to_u32() * 2u32 * ah) / (rows.to_u32() * 2u32)
+                    let bot_y = ((row.to_u32() * 2u32 + 1u32) * ah) / (rows.to_u32() * 2u32)
+                    let top = sample_rgb_at(s, ix, px, top_y)
+                    let bot = sample_rgb_at(s, ix, px, bot_y)
+                    v.span("▀", tui.Style {
+                        foreground: tui.Color.rgb(top.0, top.1, top.2),
+                        background: tui.Color.rgb(bot.0, bot.1, bot.2),
+                    })
+                    continue(col + 1u16)
+                }
+            }
+            continue(row + 1u16)
+        }
+    }
+}
+
+pub fn draw_art<M>(mut v: tui.View<M>, s: Model, path: str, cols: u16, rows: u16, bg: tui.Color) {
+    if cols == 0u16 || rows == 0u16 {
+        return
+    }
+    if s.kitty {
+        v.col(tui.Box {
+            width: tui.Sizing.Fixed { cells: cols },
+            height: tui.Sizing.Fixed { cells: rows },
+            background: bg,
+        }) { _ => {} }
+        return
+    }
+    match find_art(s, path) {
+        .Some(ix) => {
+            if s.arts[ix].failed || s.arts[ix].rgba.len() < 4u64 {
+                v.col(tui.Box {
+                    width: tui.Sizing.Fixed { cells: cols },
+                    height: tui.Sizing.Fixed { cells: rows },
+                    background: bg,
+                }) { _ => {} }
+            } else {
+                draw_art_halfblocks(mut v, s, ix, cols, rows, bg)
+            }
+        },
+        .None => v.col(tui.Box {
+            width: tui.Sizing.Fixed { cells: cols },
+            height: tui.Sizing.Fixed { cells: rows },
+            background: bg,
+        }) { _ => {} },
+    }
+}
+
+priv fn push_kitty_chunk(mut out: str, id: u32, chunk: str, more: bool, first: bool) {
+    out.push("\u{1b}_G")
+    if first {
+        out.push("a=t,f=100,i=")
+        std.text.push_u64(mut out, id.to_u64())
+        out.push(",q=2,")
+    } else {
+        out.push("q=2,")
+    }
+    if more {
+        out.push("m=1;")
+    } else {
+        out.push("m=0;")
+    }
+    out.push(chunk)
+    out.push("\u{1b}\\")
+}
+
+pub fn kitty_transmit_b64(id: u32, png_b64: str) -> str {
+    let out = ""
+    if png_b64.len() == 0u64 {
+        return out
+    }
+    let chunk_n = 4096u64
+    let total = png_b64.len()
+    loop (at: u64 = 0u64) {
+        if at >= total {
+            break
+        }
+        let end = if at + chunk_n > total { total } else { at + chunk_n }
+        let more = end < total
+        push_kitty_chunk(mut out, id, png_b64[at..end].clone(), more, at == 0u64)
+        continue(end)
+    }
+    out
+}
+
+pub fn kitty_transmit_at(s: Model, ix: u64) -> str {
+    if ix >= s.arts.len() {
+        return ""
+    }
+    kitty_transmit_b64(s.arts[ix].id, s.arts[ix].png_b64)
+}
+
+pub fn kitty_place(id: u32, col: u16, row: u16, cols: u16, rows: u16) -> str {
+    let out = "\u{1b}["
+    std.text.push_u64(mut out, row.to_u64() + 1u64)
+    out.push(";")
+    std.text.push_u64(mut out, col.to_u64() + 1u64)
+    out.push("H\u{1b}_Ga=p,i=")
+    std.text.push_u64(mut out, id.to_u64())
+    out.push(",c=")
+    std.text.push_u64(mut out, cols.to_u64())
+    out.push(",r=")
+    std.text.push_u64(mut out, rows.to_u64())
+    out.push(",q=2,C=1\u{1b}\\")
+    out
+}
+
+pub fn kitty_clear() -> str {
+    "\u{1b}_Ga=d,d=a,q=2\u{1b}\\"
+}
+
+pub fn kitty_clear_all() -> str {
+    "\u{1b}_Ga=d,d=A,q=2\u{1b}\\"
+}
+
+pub fn kitty_delete_id(id: u32) -> str {
+    let out = "\u{1b}_Ga=d,d=I,i="
+    std.text.push_u64(mut out, id.to_u64())
+    out.push(",q=2\u{1b}\\")
+    out
+}

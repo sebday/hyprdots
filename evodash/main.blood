@@ -104,7 +104,7 @@ pub fn apply_ui_msg(mut s: DashTuiState, move msg: Msg) -> tui.Action {
         Msg.FocusNext => {
             let next = (s.focused_section + 1u8) % SECTION_COUNT
             if next == SECTION_STORE_1 && !has_second_store(s) {
-                next = SECTION_MONITOR
+                next = SECTION_APPS
             }
             s.focused_section = next
             tui.Action.Redraw
@@ -260,12 +260,12 @@ pub fn key_to_msg(code: u32, mods: u8, kind: u8, s: DashTuiState) -> Option<Msg>
         return .Some(Msg.Quit)
     }
 
-    // When the ? help overlay is open, trap keys so Esc / ? closes it and q quits.
+    // When the ? help overlay is open, trap keys so Esc / Enter / ? closes it and q quits.
     if s.help_open {
         if !is_press || has_ctrl || has_alt {
             return .None
         }
-        if code == 63u32 || code == terminal.KEY_ESCAPE {
+        if evotui.is_help_key(code, has_shift) || code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER {
             return .Some(Msg.CloseHelp)
         }
         if code == 113u32 || code == 81u32 {
@@ -308,7 +308,7 @@ pub fn key_to_msg(code: u32, mods: u8, kind: u8, s: DashTuiState) -> Option<Msg>
     if !is_press || has_ctrl || has_alt {
         return .None
     }
-    if code == 63u32 {
+    if evotui.is_help_key(code, has_shift) {
         return .Some(Msg.ToggleHelp)
     }
     if code == 113u32 || code == 81u32 {
@@ -323,7 +323,7 @@ pub fn key_to_msg(code: u32, mods: u8, kind: u8, s: DashTuiState) -> Option<Msg>
     if code == 114u32 || code == 82u32 {
         return .Some(Msg.ManualRefresh)
     }
-    if code >= 49u32 && code <= 53u32 {
+    if code >= 49u32 && code <= 54u32 {
         return .Some(Msg.FocusSection { idx: (code - 49u32).to_u8() })
     }
     if code == terminal.KEY_ENTER || code == 111u32 || code == 79u32 {
@@ -350,35 +350,30 @@ priv fn ensure_dir(dir: str) needs { std.sys.Fs } {
     }
 }
 
-priv fn setup_inotify(p: config.Paths) -> sys.DirWatcher needs { sys.SysHost, std.sys.Fs } {
+priv fn setup_inotify(p: config.Paths) -> evotui.ThemeWatcher needs { sys.SysHost, std.sys.Fs } {
+    let extra: Vec<str> = []
     if p.cache_dir.len() > 0u64 {
-        ensure_dir("${p.cache_dir}/shopify/bar")
-        ensure_dir("${p.cache_dir}/cloudflare")
-        ensure_dir("${p.cache_dir}/cursor")
+        let shop_dir = "${p.cache_dir}/shopify/bar"
+        let cf_dir = "${p.cache_dir}/cloudflare"
+        let cur_dir = "${p.cache_dir}/cursor"
+        ensure_dir(shop_dir)
+        ensure_dir(cf_dir)
+        ensure_dir(cur_dir)
+        extra.push(shop_dir)
+        extra.push(cf_dir)
+        extra.push(cur_dir)
     }
     ensure_dir(p.state_dir)
     ensure_dir(p.config_dir)
-    let w = sys.DirWatcher.open()
-    if w.is_open() {
-        if p.cache_dir.len() > 0u64 {
-            let _ = w.watch_dir("${p.cache_dir}/shopify/bar")
-            let _ = w.watch_dir("${p.cache_dir}/cloudflare")
-            let _ = w.watch_dir("${p.cache_dir}/cursor")
-        }
-        if p.home.len() > 0u64 {
-            let _ = w.watch_dir("${p.home}/.themes")
-        }
-        let _ = w.watch_dir(p.theme_dir)
-        let _ = w.watch_dir(p.state_dir)
-        let _ = w.watch_dir(p.config_dir)
-    }
-    w
+    extra.push(p.config_dir.clone())
+    let themes_root = if p.home.len() > 0u64 { "${p.home}/.themes" } else { "" }
+    evotui.ThemeWatcher.open_dirs(themes_root, p.theme_dir, p.state_dir, extra)
 }
 
-priv fn sync_runtime_theme(mut rt: tui.Runtime<Msg>, pal: DashPalette) {
+priv fn sync_runtime_theme(mut rt: tui.Runtime<Msg>, pal: evotui.TuiPalette) {
     let mode = if pal.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
     rt.set_mode(mode)
-    rt.set_theme(palette_to_tui_theme(pal))
+    rt.set_theme(evotui.to_tui_theme(pal, rt.caps.color))
     rt.mark_dirty()
 }
 
@@ -429,7 +424,8 @@ priv fn run_tui() -> u8 needs {
     let mode = if state.pal.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
 
     let rt = tui.Runtime.new<Msg>(cols, rows, mode, caps, run_cfg)
-    rt.set_theme(palette_to_tui_theme(state.pal))
+    rt.set_ground_follow(false)
+    rt.set_theme(evotui.to_tui_theme(state.pal, caps.color))
     rt.set_title("Dashboard")
 
     let now_start = host.now()
@@ -527,9 +523,7 @@ priv fn run_tui() -> u8 needs {
         }
 
         if (ready & terminal.WAIT_EXTRA) != 0 {
-            let _ = watcher.drain()
-            // Re-attach symlink target watch so `~/.themes/current` swaps keep watching `colors.toml`.
-            let _ = watcher.watch_dir(state.paths.theme_dir)
+            let _ = watcher.drain_and_rearm()
             if reload_theme(mut state) {
                 sync_runtime_theme(mut rt, state.pal)
             }
@@ -649,7 +643,7 @@ priv fn run_tui() -> u8 needs {
         if tick_now >= next_theme_ns {
             next_theme_ns = tick_now + theme_poll_ns
             if reload_theme(mut state) {
-                let _ = watcher.watch_dir(state.paths.theme_dir)
+                let _ = watcher.drain_and_rearm()
                 sync_runtime_theme(mut rt, state.pal)
             }
         }

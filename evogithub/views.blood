@@ -2,31 +2,27 @@ namespace evogithub
 
 // ---- Visual Helpers (matching evodash & evotop TUI polish) ----
 
-priv fn subtle_divider_color(pal: GhPalette) -> tui.Color {
-    tui.Color.tint(pal.bg, pal.fg, 44u8)
+priv fn subtle_divider_color(pal: evotui.TuiPalette) -> tui.Color {
+    evotui.subtle_divider(pal)
 }
 
-priv fn muted_text_color(pal: GhPalette) -> tui.Color {
-    tui.Color.tint(pal.muted, pal.fg, 32u8)
+priv fn muted_text_color(pal: evotui.TuiPalette) -> tui.Color {
+    evotui.muted_text(pal)
 }
 
-priv fn faint_sep_color(pal: GhPalette) -> tui.Color {
-    tui.Color.tint(pal.bg, pal.fg, 76u8)
+priv fn hover_row_bg(pal: evotui.TuiPalette) -> tui.Color {
+    evotui.hover_bg(pal)
 }
 
-priv fn hover_row_bg(pal: GhPalette) -> tui.Color {
-    tui.Color.tint(pal.bg, pal.fg, 20u8)
+priv fn selected_row_bg(pal: evotui.TuiPalette) -> tui.Color {
+    pal.selection_bg
 }
 
-priv fn selected_row_bg(pal: GhPalette) -> tui.Color {
-    tui.Color.tint(pal.bg, pal.blue, 28u8)
-}
-
-priv fn chip_bg(pal: GhPalette, hue: tui.Color) -> tui.Color {
+priv fn chip_bg(pal: evotui.TuiPalette, hue: tui.Color) -> tui.Color {
     tui.Color.tint(pal.bg, hue, 36u8)
 }
 
-priv fn chip_hover_bg(pal: GhPalette, hue: tui.Color) -> tui.Color {
+priv fn chip_hover_bg(pal: evotui.TuiPalette, hue: tui.Color) -> tui.Color {
     tui.Color.tint(pal.bg, hue, 72u8)
 }
 
@@ -50,7 +46,7 @@ priv fn draw_kpi_strip(mut v: tui.View<Msg>, s: GhTuiState, inner_w: u16) {
     let pal = s.pal
     let muted = muted_text_color(pal)
     let act_hue = activity_border_hue(pal)
-    let arrow_c = section_title_color(act_hue, s.focused_section == SECTION_ACTIVITY, pal)
+    let arrow_c = evotui.title_color(pal, act_hue, s.focused_section == SECTION_ACTIVITY)
     let bg = tui.Color.default()
 
     let dirty_n = total_dirty_count(s)
@@ -214,7 +210,7 @@ priv fn draw_day_readout(mut v: tui.View<Msg>, s: GhTuiState, inner_w: u16) {
     } else {
         10u64
     }
-    let left_txt = truncate_width(readout, max_left)
+    let left_txt = evotui.truncate_width(readout, max_left)
 
     v.row_keyed("day_readout", tui.Box {
         background: pal.bg,
@@ -250,7 +246,7 @@ priv fn draw_activity_panel(mut v: tui.View<Msg>, s: GhTuiState, cols: u16) {
     v.col_keyed("activity_panel", tui.Box {
         background: pal.bg,
         border: .Rounded,
-        border_color: section_border_color(act_hue, focused, pal),
+        border_color: evotui.border_color(pal, act_hue, focused),
         padding: tui.Insets.x(1u8),
         width: .Fill,
         height: .Hug,
@@ -270,7 +266,7 @@ priv fn draw_action_chip(
     label: str,
     hue: tui.Color,
     move msg: Msg,
-    pal: GhPalette,
+    pal: evotui.TuiPalette,
 ) {
     let cbg = chip_bg(pal, hue)
     let chbg = chip_hover_bg(pal, hue)
@@ -297,9 +293,9 @@ priv fn draw_spinner_chip(
     label: str,
     tick: u64,
     hue: tui.Color,
-    pal: GhPalette,
+    pal: evotui.TuiPalette,
 ) {
-    let frame = spinner_frame(tick)
+    let frame = evotui.spinner_frame(tick)
     let txt = "${frame} ${label}"
     let w = std.text.str_width(txt).to_u16()
     let cbg = chip_bg(pal, hue)
@@ -344,12 +340,12 @@ priv fn draw_repo_row(
 
     let iw = inner_w.to_u64()
     let branch_max: u64 = if iw >= 56u64 { 16u64 } else if iw >= 42u64 { 12u64 } else { 8u64 }
-    let branch_s = if repo.branch.len() > 0u64 { truncate_width(repo.branch, branch_max) } else { "" }
+    let branch_s = if repo.branch.len() > 0u64 { evotui.truncate_width(repo.branch, branch_max) } else { "" }
     let branch_w: u64 = if branch_s.len() > 0u64 { std.text.str_width(branch_s) + 2u64 } else { 0u64 }
 
     let line1_reserve = 2u64 + branch_w + badges_w + 1u64
     let name_max: u64 = if iw > line1_reserve + 6u64 { iw - line1_reserve } else { 10u64 }
-    let name_s = truncate_width(repo.name, name_max)
+    let name_s = evotui.truncate_width(repo.name, name_max)
 
     if row_h <= 1u16 {
         // Ultra-compact single-row layout for tiny terminals (height < 18).
@@ -358,7 +354,7 @@ priv fn draw_repo_row(
         let chips_w: u64 = (if is_committing { 5u64 } else if show_commit { 3u64 } else { 0u64 })
             + (if is_pushing { 5u64 } else if show_push { 3u64 } else { 0u64 })
         let n_lim: u64 = if iw > badges_w + chips_w + 6u64 { iw - badges_w - chips_w - 4u64 } else { 8u64 }
-        let short_name = truncate_width(repo.name, n_lim)
+        let short_name = evotui.truncate_width(repo.name, n_lim)
 
         v.row_keyed("repo_${idx}", tui.Box {
             background: row_bg,
@@ -413,7 +409,7 @@ priv fn draw_repo_row(
     }
     let sub_reserve = 3u64 + actions_w
     let sub_max: u64 = if iw > sub_reserve + 6u64 { iw - sub_reserve } else { 8u64 }
-    let sub_s = truncate_width(sub_raw, sub_max)
+    let sub_s = evotui.truncate_width(sub_raw, sub_max)
 
     v.col_keyed("repo_${idx}", tui.Box {
         background: row_bg,
@@ -497,7 +493,7 @@ priv fn draw_repos_panel(mut v: tui.View<Msg>, s: GhTuiState, cols: u16, rows: u
     v.col_keyed("repos_panel", tui.Box {
         background: pal.bg,
         border: .Rounded,
-        border_color: section_border_color(rp_hue, focused, pal),
+        border_color: evotui.border_color(pal, rp_hue, focused),
         padding: tui.Insets.x(1u8),
         width: .Fill,
         height: .Fill,
@@ -537,9 +533,9 @@ priv fn draw_repos_panel(mut v: tui.View<Msg>, s: GhTuiState, cols: u16, rows: u
                 + 2u64
             let left_lim: u64 = if inner_w.to_u64() > right_w + 6u64 { inner_w.to_u64() - right_w } else { 10u64 }
             let left_lbl = if sel_commit_preview.len() > 0u64 {
-                truncate_width(sel_commit_preview, left_lim)
+                evotui.truncate_width(sel_commit_preview, left_lim)
             } else {
-                truncate_width("Enter: lazygit · c: commit · p: push", left_lim)
+                evotui.truncate_width("Enter: lazygit · c: commit · p: push", left_lim)
             }
 
             v.row_keyed("repos_bulk_bar", tui.Box {
@@ -616,51 +612,19 @@ priv const HELP_DESCS: [str; 10] = [
 ]
 
 priv fn draw_help_modal(mut v: tui.View<Msg>, s: GhTuiState, cols: u16) {
-    let pal = s.pal
-    let w: u16 = if cols >= 60u16 { 56u16 } else if cols > 4u16 { cols - 2u16 } else { cols }
-    let bg = pal.surface
-    let btn_bg = tui.Color.tint(pal.surface, pal.fg, 24u8)
-
-    v.overlay("help_modal", tui.Overlay {
-        background: bg,
-        border: .Rounded,
-        border_color: pal.accent,
-        padding: tui.Insets.xy(2u8, 1u8),
-        width: .Fixed { cells: w },
-        height: .Hug,
-        anchor: .Center,
-        backdrop: true,
-        trap_focus: true,
-    }) { mut v =>
-        v.on_backdrop_click(Msg.CloseHelp)
-        v.text("evogithub — Keyboard & Mouse Shortcuts", tui.TextOptions {
-            foreground: pal.accent,
-            background: bg,
-            width: .Fill,
-            bold: true,
-        })
-        v.divider(tui.DividerOptions { foreground: subtle_divider_color(pal), background: bg })
-
-        for i in 0u64..10u64 {
-            v.row(tui.Box { background: bg, width: .Fill, height: .Fixed { cells: 1u16 }, gap: 1u8 }) { mut v =>
-                v.text(HELP_KEYS[i], tui.TextOptions {
-                    foreground: pal.yellow,
-                    background: bg,
-                    width: .Fixed { cells: 12u16 },
-                    bold: true,
-                })
-                v.text(HELP_DESCS[i], tui.TextOptions { foreground: pal.fg, background: bg, width: .Fill })
-            }
-        }
-
-        v.divider(tui.DividerOptions { foreground: subtle_divider_color(pal), background: bg })
-        v.row(tui.Box { background: bg, width: .Fill, height: .Fixed { cells: 1u16 }, justify: .End }) { mut v =>
-            v.box_keyed("help_close", tui.Box { background: btn_bg, width: .Hug, height: .Fixed { cells: 1u16 } }) { mut v =>
-                v.on_click(Msg.CloseHelp)
-                v.text(" [Esc / ?] Close ", tui.TextOptions { foreground: pal.accent, background: btn_bg, bold: true })
-            }
-        }
+    let rows: Vec<evotui.HelpRow> = []
+    for i in 0u64..10u64 {
+        rows.push(evotui.HelpRow { key: HELP_KEYS[i], desc: HELP_DESCS[i] })
     }
+    evotui.draw_help_modal(
+        mut v,
+        "evogithub — Keyboard & Mouse Shortcuts",
+        rows,
+        cols,
+        s.pal,
+        Msg.CloseHelp,
+        Msg.CloseHelp,
+    )
 }
 
 // ---- Root Responsive View ----
@@ -684,253 +648,7 @@ pub fn draw_github(s: GhTuiState, mut v: tui.View<Msg>) {
     }
 }
 
-// ---- btop/evodash-style Fieldset Notches on Rounded Panel Borders ----
-
-priv fn fieldset_style(fg: tui.Color, bg: tui.Color, bold: bool) -> terminal.Style {
-    tui.to_term_style(fg, bg, if bold { 1u16 } else { 0u16 })
-}
-
-priv fn put_scalar_safe(mut g: terminal.Grid, col: u64, row: u64, cp: u32, st: terminal.Style) {
-    if col >= g.cols || row >= g.rows { return }
-    match std.text.Char.check(cp) {
-        .Some(ch) => terminal.put_char(mut g, col, row, ch, st),
-        .None => {},
-    }
-}
-
-priv fn find_keyed_node(decl: tui.engine.Decl, key: str) -> Option<u64> {
-    let n = decl.len()
-    let root_child = tui.Id.root().child(key)
-    for j in 0u64..n {
-        let nid = decl.id[j]
-        if nid.is_none() {
-            continue
-        }
-        let cur = decl.parent[j]
-        let ancestor_id = tui.Id.none()
-        while cur != tui.engine.NO_NODE && cur.to_u64() < n {
-            let aid = decl.id[cur.to_u64()]
-            if !aid.is_none() {
-                ancestor_id = aid
-                break
-            }
-            cur = decl.parent[cur.to_u64()]
-        }
-        let expected = if ancestor_id.is_none() { root_child } else { ancestor_id.child(key) }
-        if nid == expected {
-            return .Some(j)
-        }
-    }
-    .None
-}
-
-priv fn grid_corner_is(g: terminal.Grid, col: u64, row: u64, glyph: str) -> bool {
-    if col >= g.cols || row >= g.rows {
-        return false
-    }
-    terminal.cell_text(g, col, row) == glyph
-}
-
-priv fn notch_width(hotkey: str, title: str) -> u64 {
-    if hotkey.len() == 0u64 && title.len() == 0u64 {
-        return 0u64
-    }
-    4u64 + std.text.str_width(hotkey) + std.text.str_width(title)
-}
-
-priv fn truncate_ellipsis_opt(s: str, max_cols: u64) -> Option<str> {
-    if max_cols == 0u64 || s.len() == 0u64 {
-        return .Some("")
-    }
-    if std.text.str_width(s) <= max_cols {
-        return .None
-    }
-    .Some(truncate_width(s, max_cols))
-}
-
-priv struct FieldsetLayout {
-    valid: bool,
-    area_x: u64,
-    row: u64,
-    max_right: u64,
-    left_ok: bool,
-    left_x: u64,
-    left_w: u64,
-    trunc_left: Option<str>,
-    right_ok: bool,
-    right_x: u64,
-    right_w: u64,
-}
-
-priv fn empty_fieldset_layout() -> FieldsetLayout {
-    FieldsetLayout {
-        valid: false,
-        area_x: 0u64,
-        row: 0u64,
-        max_right: 0u64,
-        left_ok: false,
-        left_x: 0u64,
-        left_w: 0u64,
-        trunc_left: .None,
-        right_ok: false,
-        right_x: 0u64,
-        right_w: 0u64,
-    }
-}
-
-priv fn compute_border_layout(
-    decl: tui.engine.Decl,
-    laid: tui.engine.Laid,
-    node: u64,
-    bottom: bool,
-    hotkey: str,
-    left: str,
-    right: str,
-) -> FieldsetLayout {
-    let (_ix, iy, area, _vis_inner) = tui.engine.node_bounds(decl, laid, node)
-    if area.w < 8u16 || area.h < 2u16 {
-        return empty_fieldset_layout()
-    }
-    if node >= laid.pos_y.len() || node >= laid.in_y.len() {
-        return empty_fieldset_layout()
-    }
-    if !bottom {
-        let top_y = iy - (laid.in_y[node] - laid.pos_y[node])
-        if top_y != area.y.to_i64() {
-            return empty_fieldset_layout()
-        }
-    }
-    let area_x = area.x.to_u64()
-    let row = if bottom { area.y.to_u64() + area.h.to_u64() - 1u64 } else { area.y.to_u64() }
-    let left_x = area_x + 2u64
-    let max_right = area_x + area.w.to_u64() - 2u64
-    let overhead = 4u64 + std.text.str_width(hotkey)
-    let trunc_left: Option<str> = if left.len() == 0u64 || max_right <= left_x || (max_right - left_x) <= overhead {
-        .Some("")
-    } else {
-        truncate_ellipsis_opt(left, (max_right - left_x) - overhead)
-    }
-    let eff_left_w = match trunc_left {
-        .Some(t) => if t.len() == 0u64 && hotkey.len() == 0u64 { 0u64 } else { notch_width(hotkey, t) },
-        .None => notch_width(hotkey, left),
-    }
-    let left_ok = eff_left_w > 0u64 && left_x + eff_left_w <= max_right
-
-    let right_ok = false
-    let right_x: u64 = 0u64
-    let right_w: u64 = 0u64
-    if right.len() > 0u64 {
-        let rw = notch_width("", right)
-        if rw > 0u64 && rw + 1u64 < area.w.to_u64() && max_right >= rw {
-            let rx = max_right - rw
-            let left_end = if left_ok { left_x + eff_left_w } else { left_x }
-            if rx > left_end + 1u64 {
-                right_ok = true
-                right_x = rx
-                right_w = rw
-            }
-        }
-    }
-
-    FieldsetLayout {
-        valid: true,
-        area_x,
-        row,
-        max_right,
-        left_ok,
-        left_x,
-        left_w: eff_left_w,
-        trunc_left,
-        right_ok,
-        right_x,
-        right_w,
-    }
-}
-
-priv fn paint_notch(
-    mut g: terminal.Grid,
-    col: u64,
-    max_col: u64,
-    row: u64,
-    open_cp: u32,
-    close_cp: u32,
-    hotkey: str,
-    title: str,
-    border_c: tui.Color,
-    title_c: tui.Color,
-    hotkey_c: tui.Color,
-    bg: tui.Color,
-) -> u64 {
-    if (title.len() == 0u64 && hotkey.len() == 0u64) || col + 4u64 > max_col {
-        return col
-    }
-    let border_st = fieldset_style(border_c, bg, false)
-    let title_st = fieldset_style(title_c, bg, true)
-    let key_st = fieldset_style(hotkey_c, bg, true)
-    let space_st = fieldset_style(bg, bg, false)
-    let text_limit = max_col - 2u64
-    put_scalar_safe(mut g, col, row, open_cp, border_st)
-    let x = col + 1u64
-    put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
-    x += 1u64
-    if hotkey.len() > 0u64 && x < text_limit {
-        x = terminal.put_str_clipped(mut g, x, row, text_limit - x, hotkey, key_st)
-    }
-    if title.len() > 0u64 && x < text_limit {
-        x = terminal.put_str_clipped(mut g, x, row, text_limit - x, title, title_st)
-    }
-    if x < max_col {
-        put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
-        x += 1u64
-    }
-    if x < max_col {
-        put_scalar_safe(mut g, x, row, close_cp, border_st)
-        x += 1u64
-    }
-    x
-}
-
-priv fn paint_keyed_fieldset(
-    decl: tui.engine.Decl,
-    laid: tui.engine.Laid,
-    mut g: terminal.Grid,
-    key: str,
-    bottom: bool,
-    hotkey: str,
-    left: str,
-    right: str,
-    border_c: tui.Color,
-    title_c: tui.Color,
-    hotkey_c: tui.Color,
-    right_c: tui.Color,
-    bg: tui.Color,
-) {
-    let .Some(node) = find_keyed_node(decl, key) else { return }
-    let fl = compute_border_layout(decl, laid, node, bottom, hotkey, left, right)
-    if !fl.valid {
-        return
-    }
-    let corner_glyph = if bottom { "╰" } else { "╭" }
-    if !grid_corner_is(g, fl.area_x, fl.row, corner_glyph) {
-        return
-    }
-    // Top border uses `┐ ... ┌`; bottom border uses `┘ ... └`.
-    let open_cp: u32 = if bottom { 0x2518u32 } else { 0x2510u32 }
-    let close_cp: u32 = if bottom { 0x2514u32 } else { 0x250Cu32 }
-    if fl.left_ok {
-        match fl.trunc_left {
-            .Some(t) => {
-                let _ = paint_notch(mut g, fl.left_x, fl.max_right, fl.row, open_cp, close_cp, hotkey, t, border_c, title_c, hotkey_c, bg)
-            },
-            .None => {
-                let _ = paint_notch(mut g, fl.left_x, fl.max_right, fl.row, open_cp, close_cp, hotkey, left, border_c, title_c, hotkey_c, bg)
-            },
-        }
-    }
-    if fl.right_ok {
-        let _ = paint_notch(mut g, fl.right_x, fl.max_right, fl.row, open_cp, close_cp, "", right, border_c, right_c, hotkey_c, bg)
-    }
-}
+// ---- Shared `evotui` Fieldset Notches on Rounded Panel Borders ----
 
 pub fn activity_left_title(s: GhTuiState) -> str {
     if s.gh.username.len() > 0u64 {
@@ -967,28 +685,23 @@ pub fn repos_right_summary(s: GhTuiState) -> str {
     }
 }
 
-/// Stamps btop/evodash-style top & bottom border notches after layout with full `grid.clip` safety.
+/// Stamps canonical `evotui` top & bottom border notches after layout with full `grid.clip` safety.
 pub fn paint_evogithub_fieldsets(
     decl: tui.engine.Decl,
     laid: tui.engine.Laid,
     mut grid: terminal.Grid,
     s: GhTuiState,
 ) {
-    let saved_clip = grid.clip
-    let full_w: u16 = if grid.cols > 65535u64 { 65535u16 } else { grid.cols.to_u16() }
-    let full_h: u16 = if grid.rows > 65535u64 { 65535u16 } else { grid.rows.to_u16() }
-    grid.clip = ui.tokens.Area { x: 0u16, y: 0u16, w: full_w, h: full_h }
-
     let pal = s.pal
-    let muted = muted_text_color(pal)
+    let muted = evotui.muted_text(pal)
 
     let act_focused = s.focused_section == SECTION_ACTIVITY
     let act_hue = activity_border_hue(pal)
-    paint_keyed_fieldset(
-        decl, laid, mut grid, "activity_panel", false,
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "activity_panel",
         "¹", activity_left_title(s), activity_right_summary(s),
-        section_border_color(act_hue, act_focused, pal),
-        section_title_color(act_hue, act_focused, pal),
+        evotui.border_color(pal, act_hue, act_focused),
+        evotui.title_color(pal, act_hue, act_focused),
         pal.urgent,
         muted,
         pal.bg,
@@ -996,11 +709,11 @@ pub fn paint_evogithub_fieldsets(
 
     let rp_focused = s.focused_section == SECTION_REPOS
     let rp_hue = repos_border_hue(pal)
-    let rp_border = section_border_color(rp_hue, rp_focused, pal)
-    let rp_title = section_title_color(rp_hue, rp_focused, pal)
+    let rp_border = evotui.border_color(pal, rp_hue, rp_focused)
+    let rp_title = evotui.title_color(pal, rp_hue, rp_focused)
     let rp_right_col = if s.gh.repos.len() == 0u64 { pal.green } else { muted }
-    paint_keyed_fieldset(
-        decl, laid, mut grid, "repos_panel", false,
+    let _ = evotui.paint_top_notch(
+        decl, laid, mut grid, "repos_panel",
         "²", "Repositories", repos_right_summary(s),
         rp_border,
         rp_title,
@@ -1009,7 +722,6 @@ pub fn paint_evogithub_fieldsets(
         pal.bg,
     )
 
-    // Subtle bottom-border notches on Repositories panel (`? help` + key cues).
     let bot_right = if grid.cols >= 58u64 {
         "c commit · p push · o web · r sync"
     } else if grid.cols >= 40u64 {
@@ -1017,21 +729,7 @@ pub fn paint_evogithub_fieldsets(
     } else {
         ""
     }
-    paint_keyed_fieldset(
-        decl, laid, mut grid, "repos_panel", true,
-        "?", " help", bot_right,
-        rp_border,
-        muted,
-        pal.yellow,
-        muted,
-        pal.bg,
-    )
-
-    grid.clip = saved_clip
-}
-
-priv fn notch_hit(fl: FieldsetLayout, col: u64, row: u64) -> bool {
-    fl.valid && fl.left_ok && row == fl.row && col >= fl.left_x && col < fl.left_x + fl.left_w
+    let _ = evotui.paint_help_notch(decl, laid, mut grid, "repos_panel", bot_right, rp_border, pal)
 }
 
 /// Resolves left-clicks on top/bottom fieldset border notches (`¹@sebday`, `²Repositories`, `? help`).
@@ -1042,27 +740,14 @@ pub fn hit_fieldset_msg(
     col: i16,
     row: i16,
 ) -> Option<Msg> {
-    if col < 0i16 || row < 0i16 {
-        return .None
+    if evotui.top_left_hit(decl, laid, "activity_panel", "¹", activity_left_title(s), activity_right_summary(s)).contains_i16(col, row) {
+        return .Some(Msg.OpenProfile)
     }
-    let c = col.to_u64()
-    let r = row.to_u64()
-
-    if find_keyed_node(decl, "activity_panel") is .Some(node) {
-        let fl = compute_border_layout(decl, laid, node, false, "¹", activity_left_title(s), activity_right_summary(s))
-        if notch_hit(fl, c, r) {
-            return .Some(Msg.OpenProfile)
-        }
+    if evotui.top_left_hit(decl, laid, "repos_panel", "²", "Repositories", repos_right_summary(s)).contains_i16(col, row) {
+        return .Some(Msg.FocusSection { idx: SECTION_REPOS })
     }
-    if find_keyed_node(decl, "repos_panel") is .Some(node) {
-        let fl_top = compute_border_layout(decl, laid, node, false, "²", "Repositories", repos_right_summary(s))
-        if notch_hit(fl_top, c, r) {
-            return .Some(Msg.FocusSection { idx: SECTION_REPOS })
-        }
-        let fl_bot = compute_border_layout(decl, laid, node, true, "?", " help", "")
-        if notch_hit(fl_bot, c, r) {
-            return .Some(Msg.ToggleHelp)
-        }
+    if evotui.help_notch_hit(decl, laid, "repos_panel").contains_i16(col, row) {
+        return .Some(Msg.ToggleHelp)
     }
     .None
 }

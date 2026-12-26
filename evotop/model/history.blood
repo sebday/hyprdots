@@ -1,0 +1,178 @@
+namespace evotop_model
+
+/// Fixed-capacity ring buffer of `f64` samples. Zero heap allocations after `new(cap)`.
+pub struct RingBuf {
+    data: Vec<f64>,
+    cap: u64,
+    head: u64,
+    len: u64,
+}
+
+pub fn RingBuf.new(cap: u64) -> RingBuf
+    ensures { r => r.cap >= 1u64 && r.len == 0u64 }
+{
+    let c = if cap == 0u64 { 1u64 } else { cap }
+    let data: Vec<f64> = Vec.with_capacity<f64>(c)
+    let i: u64 = 0u64
+    while i < c {
+        data.push(0.0)
+        i += 1u64
+    }
+    RingBuf { data, cap: c, head: 0u64, len: 0u64 }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn RingBuf.len(r: RingBuf) -> u64 {
+    r.len
+}
+
+@budget(max_heap_allocs: 0)
+pub fn RingBuf.cap(r: RingBuf) -> u64 {
+    r.cap
+}
+
+@budget(max_heap_allocs: 0)
+pub fn RingBuf.push(mut r: RingBuf, v: f64) {
+    let clean = if v != v { 0.0 } else { v }
+    r.data[r.head] = clean
+    r.head = (r.head + 1u64) % r.cap
+    if r.len < r.cap {
+        r.len += 1u64
+    }
+}
+
+/// Returns the `idx`-th oldest sample (`0 <= idx < r.len`).
+@budget(max_heap_allocs: 0)
+pub fn RingBuf.get(r: RingBuf, idx: u64) -> f64 {
+    if idx >= r.len || r.cap == 0u64 {
+        return 0.0
+    }
+    let start = if r.len == r.cap { r.head } else { 0u64 }
+    let pos = (start + idx) % r.cap
+    r.data[pos]
+}
+
+@budget(max_heap_allocs: 0)
+pub fn RingBuf.max_val(r: RingBuf) -> f64 {
+    let best: f64 = 0.0
+    let i: u64 = 0u64
+    while i < r.len {
+        let v = r.get(i)
+        if v > best { best = v }
+        i += 1u64
+    }
+    best
+}
+
+pub fn RingBuf.to_vec(r: RingBuf) -> Vec<f64>
+    ensures { out => out.len() == r.len }
+{
+    let out: Vec<f64> = Vec.with_capacity<f64>(r.len)
+    let i: u64 = 0u64
+    while i < r.len {
+        out.push(r.get(i))
+        i += 1u64
+    }
+    out
+}
+
+pub fn RingBuf.clear(mut r: RingBuf) {
+    r.head = 0u64
+    r.len = 0u64
+}
+
+pub struct HostHistory {
+    pub cap: u64,
+    pub cpu_total: RingBuf,
+    pub cpu_lower: RingBuf, // GPU busy% if present, else CPU sys%
+    pub mem_pct: RingBuf,
+    pub net_rx: RingBuf,
+    pub net_tx: RingBuf,
+    pub cores: Vec<RingBuf>,
+    pub proc_cpu: Map<i32, RingBuf>,
+    pub tracked_iface: str,
+}
+
+pub fn HostHistory.new(cap: u64) -> HostHistory {
+    let c = if cap < 16u64 { 16u64 } else { cap }
+    HostHistory {
+        cap: c,
+        cpu_total: RingBuf.new(c),
+        cpu_lower: RingBuf.new(c),
+        mem_pct: RingBuf.new(c),
+        net_rx: RingBuf.new(c),
+        net_tx: RingBuf.new(c),
+        cores: [],
+        proc_cpu: Map.new<i32, RingBuf>(),
+        tracked_iface: "",
+    }
+}
+
+pub fn HostHistory.record(mut h: HostHistory, sample: HostSample, net_iface: str) {
+    h.cpu_total.push(sample.cpu.total_pct)
+    let lower = match sample.gpu {
+        .Some(g) => g.busy_pct,
+        .None => sample.cpu.sys_pct,
+    }
+    h.cpu_lower.push(lower)
+    h.mem_pct.push(sample.mem.used_pct())
+
+    // Per-core sparklines (compact 48-sample ring per core)
+    let core_cap: u64 = if h.cap < 48u64 { h.cap } else { 48u64 }
+    while h.cores.len() < sample.cpu.cores.len() {
+        h.cores.push(RingBuf.new(core_cap))
+    }
+    let ci: u64 = 0u64
+    while ci < sample.cpu.cores.len() {
+        h.cores[ci].push(sample.cpu.cores[ci].pct)
+        ci += 1u64
+    }
+
+    // Net history follows selected interface (reset if user switched NIC)
+    let nidx = select_net_index(sample.nets.view_of(), net_iface)
+    if nidx < sample.nets.len() {
+        let n = sample.nets[nidx]
+        if h.tracked_iface.len() > 0u64 && h.tracked_iface != n.iface {
+            h.net_rx.clear()
+            h.net_tx.clear()
+        }
+        h.tracked_iface = n.iface.clone()
+        h.net_rx.push(n.rx_bps)
+        h.net_tx.push(n.tx_bps)
+    }
+
+    // Track per-process CPU sparklines for live PIDs (keep bounded, zero-alloc in-place push)
+    let alive = Set.new<i32>()
+    let proc_cap: u64 = 32u64
+    let pi: u64 = 0u64
+    while pi < sample.procs.len() {
+        let p = sample.procs[pi]
+        let cpu_val = p.cpu_pct
+        let _ = alive.insert(p.pid)
+        let _ = h.proc_cpu.update_or_insert(
+            p.pid,
+            { =>
+                let rb = RingBuf.new(proc_cap)
+                rb.push(cpu_val)
+                rb
+            },
+            { mut rb => rb.push(cpu_val) },
+        )
+        pi += 1u64
+    }
+
+    // Prune exited PIDs so map stays bounded to active processes
+    if h.proc_cpu.len() > alive.len() + 64u64 {
+        let stale: Vec<i32> = []
+        for k in h.proc_cpu.keys_view() {
+            if !alive.contains(k) {
+                stale.push(k)
+            }
+        }
+        let si: u64 = 0u64
+        while si < stale.len() {
+            let _ = h.proc_cpu.remove(stale[si])
+            si += 1u64
+        }
+    }
+}

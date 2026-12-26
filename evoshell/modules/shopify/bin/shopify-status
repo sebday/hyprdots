@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shopify KPI snapshot JSON for the evo.shopify panel.
-# Fetches all stores + 7-day series in one call via GET /v1/dashboard.
+# Fetches all stores + 30-day series in one call via GET /v1/dashboard.
 #
 # Config (evoshell shell config `shopify` block):
 #   apiUrl, timezone (default UTC), stores
@@ -207,7 +207,7 @@ cmd_refresh() {
 
     maybe_run_sync_today
     tz_enc="$(printf '%s' "$QUERY_TZ" | /usr/bin/jq -sRr @uri)"
-    url="${API_URL}/v1/dashboard?tz=${tz_enc}&days=7"
+    url="${API_URL}/v1/dashboard?tz=${tz_enc}&days=30"
 
     if raw="$(evo_worker_curl "$url" 2>/dev/null)" \
         && snapshot="$(map_dashboard_to_snapshot "$raw" 2>/dev/null)" \

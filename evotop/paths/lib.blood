@@ -1,0 +1,83 @@
+namespace evotop_paths
+
+pub struct Paths {
+    pub home: str,
+    pub config_dir: str,
+    pub config_file: str,
+    pub hosts_file: str,
+    pub state_dir: str,
+    pub log_file: str,
+    pub lock_file: str,
+    pub runtime_dir: str,
+    pub socket_path: str,
+}
+
+priv fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => {
+            let t = v.trim()
+            if t.len() > 0u64 { t } else { fallback }
+        },
+        .None => fallback,
+    }
+}
+
+priv fn env_opt(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => {
+            let t = v.trim()
+            if t.len() > 0u64 { .Some(t) } else { .None }
+        },
+        .None => .None,
+    }
+}
+
+pub fn load() -> Paths needs { std.sys.Env } {
+    let home = env_or("HOME", "")
+    let xdg_cfg = env_or("XDG_CONFIG_HOME", if home.len() > 0u64 { "${home}/.config" } else { "" })
+    let xdg_state = env_or("XDG_STATE_HOME", if home.len() > 0u64 { "${home}/.local/state" } else { "" })
+    let config_dir = if xdg_cfg.len() > 0u64 { "${xdg_cfg}/evotop" } else { ".config/evotop" }
+    let state_dir = if xdg_state.len() > 0u64 { "${xdg_state}/evotop" } else { ".local/state/evotop" }
+    let runtime_dir = match env_opt("XDG_RUNTIME_DIR") {
+        .Some(rd) => rd,
+        .None => "${state_dir}/run",
+    }
+    let socket_path = env_or("EVOTOP_SOCKET", "${runtime_dir}/evotop.sock")
+    Paths {
+        home: home.clone(),
+        config_dir: config_dir.clone(),
+        config_file: "${config_dir}/config.toml",
+        hosts_file: "${config_dir}/hosts.toml",
+        state_dir: state_dir.clone(),
+        log_file: "${state_dir}/evotop.log",
+        lock_file: "${state_dir}/evotop.lock",
+        runtime_dir,
+        socket_path,
+    }
+}
+
+pub fn default_for_home(home: str) -> Paths {
+    let config_dir = "${home}/.config/evotop"
+    let state_dir = "${home}/.local/state/evotop"
+    let runtime_dir = "${state_dir}/run"
+    Paths {
+        home: home.clone(),
+        config_dir: config_dir.clone(),
+        config_file: "${config_dir}/config.toml",
+        hosts_file: "${config_dir}/hosts.toml",
+        state_dir: state_dir.clone(),
+        log_file: "${state_dir}/evotop.log",
+        lock_file: "${state_dir}/evotop.lock",
+        runtime_dir: runtime_dir.clone(),
+        socket_path: "${runtime_dir}/evotop.sock",
+    }
+}
+
+test "default_for_home resolves expected xdg and private socket paths" {
+    let p = default_for_home("/home/alice")
+    assert(p.config_file == "/home/alice/.config/evotop/config.toml")
+    assert(p.hosts_file == "/home/alice/.config/evotop/hosts.toml")
+    assert(p.lock_file == "/home/alice/.local/state/evotop/evotop.lock")
+    assert(p.runtime_dir == "/home/alice/.local/state/evotop/run")
+    assert(p.socket_path == "/home/alice/.local/state/evotop/run/evotop.sock")
+}

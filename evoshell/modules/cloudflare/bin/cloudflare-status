@@ -111,7 +111,7 @@ enrich_billing() {
   policies="$(
     cf_curl "$token" "https://api.cloudflare.com/client/v4/accounts/${account}/billing/spend-policies" 15 2>/dev/null || true
   )"
-  policies="$(/usr/bin/jq -ce 'type == "object"' <<<"${policies:-}" 2>/dev/null || echo null)"
+  policies="$(/usr/bin/jq -ce 'select(type == "object")' <<<"${policies:-}" 2>/dev/null || echo null)"
   from="$(
     /usr/bin/jq -r '[.result[]?.current_state.billing_period_start // empty] | map(.[0:10]) | .[0] // empty' <<<"$policies" 2>/dev/null || true
   )"
@@ -141,7 +141,7 @@ enrich_billing() {
           2>/dev/null \
           | /usr/bin/jq -c '[.data.viewer.zones[]?.httpRequests1dGroups[]?] | group_by(.dimensions.date) | map({date:.[0].dimensions.date, requests:(map(.sum.requests // 0) | add)})' 2>/dev/null || echo '[]'
       )"
-      daily_reqs="$(/usr/bin/jq -ce 'type == "array"' <<<"${daily_reqs:-}" 2>/dev/null || echo '[]')"
+      daily_reqs="$(/usr/bin/jq -ce 'select(type == "array")' <<<"${daily_reqs:-}" 2>/dev/null || echo '[]')"
     fi
   fi
 

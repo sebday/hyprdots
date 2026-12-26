@@ -122,42 +122,43 @@ priv fn parse_notify_toast(line: str, now_ns: u64, default_ms: u64) -> Option<No
 
 priv fn notif_window_size(q: NotifQueue) -> (f32, f32) {
     let n = q.items.len()
-    if n == 0u64 { return (400.0, 68.0) }
+    if n == 0u64 { return (400.0, 72.0) }
     let h: f32 = 0.0
     let i: u64 = 0u64
     while i < n {
-        h += if q.items[i].body.len() > 0u64 { 88.0 } else { 62.0 }
-        if i + 1u64 < n { h += 8.0 }
+        h += if q.items[i].body.len() > 0u64 { 92.0 } else { 66.0 }
+        if i + 1u64 < n { h += theme.CARD_GAP }
         i += 1u64
     }
-    (400.0, h + 4.0)
+    (400.0, h + theme.SPACE_XS)
 }
 
 priv fn draw_notifications(s: OverlayUiState, mut v: ui.View<Msg>) {
     let p = s.pal
-    v.col("ntf_stack", ui.Box { w: .Fill, h: .Fill, gap: 8.0, justify: .End }) { mut v =>
+    v.col("ntf_stack", ui.Box { w: .Fill, h: .Fill, gap: theme.CARD_GAP, justify: .End }) { mut v =>
         let i: u64 = 0u64
         while i < s.notifs.items.len() {
             let it = s.notifs.items[i]
             let b_col = if it.urgency >= 2 { p.urgent } else if it.urgency == 0 { p.divider } else { p.accent }
+            let base_card = theme.overlay_card_style(p, b_col)
             let card_st = v.style(ui.Style {
-                pad: ui.Insets.xy(14.0, 12.0),
-                radius: p.corner_radius,
-                bg: .Some(ui.Color.with_alpha(p.bg, 0.96)),
-                hover_bg: .Some(ui.Color.with_alpha(p.mantle, 0.98)),
-                border_w: 1.5,
-                border: .Some(b_col),
-                clip_children: true,
+                pad: base_card.pad,
+                radius: base_card.radius,
+                bg: base_card.bg,
+                hover_bg: .Some(ui.Color.with_alpha(p.mantle, p.active_opacity)),
+                border_w: base_card.border_w,
+                border: base_card.border,
+                clip_children: base_card.clip_children,
             })
             let nid = it.id
-            v.row("ntf_${i}_${nid}", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.row("ntf_${i}_${nid}", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: theme.SPACE_MD, align: .Center }) { mut v =>
                 v.on_click(Msg.NotifClick { id: nid })
                 let ic_col = if it.urgency >= 2 { p.urgent } else { p.accent }
                 v.row("nic", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
-                    v.text("g", it.glyph, v.style(theme.icon_style(ic_col, 24.0)))
+                    v.text("g", it.glyph, v.style(theme.icon_style(ic_col, theme.ICON_XL)))
                 }
-                v.col("ntxt", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                    v.row("nhd", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.col("ntxt", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_XS }) { mut v =>
+                    v.row("nhd", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP, align: .Center, justify: .SpaceBetween }) { mut v =>
                         v.text("sm", theme.truncate_utf8(it.summary, 26u64), v.style(theme.text_style(p.fg, theme.TYPE_TERM, true)))
                         if it.app.len() > 0u64 && it.app != "evoshell" {
                             v.text("ap", theme.truncate_utf8(it.app, 12u64), v.style(theme.muted_style(p, theme.TYPE_SUB)))

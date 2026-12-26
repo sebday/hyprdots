@@ -201,7 +201,7 @@ pub fn draw_popout(s: BarState, mut v: ui.View<Msg>) {
             pad: base_card.pad,
             radius: base_card.radius,
             bg: base_card.bg,
-            border_w: 2.5,
+            border_w: theme.BORDER_DRAG,
             border: .Some(s.pal.accent),
             clip_children: true,
         })
@@ -229,7 +229,7 @@ pub fn draw_popout(s: BarState, mut v: ui.View<Msg>) {
                 }
                 if s.drag_ready {
                     let hint_pill = v.style(ui.Style {
-                        pad: ui.Insets.xy(theme.SPACE_MD, 5.0),
+                        pad: ui.Insets.xy(theme.SPACE_MD, theme.SPACE_XS),
                         radius: theme.RADIUS_PILL,
                         bg: .Some(s.pal.accent),
                     })
@@ -254,7 +254,7 @@ pub fn draw_popout(s: BarState, mut v: ui.View<Msg>) {
             }
             if s.drag_ready {
                 let hint_pill = v.style(ui.Style {
-                    pad: ui.Insets.xy(theme.SPACE_MD, 5.0),
+                    pad: ui.Insets.xy(theme.SPACE_MD, theme.SPACE_XS),
                     radius: theme.RADIUS_PILL,
                     bg: .Some(s.pal.accent),
                 })
@@ -306,14 +306,14 @@ pub fn draw_drop_wireframe(s: BarState, mut v: ui.View<Msg>) {
 
     let frame_st = v.style(ui.Style {
         radius: pal.corner_radius,
-        bg: .Some(ui.Color.with_alpha(pal.accent, 0.10)),
-        border_w: 2.0,
+        bg: .Some(ui.Color.with_alpha(pal.accent, theme.ALPHA_HOVER)),
+        border_w: theme.BORDER_FOCUS,
         border: .Some(pal.accent),
     })
     let pill_st = v.style(ui.Style {
         pad: ui.Insets.xy(theme.SPACE_LG, theme.SPACE_SM),
         radius: theme.RADIUS_PILL,
-        bg: .Some(ui.Color.with_alpha(pal.bg, 0.92)),
+        bg: .Some(ui.Color.with_alpha(pal.bg, pal.active_opacity)),
         border_w: theme.BORDER_PANEL,
         border: .Some(pal.accent),
     })

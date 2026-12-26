@@ -5,7 +5,6 @@ export EVOSHELL_ROOT="${repo}/evoshell"
 bash "${repo}/scripts/link-runtime"
 bash "${repo}/scripts/link-evoplayer"
 bash "${repo}/scripts/link-evosync"
-bash "${repo}/scripts/link-evotop"
 bash "${repo}/scripts/link-trading"
 bash "${repo}/scripts/restore-private-config" || true
 "${EVOSHELL_ROOT}/bin/evo-font" apply

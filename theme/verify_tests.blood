@@ -42,8 +42,8 @@ test "parse_hex_rgb rejects arbitrary malformed strings safely" {
     }
 }
 
-test "parse_colors_toml and store_color map known theme tokens" {
-    let p = parse_colors_toml("background = \"#112233\"\ncolor4 = \"#89b4fa\"\ncolor10 = \"#a6e3a1\"\n", default_palette())
+test "parse_colors_toml handles inline comments, color2..6 priority, and theme.json finalize" {
+    let p = parse_colors_toml("background = \"#112233\" # inline comment\ncolor4 = \"#89b4fa\"\ncolor10 = \"#a6e3a1\" # fallback\n", default_palette())
     assert p.bg == ui.Color.from_rgb(0x112233u32, 1.0)
     assert p.green == ui.Color.from_rgb(0xa6e3a1u32, 1.0)
     assert store_color("store_a", 0u64, p) == p.blue
@@ -60,6 +60,14 @@ test "parse_colors_toml and store_color map known theme tokens" {
     assert p_distinct.blue == ui.Color.from_rgb(0x2244aau32, 1.0)
     assert p_distinct.magenta == ui.Color.from_rgb(0xaa22aau32, 1.0)
     assert p_distinct.cyan == ui.Color.from_rgb(0x22aaaau32, 1.0)
+
+    // parse_theme_json re-runs finalize_derived (recomputing orange & lifting muted)
+    let p_json = parse_theme_json(
+        "{\"background\":\"#101018\",\"mantle\":\"#0a0a10\",\"foreground\":\"#f0f0f8\",\"urgent\":\"#ff0000\"}",
+        default_palette(),
+    )
+    assert p_json.orange == ui.Color.mix_srgb(p_json.urgent, p_json.yellow, 0.5)
+    assert contrast_ratio(p_json.muted, p_json.bg) >= 3.4
 }
 
 test "design tokens maintain strictly monotonic scales and legibility floor" {
@@ -71,20 +79,27 @@ test "design tokens maintain strictly monotonic scales and legibility floor" {
     assert TYPE_TERM < TYPE_KPI_SM
     assert TYPE_KPI_SM < TYPE_KPI
 
-    // Luminance-aware on_fill contrast picks dark ink on bright accents and light ink on dark accents
+    // WCAG-aware on_fill contrast picks max contrast on both dark and light themes
     let blood = parse_colors_toml("background = \"#0b0708\"\nforeground = \"#ede4e6\"\naccent = \"#e01e3b\"\ncolor0 = \"#1a1114\"\n", default_palette())
     assert blood.surface == ui.Color.from_rgb(0x1a1114u32, 1.0)
-    assert on_fill(blood.accent, blood) == blood.fg
+    assert contrast_ratio(on_fill(blood.accent, blood), blood.accent) >= 3.5
     let mocha = default_palette()
     assert on_fill(mocha.accent, mocha) == mocha.bg
+    let light = parse_colors_toml("background = \"#faf4ed\"\nmantle = \"#ede7e1\"\nforeground = \"#575279\"\naccent = \"#4d8b6f\"\ncolor3 = \"#ea9d34\"\n", default_palette())
+    // On light theme with dark teal accent, light bg has much higher contrast than dark fg
+    assert on_fill(light.accent, light) == light.bg
+    assert contrast_ratio(on_fill(light.accent, light), light.accent) >= 3.5
+    // On light theme with bright yellow fill, dark fg has higher contrast than light bg
+    assert on_fill(light.yellow, light) == light.fg
 
-    // Strictly monotonic spacing, icon, and radius scales
-    assert SPACE_XXS > 0.0 && SPACE_XXS < SPACE_XS
+    // Strictly monotonic spacing, icon, radius, border, and alpha scales
+    assert SPACE_1 > 0.0 && SPACE_1 < SPACE_XXS
+    assert SPACE_XXS < SPACE_3 && SPACE_3 < SPACE_XS
     assert SPACE_XS < SPACE_SM
     assert SPACE_SM < SPACE_MD
     assert SPACE_MD < SPACE_LG
-    assert SPACE_LG < SPACE_XL
-    assert RADIUS_XS > 0.0 && RADIUS_XS < RADIUS_SM
+    assert RADIUS_HAIRLINE > 0.0 && RADIUS_HAIRLINE < RADIUS_XXS
+    assert RADIUS_XXS < RADIUS_XS && RADIUS_XS < RADIUS_SM
     assert RADIUS_SM < RADIUS_MD
     assert RADIUS_MD < RADIUS_LG
     assert RADIUS_LG < RADIUS_PILL
@@ -92,6 +107,10 @@ test "design tokens maintain strictly monotonic scales and legibility floor" {
     assert ICON_XS < ICON_SM && ICON_SM < ICON_MD && ICON_MD < ICON_LG && ICON_LG < ICON_XL
     assert ICON_BTN_SM < ICON_BTN_MD && ICON_BTN_MD < ICON_BTN_LG
     assert BORDER_THIN > 0.0 && BORDER_THIN < BORDER_PANEL
+    assert BORDER_PANEL < BORDER_FOCUS && BORDER_FOCUS < BORDER_DRAG
+    assert ALPHA_SURFACE_SUBTLE < ALPHA_HOVER && ALPHA_HOVER < ALPHA_HOVER_BAR
+    assert ALPHA_HOVER_BAR < ALPHA_TRACK && ALPHA_TRACK < ALPHA_ACTIVE && ALPHA_ACTIVE < ALPHA_PRESSED
+    assert ALPHA_PRESSED < ALPHA_SCRIM_BORDER
     assert COMPACT_STAT_H > 0.0 && COMPACT_STAT_H < STAT_BOX_H
     assert HEADER_ICON_PT >= TYPE_UI && HEADER_ICON_BOX >= HEADER_ICON_PT && HEADER_BADGE_H >= HEADER_ICON_BOX
     assert POPOUT_W_MD > 0.0 && POPOUT_W_MD < POPOUT_W_LG
@@ -106,11 +125,21 @@ test "design tokens maintain strictly monotonic scales and legibility floor" {
     assert truncate_utf8("a", 1u64) == "a"
     assert truncate_utf8("hello", 0u64) == ""
 
-    // Style constructors use `p.mantle` fill (matching chart cards) and `p.bg` border-cutout chip
+    // Style constructors use canonical tokens
     let p = default_palette()
     let f = fieldset_frame_style(p, ui.Insets.all(SPACE_MD), false)
     let c = fieldset_chip_style(p)
     assert f.bg == .Some(p.mantle) && c.bg == .Some(p.bg) && f.radius == RADIUS_MD && f.border_w == BORDER_THIN
+    let oc = overlay_card_style(p, p.accent)
+    assert oc.border_w == BORDER_PANEL && oc.radius == p.corner_radius
+    let bp_off = bar_pill_style(p, false, false)
+    let bp_on = bar_pill_style(p, true, false)
+    assert bp_off.pad.left == bp_on.pad.left && bp_off.pad.right == bp_on.pad.right
+    assert bp_on.hover_bg.is_some()
+    let bt = bar_tray_btn_style(p, true)
+    assert bt.bg.is_some() && bt.hover_bg.is_some()
+    let sr = selectable_row_style(p, p.bg, true)
+    assert sr.bg.is_some() && sr.pressed_bg.is_some()
 
     // hypr-looks.json opacity + rounding parsing & clamping
     let p2 = parse_hypr_looks_json("{\"activeOpacity\":0.96,\"inactiveOpacity\":0.84,\"roundingOn\":true,\"rounding\":9}", default_palette())
@@ -125,4 +154,39 @@ test "design tokens maintain strictly monotonic scales and legibility floor" {
     assert parse_font_family_json("{\"fontFamily\":\" Inter \"}", "fontFamily") == "Inter"
     assert parse_font_family_json("{\"family\":\"/etc/passwd\"}", "family") == ""
     assert parse_font_family_json("not json", "family") == ""
+}
+
+test "all 11 desktop themes satisfy WCAG contrast and dark-theme mantle polarity" {
+    provide { std.sys.Host } {
+        let themes: [str; 11] = [
+            "blood",
+            "catppuccin",
+            "darkula",
+            "everforest",
+            "gruvbox",
+            "lumon",
+            "matte-black",
+            "nord",
+            "osaka-jade",
+            "rose-pine",
+            "rose-pink",
+        ]
+        for i in 0u64..11u64 {
+            let name = themes[i]
+            let path = "evoshell/themes/${name}/colors.toml"
+            let raw = std.sys.Fs.read_text(path)?
+            let p = parse_colors_toml(raw, default_palette())
+            // Primary foreground readability (WCAG AA >= 4.5:1)
+            assert contrast_ratio(p.fg, p.bg) >= 4.5
+            // Auto-lifted muted ink readability (>= 3.0:1 against both bg and mantle)
+            assert contrast_ratio(p.muted, p.bg) >= 3.0
+            assert contrast_ratio(p.muted, p.mantle) >= 3.0
+            // Accent pill/button ink readability (>= 3.0:1)
+            assert contrast_ratio(on_fill(p.accent, p), p.accent) >= 3.0
+            // Dark themes must have recessed mantle darker than bg
+            if color_luma(p.bg) <= 0.22 {
+                assert color_luma(p.mantle) < color_luma(p.bg)
+            }
+        }
+    }
 }

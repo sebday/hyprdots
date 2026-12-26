@@ -26,21 +26,35 @@ pub layer LiveDaemonHost: DaemonHost needs { std.sys.Env, std.sys.Process, std.s
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, LiveDaemonHost } {
+    provide { std.sys.Host, sys.SysHost, LiveDaemonHost } {
         std.sys.Process.ignore_sigpipe()
         let sock_path = ipc_socket_path()
+        if sock_path.len() == 0u64 {
+            return 1u8
+        }
         let dir = try {
             std.path.parent(sock_path)?
         } catch {
             std.NotFound { .. } => "/",
         }
-        let _ = try {
-            std.sys.Fs.make_dir_all(dir)?
-            true
+        let grand = try {
+            std.path.parent(dir)?
         } catch {
-            std.sys.IoError { .. } => false,
+            std.NotFound { .. } => "",
         }
-        // Remove stale socket file if no daemon is listening on it.
+        if grand.len() > 0u64 && grand != "/" && grand != "/tmp" && grand != "/var/tmp" {
+            let _ = try {
+                std.sys.Fs.make_dir_all(grand)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+        }
+        let (dir_ok, _) = sys.ensure_private_dir(dir)
+        if !dir_ok {
+            return 1u8
+        }
+        // Exit cleanly if an active daemon is already listening on the socket.
         let probe: Option<std.os.Fd> = try {
             .Some(std.sys.Unix.connect(sock_path)?)
         } catch {
@@ -56,17 +70,15 @@ pub fn main() -> u8 {
         if already_alive {
             return 0u8
         }
+
+        let (listener_opt, _) = sys.listen_unix_0600(sock_path, 32)
+        let .Some(listener) = move listener_opt else { return 1u8 }
+        // Core daemon uses a synchronous accept loop; switch listener to blocking mode.
         let _ = try {
-            std.sys.Fs.remove(sock_path)?
+            std.sys.Net.set_nonblocking(listener, false)?
             true
         } catch {
             std.sys.IoError { .. } => false,
-        }
-
-        let listener = try {
-            std.sys.Unix.listen_with_mode(sock_path, 32, 0o600u32)?
-        } catch {
-            std.sys.IoError { .. } => return 1u8,
         }
         defer {
             std.sys.Net.close_quiet(move listener)
@@ -81,7 +93,13 @@ pub fn main() -> u8 {
                 std.sys.IoError { .. } => .None,
             }
             match move accepted {
-                .Some(conn) => handle_connection(mut st, move conn),
+                .Some(conn) => {
+                    if !sys.check_peercred(conn) {
+                        std.sys.Net.close_quiet(move conn)
+                        continue
+                    }
+                    handle_connection(mut st, move conn)
+                },
                 .None => {},
             }
         }

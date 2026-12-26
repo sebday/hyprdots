@@ -382,8 +382,9 @@ pub fn paint_line(
     let pts = if n > MAX_LINE_BUCKETS { MAX_LINE_BUCKETS } else { n }
     let step = plot_w / (pts - 1u64).to_f32()
     let base_y = pad_y + plot_h
-    let top_ink = ui.Color.with_alpha(line_col, 0.24)
-    let bot_ink = ui.Color.with_alpha(line_col, 0.02)
+    let (area_top, area_bot) = theme.chart_area_alphas()
+    let top_ink = ui.Color.with_alpha(line_col, area_top)
+    let bot_ink = ui.Color.with_alpha(line_col, area_bot)
     let line_st = ui.canvas.StrokeStyle { width: 2.0, ink: line_col }
     let prev_x: f32 = 0.0
     let prev_y: f32 = 0.0
@@ -451,8 +452,9 @@ pub fn paint_sparkline_slice(
 ) {
     if w < 10.0 || h < 6.0 { return }
     let n = values.len()
+    let (area_top, area_bot) = theme.chart_area_alphas()
     if n < 2u64 {
-        let base_st = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(line_col, 0.35) }
+        let base_st = ui.canvas.StrokeStyle { width: theme.BORDER_THIN, ink: ui.Color.with_alpha(line_col, area_top) }
         c.line(ui.canvas.Pt { x: 0.0, y: h - 1.0 }, ui.canvas.Pt { x: w, y: h - 1.0 }, base_st)
         return
     }
@@ -463,8 +465,8 @@ pub fn paint_sparkline_slice(
     let base_y = pad_y + plot_h
     let pts = if n > MAX_LINE_BUCKETS { MAX_LINE_BUCKETS } else { n }
     let step = w / (pts - 1u64).to_f32()
-    let top_ink = ui.Color.with_alpha(line_col, 0.30)
-    let bot_ink = ui.Color.with_alpha(line_col, 0.04)
+    let top_ink = ui.Color.with_alpha(line_col, area_top)
+    let bot_ink = ui.Color.with_alpha(line_col, area_bot)
     let stroke = ui.canvas.StrokeStyle { width: 1.5, ink: line_col }
 
     let prev_x: f32 = 0.0
@@ -521,8 +523,9 @@ pub fn paint_split_area(
     let up_h = mid_y - pad_y - 2.0
     let lo_h = (pad_y + plot_h) - mid_y - 2.0
 
-    let faint_grid = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(grid_col, 0.35) }
-    let mid_grid = ui.canvas.StrokeStyle { width: 1.0, ink: grid_col }
+    let (area_top, area_bot) = theme.chart_area_alphas()
+    let faint_grid = ui.canvas.StrokeStyle { width: theme.BORDER_THIN, ink: ui.Color.with_alpha(grid_col, area_top) }
+    let mid_grid = ui.canvas.StrokeStyle { width: theme.BORDER_THIN, ink: grid_col }
     c.line(ui.canvas.Pt { x: pad_x, y: pad_y + up_h * 0.5 }, ui.canvas.Pt { x: pad_x + plot_w, y: pad_y + up_h * 0.5 }, faint_grid)
     c.line(ui.canvas.Pt { x: pad_x, y: mid_y }, ui.canvas.Pt { x: pad_x + plot_w, y: mid_y }, mid_grid)
     if lo_h > 12.0 {
@@ -538,8 +541,8 @@ pub fn paint_split_area(
         let span_w = plot_w - (x_off - pad_x)
         let pts = if un > MAX_SPLIT_BUCKETS { MAX_SPLIT_BUCKETS } else { un }
         let step = span_w / (pts - 1u64).to_f32()
-        let top_ink = ui.Color.with_alpha(upper_col, 0.34)
-        let bot_ink = ui.Color.with_alpha(upper_col, 0.04)
+        let top_ink = ui.Color.with_alpha(upper_col, area_top)
+        let bot_ink = ui.Color.with_alpha(upper_col, area_bot)
         let stroke = ui.canvas.StrokeStyle { width: 1.75, ink: upper_col }
 
         let px0: f32 = x_off
@@ -575,8 +578,8 @@ pub fn paint_split_area(
         let span_w = plot_w - (x_off - pad_x)
         let pts = if ln > MAX_SPLIT_BUCKETS { MAX_SPLIT_BUCKETS } else { ln }
         let step = span_w / (pts - 1u64).to_f32()
-        let edge_ink = ui.Color.with_alpha(lower_col, 0.34)
-        let mid_ink = ui.Color.with_alpha(lower_col, 0.04)
+        let edge_ink = ui.Color.with_alpha(lower_col, area_top)
+        let mid_ink = ui.Color.with_alpha(lower_col, area_bot)
         let stroke = ui.canvas.StrokeStyle { width: 1.5, ink: lower_col }
 
         let px0: f32 = x_off

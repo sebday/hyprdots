@@ -1,0 +1,436 @@
+namespace evotui
+
+// ---- Canonical Border.Rounded Fieldset Notch Painters & Hit-Testing ----
+
+/// Returns Unicode superscript digit `¹`–`⁹` for `1..=9`, else `""`.
+@budget(max_heap_allocs: 0)
+pub fn superscript_digit(n: u64) -> str {
+    if n == 1u64 { return "¹" }
+    if n == 2u64 { return "²" }
+    if n == 3u64 { return "³" }
+    if n == 4u64 { return "⁴" }
+    if n == 5u64 { return "⁵" }
+    if n == 6u64 { return "⁶" }
+    if n == 7u64 { return "⁷" }
+    if n == 8u64 { return "⁸" }
+    if n == 9u64 { return "⁹" }
+    ""
+}
+
+@budget(max_heap_allocs: 0)
+pub fn fieldset_style(fg: tui.Color, bg: tui.Color, bold: bool) -> terminal.Style {
+    tui.to_term_style(fg, bg, if bold { ui.tokens.ATTR_BOLD } else { 0u16 })
+}
+
+pub fn put_scalar_safe(mut g: terminal.Grid, col: u64, row: u64, cp: u32, st: terminal.Style) {
+    if col >= g.cols || row >= g.rows { return }
+    match std.text.Char.check(cp) {
+        .Some(ch) => terminal.put_char(mut g, col, row, ch, st),
+        .None => {},
+    }
+}
+
+/// Saves `grid.clip` and widens it to the full grid viewport so post-layout border notches
+/// are never clipped when only 1 canvas is mounted in `render_with_canvas`.
+@budget(max_heap_allocs: 0)
+pub fn save_and_widen_clip(mut grid: terminal.Grid) -> ui.tokens.Area {
+    let saved = grid.clip
+    let full_w: u16 = if grid.cols > 65535u64 { 65535u16 } else { grid.cols.to_u16() }
+    let full_h: u16 = if grid.rows > 65535u64 { 65535u16 } else { grid.rows.to_u16() }
+    grid.clip = ui.tokens.Area { x: 0u16, y: 0u16, w: full_w, h: full_h }
+    saved
+}
+
+@budget(max_heap_allocs: 0)
+pub fn restore_clip(mut grid: terminal.Grid, saved: ui.tokens.Area) {
+    grid.clip = saved
+}
+
+/// O(N·depth) lookup of a keyed layout node by its leaf key name.
+pub fn find_keyed_node(decl: tui.engine.Decl, key: str) -> Option<u64> {
+    let n = decl.len()
+    let root_child = tui.Id.root().child(key)
+    for j in 0u64..n {
+        let nid = decl.id[j]
+        if nid.is_none() {
+            continue
+        }
+        let cur = decl.parent[j]
+        let ancestor_id = tui.Id.none()
+        while cur != tui.engine.NO_NODE && cur.to_u64() < n {
+            let aid = decl.id[cur.to_u64()]
+            if !aid.is_none() {
+                ancestor_id = aid
+                break
+            }
+            cur = decl.parent[cur.to_u64()]
+        }
+        let expected = if ancestor_id.is_none() { root_child } else { ancestor_id.child(key) }
+        if nid == expected {
+            return .Some(j)
+        }
+    }
+    .None
+}
+
+/// O(N) direct lookup of a layout node by full `tui.Id`.
+pub fn find_node_by_id(decl: tui.engine.Decl, id: tui.Id) -> Option<u64> {
+    let idx = decl.find(id).to_u64()
+    if idx < decl.len() { .Some(idx) } else { .None }
+}
+
+pub fn grid_corner_is(g: terminal.Grid, col: u64, row: u64, glyph: str) -> bool {
+    if col >= g.cols || row >= g.rows {
+        return false
+    }
+    terminal.cell_text(g, col, row) == glyph
+}
+
+pub fn notch_width(hotkey: str, title: str) -> u64 {
+    if hotkey.len() == 0u64 && title.len() == 0u64 {
+        return 0u64
+    }
+    4u64 + std.text.str_width(hotkey) + std.text.str_width(title)
+}
+
+/// Clickable 1-row bounding rect of a painted fieldset notch.
+@derive(Copy, Eq)
+pub struct FieldsetHit {
+    pub valid: bool,
+    pub x: u64,
+    pub y: u64,
+    pub w: u64,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FieldsetHit.empty() -> FieldsetHit {
+    FieldsetHit { valid: false, x: 0u64, y: 0u64, w: 0u64 }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FieldsetHit.contains(h: FieldsetHit, col: u64, row: u64) -> bool {
+    h.valid && row == h.y && col >= h.x && col < h.x + h.w
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FieldsetHit.contains_i16(h: FieldsetHit, col: i16, row: i16) -> bool {
+    if col < 0i16 || row < 0i16 {
+        return false
+    }
+    FieldsetHit.contains(h, col.to_u64(), row.to_u64())
+}
+
+pub struct FieldsetLayout {
+    pub valid: bool,
+    pub area_x: u64,
+    pub row: u64,
+    pub max_right: u64,
+    pub left_hit: FieldsetHit,
+    pub right_hit: FieldsetHit,
+    pub trunc_left: Option<str>,
+}
+
+pub fn FieldsetLayout.empty() -> FieldsetLayout {
+    FieldsetLayout {
+        valid: false,
+        area_x: 0u64,
+        row: 0u64,
+        max_right: 0u64,
+        left_hit: FieldsetHit.empty(),
+        right_hit: FieldsetHit.empty(),
+        trunc_left: .None,
+    }
+}
+
+priv fn truncate_ellipsis_opt(s: str, max_cols: u64) -> Option<str> {
+    if max_cols == 0u64 || s.len() == 0u64 {
+        return .Some("")
+    }
+    if std.text.str_width(s) <= max_cols {
+        return .None
+    }
+    .Some(truncate_width(s, max_cols))
+}
+
+pub fn compute_border_layout(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    node: u64,
+    bottom: bool,
+    hotkey: str,
+    left: str,
+    right: str,
+) -> FieldsetLayout {
+    let (_ix, iy, area, _vis_inner) = tui.engine.node_bounds(decl, laid, node)
+    if area.w < 8u16 || area.h < 2u16 {
+        return FieldsetLayout.empty()
+    }
+    if node >= laid.pos_y.len() || node >= laid.in_y.len() {
+        return FieldsetLayout.empty()
+    }
+    if !bottom {
+        let top_y = iy - (laid.in_y[node] - laid.pos_y[node])
+        if top_y != area.y.to_i64() {
+            return FieldsetLayout.empty()
+        }
+    }
+    let area_x = area.x.to_u64()
+    let row = if bottom { area.y.to_u64() + area.h.to_u64() - 1u64 } else { area.y.to_u64() }
+    let left_x = area_x + 2u64
+    let max_right = area_x + area.w.to_u64() - 2u64
+    let overhead = 4u64 + std.text.str_width(hotkey)
+    let trunc_left: Option<str> = if left.len() == 0u64 || max_right <= left_x || (max_right - left_x) <= overhead {
+        .Some("")
+    } else {
+        truncate_ellipsis_opt(left, (max_right - left_x) - overhead)
+    }
+    let eff_left_w = match trunc_left {
+        .Some(t) => if t.len() == 0u64 && hotkey.len() == 0u64 { 0u64 } else { notch_width(hotkey, t) },
+        .None => notch_width(hotkey, left),
+    }
+    let left_ok = eff_left_w > 0u64 && left_x + eff_left_w <= max_right
+    let left_hit = if left_ok {
+        FieldsetHit { valid: true, x: left_x, y: row, w: eff_left_w }
+    } else {
+        FieldsetHit.empty()
+    }
+
+    let right_hit = FieldsetHit.empty()
+    if right.len() > 0u64 {
+        let rw = notch_width("", right)
+        if rw > 0u64 && rw + 1u64 < area.w.to_u64() && max_right >= rw {
+            let rx = max_right - rw
+            let left_end = if left_ok { left_x + eff_left_w } else { left_x }
+            if rx > left_end + 1u64 {
+                right_hit = FieldsetHit { valid: true, x: rx, y: row, w: rw }
+            }
+        }
+    }
+
+    FieldsetLayout {
+        valid: true,
+        area_x,
+        row,
+        max_right,
+        left_hit,
+        right_hit,
+        trunc_left,
+    }
+}
+
+priv fn paint_notch_raw(
+    mut g: terminal.Grid,
+    col: u64,
+    max_col: u64,
+    row: u64,
+    open_cp: u32,
+    close_cp: u32,
+    hotkey: str,
+    title: str,
+    border_c: tui.Color,
+    title_c: tui.Color,
+    hotkey_c: tui.Color,
+    bg: tui.Color,
+) -> u64 {
+    if (title.len() == 0u64 && hotkey.len() == 0u64) || col + 4u64 > max_col {
+        return col
+    }
+    let border_st = fieldset_style(border_c, bg, false)
+    let title_st = fieldset_style(title_c, bg, true)
+    let key_st = fieldset_style(hotkey_c, bg, true)
+    let space_st = fieldset_style(bg, bg, false)
+    let text_limit = max_col - 2u64
+    put_scalar_safe(mut g, col, row, open_cp, border_st)
+    let x = col + 1u64
+    put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
+    x += 1u64
+    if hotkey.len() > 0u64 && x < text_limit {
+        x = terminal.put_str_clipped(mut g, x, row, text_limit - x, hotkey, key_st)
+    }
+    if title.len() > 0u64 && x < text_limit {
+        x = terminal.put_str_clipped(mut g, x, row, text_limit - x, title, title_st)
+    }
+    if x < max_col {
+        put_scalar_safe(mut g, x, row, 0x0020u32, space_st)
+        x += 1u64
+    }
+    if x < max_col {
+        put_scalar_safe(mut g, x, row, close_cp, border_st)
+        x += 1u64
+    }
+    x
+}
+
+priv fn paint_node_border(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut grid: terminal.Grid,
+    node: u64,
+    bottom: bool,
+    hotkey: str,
+    left: str,
+    right: str,
+    border_c: tui.Color,
+    left_c: tui.Color,
+    hotkey_c: tui.Color,
+    right_c: tui.Color,
+    bg: tui.Color,
+) -> FieldsetLayout {
+    let saved = save_and_widen_clip(mut grid)
+    let fl = compute_border_layout(decl, laid, node, bottom, hotkey, left, right)
+    if fl.valid {
+        let corner_glyph = if bottom { "╰" } else { "╭" }
+        if grid_corner_is(grid, fl.area_x, fl.row, corner_glyph) {
+            let open_cp: u32 = if bottom { 0x2518u32 } else { 0x2510u32 }
+            let close_cp: u32 = if bottom { 0x2514u32 } else { 0x250Cu32 }
+            if fl.left_hit.valid {
+                match fl.trunc_left {
+                    .Some(t) => {
+                        let _ = paint_notch_raw(mut grid, fl.left_hit.x, fl.max_right, fl.row, open_cp, close_cp, hotkey, t, border_c, left_c, hotkey_c, bg)
+                    },
+                    .None => {
+                        let _ = paint_notch_raw(mut grid, fl.left_hit.x, fl.max_right, fl.row, open_cp, close_cp, hotkey, left, border_c, left_c, hotkey_c, bg)
+                    },
+                }
+            }
+            if fl.right_hit.valid {
+                let _ = paint_notch_raw(mut grid, fl.right_hit.x, fl.max_right, fl.row, open_cp, close_cp, "", right, border_c, right_c, hotkey_c, bg)
+            }
+        } else {
+            restore_clip(mut grid, saved)
+            return FieldsetLayout.empty()
+        }
+    }
+    restore_clip(mut grid, saved)
+    fl
+}
+
+/// Paints top-border left (`┐ ¹Title ┌`) and optional right (`┐ summary ┌`) notches on keyed node `key`,
+/// with built-in `grid.clip` save/widen/restore.
+pub fn paint_top_notch(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut grid: terminal.Grid,
+    key: str,
+    hotkey: str,
+    left: str,
+    right: str,
+    border_c: tui.Color,
+    title_c: tui.Color,
+    hotkey_c: tui.Color,
+    right_c: tui.Color,
+    bg: tui.Color,
+) -> FieldsetLayout {
+    match find_keyed_node(decl, key) {
+        .Some(node) => paint_node_border(decl, laid, mut grid, node, false, hotkey, left, right, border_c, title_c, hotkey_c, right_c, bg),
+        .None => FieldsetLayout.empty(),
+    }
+}
+
+/// Paints top-border notches by exact `tui.Id`, with built-in `grid.clip` save/widen/restore.
+pub fn paint_top_notch_id(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut grid: terminal.Grid,
+    id: tui.Id,
+    hotkey: str,
+    left: str,
+    right: str,
+    border_c: tui.Color,
+    title_c: tui.Color,
+    hotkey_c: tui.Color,
+    right_c: tui.Color,
+    bg: tui.Color,
+) -> FieldsetLayout {
+    match find_node_by_id(decl, id) {
+        .Some(node) => paint_node_border(decl, laid, mut grid, node, false, hotkey, left, right, border_c, title_c, hotkey_c, right_c, bg),
+        .None => FieldsetLayout.empty(),
+    }
+}
+
+/// Paints a standalone right-aligned notch on either top (`bottom = false`) or bottom (`bottom = true`) border,
+/// with built-in `grid.clip` save/widen/restore.
+pub fn paint_right_notch(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut grid: terminal.Grid,
+    key: str,
+    bottom: bool,
+    text: str,
+    border_c: tui.Color,
+    text_c: tui.Color,
+    bg: tui.Color,
+) -> FieldsetHit {
+    match find_keyed_node(decl, key) {
+        .Some(node) => {
+            let fl = paint_node_border(decl, laid, mut grid, node, bottom, "", "", text, border_c, text_c, text_c, text_c, bg)
+            fl.right_hit
+        },
+        .None => FieldsetHit.empty(),
+    }
+}
+
+/// Paints bottom-border footer notches (`┘ ... └`) on keyed node `key`, with built-in `grid.clip` save/widen/restore.
+pub fn paint_footer_notch(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut grid: terminal.Grid,
+    key: str,
+    hotkey: str,
+    left: str,
+    right: str,
+    border_c: tui.Color,
+    left_c: tui.Color,
+    hotkey_c: tui.Color,
+    right_c: tui.Color,
+    bg: tui.Color,
+) -> FieldsetLayout {
+    match find_keyed_node(decl, key) {
+        .Some(node) => paint_node_border(decl, laid, mut grid, node, true, hotkey, left, right, border_c, left_c, hotkey_c, right_c, bg),
+        .None => FieldsetLayout.empty(),
+    }
+}
+
+/// Paints the canonical bottom-left `? help` notch (`pal.yellow` `?` + `muted_text(pal)` `" help"`)
+/// and optional bottom-right key cues on keyed node `key`, with built-in `grid.clip` save/widen/restore.
+pub fn paint_help_notch(
+    decl: tui.engine.Decl,
+    laid: tui.engine.Laid,
+    mut grid: terminal.Grid,
+    key: str,
+    right: str,
+    border_c: tui.Color,
+    pal: TuiPalette,
+) -> FieldsetLayout {
+    let muted = muted_text(pal)
+    paint_footer_notch(decl, laid, mut grid, key, "?", " help", right, border_c, muted, pal.yellow, muted, pal.bg)
+}
+
+/// Computes the hit rect for the top-left notch of keyed node `key`.
+pub fn top_left_hit(decl: tui.engine.Decl, laid: tui.engine.Laid, key: str, hotkey: str, left: str, right: str) -> FieldsetHit {
+    match find_keyed_node(decl, key) {
+        .Some(node) => compute_border_layout(decl, laid, node, false, hotkey, left, right).left_hit,
+        .None => FieldsetHit.empty(),
+    }
+}
+
+/// Computes the hit rect for the top-right notch of keyed node `key`.
+pub fn top_right_hit(decl: tui.engine.Decl, laid: tui.engine.Laid, key: str, hotkey: str, left: str, right: str) -> FieldsetHit {
+    match find_keyed_node(decl, key) {
+        .Some(node) => compute_border_layout(decl, laid, node, false, hotkey, left, right).right_hit,
+        .None => FieldsetHit.empty(),
+    }
+}
+
+/// Computes the hit rect for the bottom-left notch of keyed node `key`.
+pub fn bottom_left_hit(decl: tui.engine.Decl, laid: tui.engine.Laid, key: str, hotkey: str, left: str, right: str) -> FieldsetHit {
+    match find_keyed_node(decl, key) {
+        .Some(node) => compute_border_layout(decl, laid, node, true, hotkey, left, right).left_hit,
+        .None => FieldsetHit.empty(),
+    }
+}
+
+/// Computes the hit rect for the canonical bottom-left `? help` notch on keyed node `key`.
+pub fn help_notch_hit(decl: tui.engine.Decl, laid: tui.engine.Laid, key: str) -> FieldsetHit {
+    bottom_left_hit(decl, laid, key, "?", " help", "")
+}

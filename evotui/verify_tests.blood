@@ -1,0 +1,83 @@
+namespace evotui
+
+test "parse_colors_toml prefers color2..6 over color10..14 and strips inline comments" {
+    let toml = "background = \"#0a0e19\" # dark bg\nmantle = \"#080a12\"\nforeground = \"#f8f8f2\"\ncolor5 = \"#bd93f9\" # purple\ncolor13 = \"#ff79c6\" # bright pink\ncolor8 = \"#3c3836\" # dim muted\n"
+    let p = parse_colors_toml(toml, default_palette())
+    // color5 (#bd93f9) must win over color13 (#ff79c6)
+    assert p.magenta == rgb_from_u32(0xbd93f9u32)
+    // Auto-lifted muted must satisfy >= 3.5:1 against both bg and mantle
+    assert contrast_ratio(p.muted, p.bg) >= 3.45
+    assert contrast_ratio(p.muted, p.mantle) >= 3.45
+    // selection_bg == mix(bg, accent, 0.24)
+    assert p.selection_bg == mix_color(p.bg, p.accent, 0.24)
+    assert hover_bg(p) == tui.Color.tint(p.bg, p.fg, 20u8)
+    assert border_color(p, p.green, true) == tui.Color.tint(p.green, p.fg, 44u8)
+    assert border_color(p, p.green, false) == tui.Color.tint(tui.Color.tint(p.bg, p.fg, 58u8), p.green, 184u8)
+}
+
+test "parse_theme_json re-runs finalize_derived after overrides" {
+    let p = parse_theme_json(
+        "{\"background\":\"#11111b\",\"mantle\":\"#0b0b12\",\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\"}",
+        default_palette(),
+    )
+    assert p.selection_bg == mix_color(p.bg, p.accent, 0.24)
+    assert p.orange == mix_color(p.urgent, p.yellow, 0.5)
+    assert contrast_ratio(p.muted, p.bg) >= 3.45
+}
+
+test "on_fill picks max WCAG contrast on both dark and light themes" {
+    let light = parse_colors_toml(
+        "background = \"#faf4ed\"\nmantle = \"#ede7e1\"\nforeground = \"#575279\"\naccent = \"#4d8b6f\"\ncolor3 = \"#ea9d34\"\n",
+        default_palette(),
+    )
+    assert light.is_light
+    assert on_fill(light, light.accent) == light.bg
+    assert on_fill(light, light.yellow) == light.fg
+}
+
+test "widgets helpers: superscript, truncate_width, meter_bar, spinner, braille, is_help_key" {
+    assert superscript_digit(1u64) == "¹"
+    assert superscript_digit(9u64) == "⁹"
+    assert superscript_digit(0u64) == ""
+    assert superscript_digit(10u64) == ""
+
+    assert spinner_frame(0u64) == "⠋"
+    assert spinner_frame(10u64) == "⠋"
+    assert is_help_key(63u32, false)
+    assert is_help_key(47u32, true)
+    assert !is_help_key(47u32, false)
+
+    assert truncate_width("hello world", 5u64) == "hell…"
+    assert truncate_width("hi", 5u64) == "hi"
+    assert pad_right("ab", 5u64) == "ab   "
+    assert pad_left("ab", 5u64) == "   ab"
+
+    let (f0, e0) = meter_bar(0.0, 10u64)
+    assert f0 == "" && std.text.str_width(e0) == 10u64
+    let (f1, e1) = meter_bar(100.0, 10u64)
+    assert std.text.str_width(f1) == 10u64 && e1 == ""
+    let (sf, se) = meter_bar_seg(50.0, 8u64)
+    assert std.text.str_width(sf) == 4u64 && std.text.str_width(se) == 4u64
+
+    assert braille_dot_bit(0u64, 0u64) == 0x01u8
+    assert braille_dot_bit(1u64, 3u64) == 0x80u8
+    assert braille_col_mask(0u64, 4u64, false) == 0x47u8
+    assert braille_col_mask(1u64, 4u64, true) == 0xB8u8
+}
+
+test "ThemeWatcher opens, drains, re-arms without leaking wd, and closes cleanly" {
+    provide { std.sys.Host, sys.SysHost } {
+        let dir = "/tmp/evotui-watcher-test"
+        let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
+        let tw = ThemeWatcher.open_dirs(dir, dir, dir, [])
+        defer tw.close()
+        assert tw.is_open()
+        assert tw.raw_fd() >= 0
+        let _ = tw.drain_and_rearm()
+        let fpath = "${dir}/colors.toml"
+        let _ = try { std.sys.write_text(fpath, "background = \"#111111\"\n")?; true } catch { _ => false }
+        let evs = tw.drain_and_rearm()
+        assert evs >= 1
+        let _ = try { std.sys.Fs.remove(fpath)?; true } catch { _ => false }
+    }
+}

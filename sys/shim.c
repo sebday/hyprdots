@@ -6,11 +6,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/inotify.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
-/* ---- 1. Linux inotify watcher for zero-polling UI shell.fd ---- */
+/* ---- 1. Linux inotify watcher for zero-polling UI shell.fd / theme reload ---- */
 
 int32_t evo_sys_inotify_open(void) {
     int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
@@ -27,6 +32,11 @@ int32_t evo_sys_inotify_add_dir(int32_t fd, const uint8_t *path, uint64_t len) {
     uint32_t mask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_MOVED_FROM;
     int wd = inotify_add_watch(fd, buf, mask);
     return wd < 0 ? -1 : (int32_t)wd;
+}
+
+int32_t evo_sys_inotify_rm_watch(int32_t fd, int32_t wd) {
+    if (fd < 0 || wd < 0) return -1;
+    return inotify_rm_watch(fd, wd) == 0 ? 0 : -1;
 }
 
 int32_t evo_sys_inotify_drain(int32_t fd) {
@@ -57,7 +67,217 @@ void evo_sys_inotify_close(int32_t fd) {
     }
 }
 
-/* ---- 2. Audited libcurl HTTPS GET (OpenSSL/libcurl TLS, token off argv) ---- */
+/* ---- 2. Linux eventfd for background-worker -> daemon/UI wakeup ---- */
+
+int32_t evo_sys_eventfd_open(void) {
+    int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    return fd < 0 ? -1 : (int32_t)fd;
+}
+
+int32_t evo_sys_eventfd_signal(int32_t fd) {
+    if (fd < 0) return -1;
+    uint64_t one = 1;
+    for (;;) {
+        ssize_t n = write(fd, &one, sizeof(one));
+        if (n == (ssize_t)sizeof(one)) return 0;
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        return -1;
+    }
+}
+
+uint64_t evo_sys_eventfd_drain(int32_t fd) {
+    if (fd < 0) return 0;
+    uint64_t val = 0;
+    for (;;) {
+        ssize_t n = read(fd, &val, sizeof(val));
+        if (n == (ssize_t)sizeof(val)) return val;
+        if (n < 0 && errno == EINTR) continue;
+        return 0;
+    }
+}
+
+void evo_sys_eventfd_close(int32_t fd) {
+    if (fd >= 0) {
+        (void)close(fd);
+    }
+}
+
+/* ---- 3. statvfs (with f_fsid) & stat(2) UID for zero-fork telemetry ---- */
+
+int32_t evo_sys_statvfs(
+    const uint8_t *path,
+    uint64_t len,
+    uint64_t *out,
+    uint64_t out_len
+) {
+    if (!path || len == 0 || len >= 4096 || !out || out_len < 4) {
+        return -EINVAL;
+    }
+    char buf[4096];
+    memcpy(buf, path, (size_t)len);
+    buf[len] = '\0';
+    struct statvfs st;
+    if (statvfs(buf, &st) != 0) {
+        return -errno;
+    }
+    uint64_t frsize = (uint64_t)(st.f_frsize > 0 ? st.f_frsize : st.f_bsize);
+    uint64_t total = (uint64_t)st.f_blocks * frsize;
+    uint64_t free_all = (uint64_t)st.f_bfree * frsize;
+    uint64_t avail = (uint64_t)st.f_bavail * frsize;
+    uint64_t used = total >= free_all ? (total - free_all) : 0;
+    out[0] = total;
+    out[1] = used;
+    out[2] = avail;
+    out[3] = (uint64_t)st.f_fsid;
+    return 0;
+}
+
+int64_t evo_sys_stat_uid(const uint8_t *path, uint64_t len) {
+    if (!path || len == 0 || len >= 4096) {
+        return -1;
+    }
+    char buf[4096];
+    memcpy(buf, path, (size_t)len);
+    buf[len] = '\0';
+    struct stat st;
+    if (stat(buf, &st) != 0) {
+        return -1;
+    }
+    return (int64_t)st.st_uid;
+}
+
+/* ---- 4. Local process priority & system info ---- */
+
+int32_t evo_sys_setpriority(int32_t pid, int32_t prio) {
+    if (pid <= 1) return -EPERM;
+    if (prio < -20 || prio > 19) return -EINVAL;
+    if (setpriority(PRIO_PROCESS, (id_t)pid, prio) != 0) {
+        return -errno;
+    }
+    return 0;
+}
+
+int64_t evo_sys_clk_tck(void) {
+    long v = sysconf(_SC_CLK_TCK);
+    return v > 0 ? (int64_t)v : 100;
+}
+
+int64_t evo_sys_page_size(void) {
+    long v = sysconf(_SC_PAGESIZE);
+    return v > 0 ? (int64_t)v : 4096;
+}
+
+int32_t evo_sys_arch(uint8_t *out, uint64_t out_len) {
+    if (!out || out_len == 0) {
+        return -EINVAL;
+    }
+    struct utsname u;
+    if (uname(&u) != 0) {
+        return -errno;
+    }
+    size_t n = strnlen(u.machine, sizeof(u.machine));
+    if (n > (size_t)out_len) {
+        n = (size_t)out_len;
+    }
+    memcpy(out, u.machine, n);
+    return (int32_t)n;
+}
+
+/* ---- 5. Private runtime dir & Unix socket parent 0700 guard ---- */
+
+static int evo_is_shared_tmp(const char *p) {
+    return strcmp(p, "/tmp") == 0 || strcmp(p, "/tmp/") == 0
+        || strcmp(p, "/var/tmp") == 0 || strcmp(p, "/var/tmp/") == 0;
+}
+
+int32_t evo_sys_ensure_private_dir(const uint8_t *path, uint64_t len) {
+    if (!path || len == 0 || len >= 4096) {
+        return -EINVAL;
+    }
+    char buf[4096];
+    memcpy(buf, path, (size_t)len);
+    buf[len] = '\0';
+    if (evo_is_shared_tmp(buf)) {
+        return -EPERM;
+    }
+    if (mkdir(buf, 0700) != 0 && errno != EEXIST) {
+        return -errno;
+    }
+    struct stat st;
+    if (lstat(buf, &st) != 0) {
+        return -errno;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        return -ENOTDIR;
+    }
+    if (st.st_uid != geteuid()) {
+        return -EPERM;
+    }
+    if ((st.st_mode & 0077) != 0) {
+        if (chmod(buf, 0700) != 0) {
+            return -errno;
+        }
+        if (lstat(buf, &st) != 0) {
+            return -errno;
+        }
+        if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
+            return -EPERM;
+        }
+    }
+    return 0;
+}
+
+int32_t evo_sys_prepare_unix_socket(const uint8_t *path, uint64_t len) {
+    if (!path || len == 0 || len >= 108) {
+        return -EINVAL;
+    }
+    char buf[108];
+    memcpy(buf, path, (size_t)len);
+    buf[len] = '\0';
+
+    /* Verify parent directory is user-owned 0700 (including relative paths without '/') */
+    char parent[108];
+    const char *slash = strrchr(buf, '/');
+    if (slash) {
+        size_t plen = (size_t)(slash - buf);
+        if (plen == 0) {
+            parent[0] = '/';
+            parent[1] = '\0';
+        } else {
+            memcpy(parent, buf, plen);
+            parent[plen] = '\0';
+        }
+    } else {
+        parent[0] = '.';
+        parent[1] = '\0';
+    }
+    if (evo_is_shared_tmp(parent)) {
+        return -EPERM;
+    }
+    struct stat pst;
+    if (lstat(parent, &pst) != 0) {
+        return -errno;
+    }
+    if (!S_ISDIR(pst.st_mode) || pst.st_uid != geteuid() || (pst.st_mode & 0077) != 0) {
+        return -EPERM;
+    }
+
+    struct stat st;
+    if (lstat(buf, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) {
+            return -EPERM;
+        }
+        if (unlink(buf) != 0) {
+            return -errno;
+        }
+    } else if (errno != ENOENT) {
+        return -errno;
+    }
+    return 0;
+}
+
+/* ---- 6. Audited libcurl HTTPS GET (OpenSSL/libcurl TLS, token off argv) ---- */
 
 typedef struct {
     uint8_t *buf;
@@ -193,7 +413,7 @@ int64_t evo_sys_https_get(
     return (int64_t)wb.len;
 }
 
-/* ---- 3. Wayland wl_output registry index lookup by output name (e.g. "HDMI-A-1") ---- */
+/* ---- 7. Wayland wl_output registry index lookup by output name (e.g. "HDMI-A-1") ---- */
 
 typedef struct {
     struct wl_output *out;

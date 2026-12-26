@@ -1,0 +1,1006 @@
+namespace evotop_daemon
+
+priv const TOKEN_LISTENER: u64 = 1u64
+priv const TOKEN_WAKE: u64 = 2u64
+priv const TOKEN_SIGNAL: u64 = 3u64
+priv const CLIENT_TOKEN_BASE: u64 = 16u64
+priv const MAX_OUTBOX_BYTES: u64 = 8388608u64
+priv const MAX_CONNS: u64 = 64u64
+
+pub struct HostSlot {
+    pub cfg: evotop_config.HostConfig,
+    pub status: evotop_model.HostStatus,
+    pub sample: evotop_model.HostSample,
+    pub history: evotop_model.HostHistory,
+    pub sample_count: u64,
+}
+
+priv linear struct Conn {
+    fd: std.os.Fd,
+    inbox: std.bytes.Bytes,
+    outbox: std.bytes.Bytes,
+    subscribed: bool,
+    read_eof: bool,
+    over_cap: bool,
+}
+
+priv fn Conn.new(move fd: std.os.Fd) -> Conn {
+    Conn {
+        fd: move fd,
+        inbox: std.bytes.Bytes.with_capacity(4096u64),
+        outbox: std.bytes.Bytes.with_capacity(8192u64),
+        subscribed: false,
+        read_eof: false,
+        over_cap: false,
+    }
+}
+
+priv fn close_conn(mut poll: std.sys.Poller, move c: Conn) needs { std.sys.Poll, std.sys.Net } {
+    let Conn { fd, .. } = move c
+    std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub linear struct ConnPool {
+    slots: Vec<Option<Conn>>,
+    live_count: u64,
+}
+
+pub fn ConnPool.new() -> ConnPool {
+    let slots = Vec.new_linear<Option<Conn>>()
+    let i: u64 = 0u64
+    while i < MAX_CONNS {
+        slots.push_linear(Option.None)
+        i += 1u64
+    }
+    ConnPool { slots: move slots, live_count: 0u64 }
+}
+
+pub fn ConnPool.len(p: ConnPool) -> u64 {
+    p.live_count
+}
+
+priv fn ConnPool.alloc_slot(mut p: ConnPool, move c: Conn) -> Option<u64> {
+    if p.live_count >= MAX_CONNS {
+        let Conn { fd, .. } = move c
+        // Caller checks `live_count < MAX_CONNS` before calling; unreachable fallback
+        let _ = std.os.into_raw(move fd)
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < p.slots.len() {
+        if p.slots[i].is_none() {
+            let prev = std.mem.replace(mut p.slots[i], Option.Some(move c))
+            match move prev {
+                .None => {},
+                .Some(old) => {
+                    let Conn { fd, .. } = move old
+                    let _ = std.os.into_raw(move fd)
+                },
+            }
+            p.live_count += 1u64
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    let Conn { fd, .. } = move c
+    let _ = std.os.into_raw(move fd)
+    .None
+}
+
+priv fn ConnPool.take(mut p: ConnPool, idx: u64) -> Option<Conn> {
+    if idx >= p.slots.len() { return .None }
+    let taken = std.mem.replace(mut p.slots[idx], Option.None)
+    if taken.is_some() && p.live_count > 0u64 {
+        p.live_count -= 1u64
+    }
+    taken
+}
+
+priv fn ConnPool.put_back(mut p: ConnPool, idx: u64, move c: Conn) {
+    let prev = std.mem.replace(mut p.slots[idx], Option.Some(move c))
+    match move prev {
+        .None => { p.live_count += 1u64 },
+        .Some(old) => {
+            let Conn { fd, .. } = move old
+            let _ = std.os.into_raw(move fd)
+        },
+    }
+}
+
+pub fn ConnPool.close_all(move p: ConnPool, mut poll: std.sys.Poller) needs { std.sys.Poll, std.sys.Net } {
+    let ConnPool { slots, .. } = move p
+    std.Vec.drain_with(move slots) { move slot =>
+        match move slot {
+            .Some(c) => close_conn(mut poll, move c),
+            .None => {},
+        }
+    }
+}
+
+pub struct Server {
+    pub cfg: evotop_config.AppConfig,
+    pub interval_ms: u64,
+    pub hosts: Vec<HostSlot>,
+    pub next_req_id: u64,
+    pub pending_cmds: Vec<(u64, evotop_collector.HostCmd)>,
+    pub pending_waiters: Map<u64, (u64, i64)>,
+    pub stop_requested: bool,
+}
+
+pub fn Server.new(cfg: evotop_config.AppConfig) -> Server {
+    let hosts: Vec<HostSlot> = []
+    let i: u64 = 0u64
+    while i < cfg.hosts.len() {
+        let hc = cfg.hosts[i]
+        hosts.push(HostSlot {
+            cfg: hc.clone(),
+            status: evotop_model.HostStatus.Connecting,
+            sample: evotop_model.HostSample.empty(hc.label),
+            history: evotop_model.HostHistory.new(cfg.history_len),
+            sample_count: 0u64,
+        })
+        i += 1u64
+    }
+    Server {
+        cfg: cfg.clone(),
+        interval_ms: cfg.interval_ms,
+        hosts,
+        next_req_id: 1u64,
+        pending_cmds: [],
+        pending_waiters: Map.new<u64, (u64, i64)>(),
+        stop_requested: false,
+    }
+}
+
+priv fn status_to_json(st: evotop_model.HostStatus) -> (str, u32, str) {
+    match st {
+        .Connecting => ("connecting", 0u32, ""),
+        .Online => ("online", 0u32, ""),
+        .Reconnecting { attempt, error } => ("reconnecting", attempt, error.clone()),
+        .Offline { error } => ("offline", 0u32, error.clone()),
+    }
+}
+
+priv fn host_cfg_json(hc: evotop_config.HostConfig) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", std.json.Value.Str(hc.id.clone()))
+    o.push("label", std.json.Value.Str(hc.label.clone()))
+    o.push("kind", std.json.Value.Str(if hc.kind == evotop_config.HostKind.Local { "local" } else { "ssh" }))
+    o.push("target", std.json.Value.Str(hc.target.clone()))
+    o.push("allow_signals", std.json.Value.Bool(hc.allow_signals))
+    o.finish()
+}
+
+priv fn host_history_json(h: evotop_model.HostHistory) -> std.json.Value {
+    let o = std.json.object()
+    o.push("cap", std.json.Value.from_u64(h.cap))
+    o.push("cpu_total", evotop_collector.ring_to_json(h.cpu_total))
+    o.push("cpu_lower", evotop_collector.ring_to_json(h.cpu_lower))
+    o.push("mem_pct", evotop_collector.ring_to_json(h.mem_pct))
+    o.push("net_rx", evotop_collector.ring_to_json(h.net_rx))
+    o.push("net_tx", evotop_collector.ring_to_json(h.net_tx))
+    o.push("tracked_iface", std.json.Value.Str(h.tracked_iface.clone()))
+    let cores_arr: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(h.cores.len())
+    let i: u64 = 0u64
+    while i < h.cores.len() {
+        cores_arr.push(evotop_collector.ring_to_json(h.cores[i]))
+        i += 1u64
+    }
+    o.push("cores", std.json.Value.List { items: cores_arr.items })
+    o.finish()
+}
+
+priv fn sample_to_value(s: evotop_model.HostSample) -> std.json.Value {
+    let enc = std.json.encode(s)
+    try {
+        std.json.Value.parse(enc)?
+    } catch {
+        std.json.Bad { .. } => std.json.Value.Null,
+    }
+}
+
+pub fn build_snapshot_json(s: Server, include_history: bool) -> std.json.Value {
+    let o = std.json.object()
+    o.push("protocol_version", std.json.Value.from_u64(ipc.PROTOCOL_VERSION))
+    o.push("interval_ms", std.json.Value.from_u64(s.interval_ms))
+    o.push("history_len", std.json.Value.from_u64(s.cfg.history_len))
+    o.push("disk_warn_pct", std.json.Value.from_u64(s.cfg.disk_warn_pct))
+    o.push("show_gpu", std.json.Value.Bool(s.cfg.show_gpu))
+    o.push("proc_tree", std.json.Value.Bool(s.cfg.proc_tree))
+    o.push("proc_sort", std.json.Value.Str(s.cfg.proc_sort.clone()))
+    o.push("proc_reverse", std.json.Value.Bool(s.cfg.proc_reverse))
+    o.push("proc_per_core", std.json.Value.Bool(s.cfg.proc_per_core))
+
+    let arr: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(s.hosts.len())
+    let i: u64 = 0u64
+    while i < s.hosts.len() {
+        let hs = s.hosts[i]
+        let (st_str, att, err) = status_to_json(hs.status)
+        let ho = std.json.object()
+        ho.push("cfg", host_cfg_json(hs.cfg))
+        ho.push("status", std.json.Value.Str(st_str))
+        ho.push("attempt", std.json.Value.from_u64(att.to_u64()))
+        ho.push("error", std.json.Value.Str(err))
+        ho.push("sample_count", std.json.Value.from_u64(hs.sample_count))
+        ho.push("sample", sample_to_value(hs.sample))
+        if include_history {
+            ho.push("history", host_history_json(hs.history))
+        }
+        arr.push(ho.finish())
+        i += 1u64
+    }
+    o.push("hosts", std.json.Value.List { items: arr.items })
+    o.finish()
+}
+
+priv fn param_i64(params: std.json.Value, key: str, fb: i64) -> i64 {
+    match params.get_view(key) {
+        .Some(v) => match v.as_i64() {
+            .Some(n) => n,
+            .None => match v.as_f64() {
+                .Some(f) => f.to_i64(),
+                .None => fb,
+            },
+        },
+        .None => fb,
+    }
+}
+
+priv fn param_str(params: std.json.Value, key: str) -> str {
+    match params.get_view(key) {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn param_bool(params: std.json.Value, key: str, fb: bool) -> bool {
+    match params.get_view(key) {
+        .Some(v) => v.as_bool() ?? fb,
+        .None => fb,
+    }
+}
+
+priv fn resolve_host_idx(s: Server, params: std.json.Value) -> Option<u64> {
+    let idx = param_i64(params, "host_idx", -1)
+    if idx >= 0 && idx.to_u64() < s.hosts.len() {
+        return .Some(idx.to_u64())
+    }
+    let name = param_str(params, "host")
+    if name.len() > 0u64 {
+        let i: u64 = 0u64
+        while i < s.hosts.len() {
+            if s.hosts[i].cfg.id == name || s.hosts[i].cfg.label == name {
+                return .Some(i)
+            }
+            i += 1u64
+        }
+    }
+    .None
+}
+
+pub struct RpcOutcome {
+    pub ok: bool,
+    pub code: str,
+    pub error: str,
+    pub data: std.json.Value,
+    pub subscribed_now: bool,
+    pub broadcast_config: bool,
+    pub deferred_req_id: Option<u64>,
+}
+
+priv fn rpc_ok(move data: std.json.Value) -> RpcOutcome {
+    RpcOutcome { ok: true, code: "", error: "", data: move data, subscribed_now: false, broadcast_config: false, deferred_req_id: .None }
+}
+
+priv fn rpc_err(code: str, error: str) -> RpcOutcome {
+    RpcOutcome { ok: false, code: code.clone(), error: error.clone(), data: std.json.Value.Null, subscribed_now: false, broadcast_config: false, deferred_req_id: .None }
+}
+
+pub fn handle_rpc(mut s: Server, req: ipc.Request) -> RpcOutcome {
+    if req.method == "ping" {
+        let d = std.json.object()
+        d.push("pong", std.json.Value.Bool(true))
+        d.push("protocol_version", std.json.Value.from_u64(ipc.PROTOCOL_VERSION))
+        return rpc_ok(d.finish())
+    }
+    if req.method == "state.get" {
+        let with_hist = param_bool(req.params, "history", false)
+        return rpc_ok(build_snapshot_json(s, with_hist))
+    }
+    if req.method == "state.subscribe" {
+        let d = std.json.object()
+        d.push("subscribed", std.json.Value.Bool(true))
+        return RpcOutcome {
+            ok: true,
+            code: "",
+            error: "",
+            data: d.finish(),
+            subscribed_now: true,
+            broadcast_config: false,
+            deferred_req_id: .None,
+        }
+    }
+    if req.method == "proc.signal" {
+        let pid_i64 = param_i64(req.params, "pid", 0)
+        let sig_i64 = param_i64(req.params, "sig", 15)
+        if pid_i64 <= 1 || pid_i64 > 2147483647 || sig_i64 < 1 || sig_i64 > 64 {
+            return rpc_err("bad_args", "invalid pid or signal")
+        }
+        let pid = pid_i64.to_i32()
+        let sig = sig_i64.to_i32()
+        let wait_action = param_bool(req.params, "wait", false)
+        match resolve_host_idx(s, req.params) {
+            .Some(hidx) => {
+                let rid = s.next_req_id
+                s.next_req_id += 1u64
+                s.pending_cmds.push((hidx, evotop_collector.HostCmd.SendSignal { req_id: rid, pid, sig }))
+                let d = std.json.object()
+                d.push("req_id", std.json.Value.from_u64(rid))
+                d.push("host_idx", std.json.Value.from_u64(hidx))
+                return RpcOutcome {
+                    ok: true,
+                    code: "",
+                    error: "",
+                    data: d.finish(),
+                    subscribed_now: false,
+                    broadcast_config: false,
+                    deferred_req_id: if wait_action { .Some(rid) } else { .None },
+                }
+            },
+            .None => return rpc_err("not_found", "unknown host"),
+        }
+    }
+    if req.method == "proc.nice" {
+        let pid_i64 = param_i64(req.params, "pid", 0)
+        let prio_i64 = param_i64(req.params, "prio", 0)
+        if pid_i64 <= 1 || pid_i64 > 2147483647 || prio_i64 < -20 || prio_i64 > 19 {
+            return rpc_err("bad_args", "invalid pid or nice priority")
+        }
+        let pid = pid_i64.to_i32()
+        let prio = prio_i64.to_i32()
+        let wait_action = param_bool(req.params, "wait", false)
+        match resolve_host_idx(s, req.params) {
+            .Some(hidx) => {
+                let rid = s.next_req_id
+                s.next_req_id += 1u64
+                s.pending_cmds.push((hidx, evotop_collector.HostCmd.SetNice { req_id: rid, pid, prio }))
+                let d = std.json.object()
+                d.push("req_id", std.json.Value.from_u64(rid))
+                d.push("host_idx", std.json.Value.from_u64(hidx))
+                return RpcOutcome {
+                    ok: true,
+                    code: "",
+                    error: "",
+                    data: d.finish(),
+                    subscribed_now: false,
+                    broadcast_config: false,
+                    deferred_req_id: if wait_action { .Some(rid) } else { .None },
+                }
+            },
+            .None => return rpc_err("not_found", "unknown host"),
+        }
+    }
+    if req.method == "config.interval" {
+        let raw_ms = param_i64(req.params, "ms", 2000)
+        if raw_ms < 0 {
+            return rpc_err("bad_args", "invalid interval")
+        }
+        let ms = evotop_config.clamp_interval(raw_ms.to_u64())
+        s.interval_ms = ms
+        let i: u64 = 0u64
+        while i < s.hosts.len() {
+            s.pending_cmds.push((i, evotop_collector.HostCmd.SetInterval { ms }))
+            i += 1u64
+        }
+        let d = std.json.object()
+        d.push("interval_ms", std.json.Value.from_u64(ms))
+        return RpcOutcome {
+            ok: true,
+            code: "",
+            error: "",
+            data: d.finish(),
+            subscribed_now: false,
+            broadcast_config: true,
+            deferred_req_id: .None,
+        }
+    }
+    if req.method == "host.reconnect" {
+        match resolve_host_idx(s, req.params) {
+            .Some(hidx) => {
+                s.pending_cmds.push((hidx, evotop_collector.HostCmd.Reconnect))
+            },
+            .None => {
+                let i: u64 = 0u64
+                while i < s.hosts.len() {
+                    if s.hosts[i].cfg.kind == evotop_config.HostKind.Ssh {
+                        s.pending_cmds.push((i, evotop_collector.HostCmd.Reconnect))
+                    }
+                    i += 1u64
+                }
+            },
+        }
+        return rpc_ok(std.json.Value.Null)
+    }
+    if req.method == "daemon.stop" {
+        s.stop_requested = true
+        return rpc_ok(std.json.Value.Null)
+    }
+    rpc_err("unknown_method", "unknown method: ${req.method}")
+}
+
+priv fn watch_client_fd(
+    mut poll: std.sys.Poller,
+    fd: std.os.BorrowedFd,
+    slot_idx: u64,
+    want_read: bool,
+    want_write: bool,
+) -> bool needs { std.sys.Poll } {
+    let tok = std.sys.Token { raw: CLIENT_TOKEN_BASE + slot_idx }
+    let interest = if want_read && want_write {
+        std.sys.Interest.of(.Readable).with(.Writable)
+    } else if want_write {
+        std.sys.Interest.of(.Writable)
+    } else {
+        std.sys.Interest.of(.Readable)
+    }
+    try {
+        std.sys.Poll.modify_fd(mut poll, fd, tok, interest)?
+        true
+    } catch {
+        std.sys.IoError { .. } => try {
+            std.sys.Poll.register_fd(mut poll, fd, tok, interest)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        },
+    }
+}
+
+priv fn queue_line(mut c: Conn, line: str) -> bool {
+    if c.outbox.len() + line.len() + 1u64 > MAX_OUTBOX_BYTES {
+        c.over_cap = true
+        return false
+    }
+    c.outbox.push_str(line)
+    c.outbox.push_byte(10u8)
+    true
+}
+
+priv fn flush_conn(mut poll: std.sys.Poller, slot_idx: u64, mut c: Conn) -> bool needs { std.sys.Poll, std.sys.Net } {
+    let ok = true
+    while c.outbox.len() > 0u64 {
+        let sent: i64 = try {
+            std.sys.Net.send_from(c.fd, c.outbox, 0u64)?.to_i64()
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind == std.sys.IoKind.WouldBlock { -1 } else { -2 }
+            },
+        }
+        if sent == -1 {
+            break
+        }
+        if sent <= 0 {
+            ok = false
+            break
+        }
+        c.outbox.consume(sent.to_u64())
+    }
+    if !ok { return false }
+    if c.read_eof && c.outbox.len() == 0u64 {
+        return true
+    }
+    let _ = watch_client_fd(mut poll, c.fd.borrow(), slot_idx, !c.read_eof, c.outbox.len() > 0u64)
+    true
+}
+
+priv fn broadcast_raw_line(mut conns: ConnPool, mut poll: std.sys.Poller, line: str) needs { std.sys.Poll, std.sys.Net } {
+    let i: u64 = 0u64
+    while i < conns.slots.len() {
+        match conns.take(i) {
+            .Some(c) => {
+                if c.subscribed {
+                    let queued = queue_line(mut c, line)
+                    if queued && flush_conn(mut poll, i, mut c) && (!c.read_eof || c.outbox.len() > 0u64) {
+                        conns.put_back(i, move c)
+                    } else {
+                        close_conn(mut poll, move c)
+                    }
+                } else {
+                    conns.put_back(i, move c)
+                }
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+}
+
+priv fn broadcast_event(mut conns: ConnPool, mut poll: std.sys.Poller, event: str, data: std.json.Value) needs { std.sys.Poll, std.sys.Net } {
+    broadcast_raw_line(mut conns, mut poll, ipc.encode_event(event, data))
+}
+
+pub fn add_client(mut conns: ConnPool, mut poll: std.sys.Poller, move client: std.os.Fd) -> Option<u64> needs { std.sys.Poll, std.sys.Net } {
+    if conns.live_count >= MAX_CONNS {
+        std.sys.Net.close_quiet(move client)
+        return .None
+    }
+    let c = Conn.new(move client)
+    match conns.alloc_slot(move c) {
+        .Some(slot_idx) => {
+            match conns.take(slot_idx) {
+                .Some(c2) => {
+                    if watch_client_fd(mut poll, c2.fd.borrow(), slot_idx, true, false) {
+                        conns.put_back(slot_idx, move c2)
+                        .Some(slot_idx)
+                    } else {
+                        close_conn(mut poll, move c2)
+                        .None
+                    }
+                },
+                .None => .None,
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn accept_all(mut conns: ConnPool, mut poll: std.sys.Poller, listener: std.os.Fd) needs { std.sys.Poll, std.sys.Unix, std.sys.Net } {
+    loop {
+        let next: Option<std.os.Fd> = try {
+            Option.Some(std.sys.Unix.accept(listener)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        match move next {
+            .None => break,
+            .Some(client) => {
+                let _ = try { std.sys.Net.set_nonblocking(client, true)?; true } catch { std.sys.IoError { .. } => false }
+                if conns.live_count >= MAX_CONNS || !sys.check_peercred(client) {
+                    std.sys.Net.close_quiet(move client)
+                    continue
+                }
+                let _ = add_client(mut conns, mut poll, move client)
+            },
+        }
+    }
+}
+
+pub fn on_client(
+    mut s: Server,
+    mut conns: ConnPool,
+    mut poll: std.sys.Poller,
+    slot_idx: u64,
+    writable: bool,
+    hangup: bool,
+    err: bool,
+) needs { std.sys.Poll, std.sys.Net } {
+    let .Some(c) = conns.take(slot_idx) else { return }
+
+    let fatal = err
+    // Read available bytes if peer hasn't already sent EOF
+    if !c.read_eof && !fatal {
+        loop {
+            if c.inbox.len() >= ipc.MAX_LINE_BYTES {
+                fatal = true
+                break
+            }
+            let got: i64 = try {
+                std.sys.Net.recv_upto(c.fd, mut c.inbox, 8192u64)?.to_i64()
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind == std.sys.IoKind.WouldBlock { -1 } else { -2 }
+                },
+            }
+            if got == -1 { break }
+            if got == 0 {
+                c.read_eof = true
+                break
+            }
+            if got < 0 {
+                fatal = true
+                break
+            }
+        }
+    }
+
+    let want_cfg_broadcast = false
+    if !fatal {
+        loop {
+            let malformed = false
+            let line_opt: Option<str> = try {
+                ipc.take_line(mut c.inbox)?
+            } catch {
+                std.Malformed { .. } => {
+                    malformed = true
+                    Option.None
+                },
+            }
+            if malformed {
+                c.inbox.clear()
+                fatal = true
+                break
+            }
+            match line_opt {
+                .None => break,
+                .Some(line) => {
+                    match ipc.parse_request(line) {
+                        .Some(req) => {
+                            let out = handle_rpc(mut s, req)
+                            match out.deferred_req_id {
+                                .Some(rid) => {
+                                    s.pending_waiters.insert(rid, (slot_idx, req.id))
+                                },
+                                .None => {
+                                    let resp_line = ipc.encode_response(req.id, out.ok, out.code, out.error, out.data)
+                                    let _ = queue_line(mut c, resp_line)
+                                },
+                            }
+                            if out.subscribed_now {
+                                c.subscribed = true
+                                let snap = build_snapshot_json(s, true)
+                                let _ = queue_line(mut c, ipc.encode_event("snapshot", snap))
+                            }
+                            if out.broadcast_config {
+                                want_cfg_broadcast = true
+                            }
+                        },
+                        .None => {},
+                    }
+                },
+            }
+        }
+    }
+
+    let keep = !fatal && !c.over_cap
+    if keep && (writable || c.outbox.len() > 0u64) {
+        if !flush_conn(mut poll, slot_idx, mut c) {
+            keep = false
+        }
+    }
+    // On clean read EOF (half-close / SHUT_WR), keep socket open until outbox drains completely
+    if c.read_eof && c.outbox.len() == 0u64 {
+        keep = false
+    }
+    if hangup && c.outbox.len() == 0u64 {
+        keep = false
+    }
+
+    if keep {
+        conns.put_back(slot_idx, move c)
+    } else {
+        close_conn(mut poll, move c)
+    }
+
+    if want_cfg_broadcast {
+        let co = std.json.object()
+        co.push("interval_ms", std.json.Value.from_u64(s.interval_ms))
+        broadcast_event(mut conns, mut poll, "config", co.finish())
+    }
+}
+
+priv fn apply_collector_event(
+    mut s: Server,
+    mut conns: ConnPool,
+    mut poll: std.sys.Poller,
+    move ev: evotop_collector.CollectorEvent,
+) needs { std.sys.Poll, std.sys.Net } {
+    match move ev {
+        .Sample { host_idx, sample } => {
+            if host_idx < s.hosts.len() {
+                let net_pref = s.hosts[host_idx].history.tracked_iface.clone()
+                s.hosts[host_idx].history.record(sample, net_pref)
+                let sample_json = std.json.encode(sample)
+                s.hosts[host_idx].sample = move sample
+                s.hosts[host_idx].status = evotop_model.HostStatus.Online
+                s.hosts[host_idx].sample_count += 1u64
+
+                let line = "{\"event\":\"sample\",\"data\":{\"host_idx\":${host_idx},\"sample\":${sample_json}}}"
+                broadcast_raw_line(mut conns, mut poll, line)
+            }
+        },
+        .Status { host_idx, status } => {
+            if host_idx < s.hosts.len() {
+                let (st_str, att, err) = status_to_json(status)
+                s.hosts[host_idx].status = move status
+                let d = std.json.object()
+                d.push("host_idx", std.json.Value.from_u64(host_idx))
+                d.push("status", std.json.Value.Str(st_str))
+                d.push("attempt", std.json.Value.from_u64(att.to_u64()))
+                d.push("error", std.json.Value.Str(err))
+                broadcast_event(mut conns, mut poll, "status", d.finish())
+            }
+        },
+        .ActionDone { req_id, host_idx, ok, message } => {
+            // Reply to any CLI caller waiting synchronously for this action result
+            match s.pending_waiters.remove(req_id) {
+                .Some((w_slot, rpc_id)) => {
+                    match conns.take(w_slot) {
+                        .Some(c) => {
+                            let wd = std.json.object()
+                            wd.push("req_id", std.json.Value.from_u64(req_id))
+                            wd.push("host_idx", std.json.Value.from_u64(host_idx))
+                            wd.push("message", std.json.Value.Str(message.clone()))
+                            let resp = ipc.encode_response(
+                                rpc_id,
+                                ok,
+                                if ok { "" } else { "action_failed" },
+                                if ok { "" } else { message.clone() },
+                                wd.finish(),
+                            )
+                            let queued = queue_line(mut c, resp)
+                            if queued && flush_conn(mut poll, w_slot, mut c) && (!c.read_eof || c.outbox.len() > 0u64) {
+                                conns.put_back(w_slot, move c)
+                            } else {
+                                close_conn(mut poll, move c)
+                            }
+                        },
+                        .None => {},
+                    }
+                },
+                .None => {},
+            }
+
+            let d = std.json.object()
+            d.push("req_id", std.json.Value.from_u64(req_id))
+            d.push("host_idx", std.json.Value.from_u64(host_idx))
+            d.push("ok", std.json.Value.Bool(ok))
+            d.push("message", std.json.Value.Str(message))
+            broadcast_event(mut conns, mut poll, "action", d.finish())
+        },
+    }
+}
+
+priv fn parent_dir(path: str) -> str {
+    let slash: i64 = -1
+    let i: u64 = 0u64
+    while i < path.len() {
+        if path.byte(i) == 47u8 {
+            slash = i.to_i64()
+        }
+        i += 1u64
+    }
+    if slash <= 0 { return "" }
+    path[0..slash.to_u64()].clone()
+}
+
+/// Runs the headless multi-host telemetry daemon on `$XDG_RUNTIME_DIR/evotop.sock`.
+pub fn serve(p: evotop_paths.Paths, cfg: evotop_config.AppConfig) -> u8 needs {
+    std.sys.Unix,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Signals,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Process,
+    std.sys.Stdio,
+    std.tasks.Tasks,
+    sys.SysHost,
+} {
+    std.sys.Process.ignore_sigpipe()
+    let _ = try { std.sys.Fs.make_dir_all(p.state_dir)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = sys.ensure_private_dir(p.state_dir)
+
+    let lock_fd_opt: Option<std.os.Fd> = try {
+        Option.Some(std.sys.Fs.open(p.lock_file, .ReadWriteCreate)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+    let .Some(lock_fd) = move lock_fd_opt else {
+        std.sys.Stdio.eprintln("evotop: cannot open lockfile ${p.lock_file}")
+        return 1u8
+    }
+
+    // Retry flock briefly so `evotop restart` doesn't race the exiting daemon's lock release
+    let locked = false
+    let lock_tries: u32 = 0u32
+    while lock_tries < 20u32 {
+        let got = try {
+            std.sys.Fs.lock(lock_fd, std.os.FlockMode.ExclusiveNonBlocking)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if got {
+            locked = true
+            break
+        }
+        lock_tries += 1u32
+        if lock_tries < 20u32 {
+            let _ = try { std.tasks.sleep(std.time.millis(25))?; true } catch { std.tasks.Cancelled { .. } => false }
+        }
+    }
+    if !locked {
+        std.sys.Fs.close_quiet(move lock_fd)
+        std.sys.Stdio.eprintln("evotop: daemon already running")
+        return 0u8
+    }
+
+    let sock_path = p.socket_path.clone()
+    let sock_parent = parent_dir(sock_path)
+    if sock_parent.len() > 0u64 {
+        let _ = try { std.sys.Fs.make_dir_all(sock_parent)?; true } catch { std.sys.IoError { .. } => false }
+        let (dir_ok, dir_err) = sys.ensure_private_dir(sock_parent)
+        if !dir_ok {
+            std.sys.Fs.close_quiet(move lock_fd)
+            std.sys.Stdio.eprintln("evotop: refusing insecure socket dir ${sock_parent}: ${dir_err}")
+            return 1u8
+        }
+    }
+
+    let (listener_opt, listen_err) = sys.listen_unix_0600(sock_path, 64)
+    let .Some(listener) = move listener_opt else {
+        std.sys.Fs.close_quiet(move lock_fd)
+        std.sys.Stdio.eprintln("evotop: failed to listen on ${sock_path}: ${listen_err}")
+        return 1u8
+    }
+
+    let poll_opt: Option<std.sys.Poller> = try {
+        Option.Some(std.sys.Poll.open()?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+    let .Some(poll) = move poll_opt else {
+        std.sys.Net.close_quiet(move listener)
+        let _ = try { std.sys.Fs.remove(sock_path)?; true } catch { std.sys.IoError { .. } => false }
+        std.sys.Fs.close_quiet(move lock_fd)
+        return 1u8
+    }
+
+    let sig_watcher_opt: Option<std.sys.SignalWatcher> = try {
+        Option.Some(std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+    let .Some(sig_watcher) = move sig_watcher_opt else {
+        std.sys.Poll.close(mut poll) ?? ()
+        std.sys.Net.close_quiet(move listener)
+        let _ = try { std.sys.Fs.remove(sock_path)?; true } catch { std.sys.IoError { .. } => false }
+        std.sys.Fs.close_quiet(move lock_fd)
+        return 1u8
+    }
+
+    let wake = sys.WakeFd.open()
+    let wake_sig = wake.waker()
+    let _ = try {
+        std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: TOKEN_LISTENER }, std.sys.Interest.of(.Readable))?
+        if wake.is_open() {
+            std.sys.Poll.register(mut poll, wake.raw_fd(), std.sys.Token { raw: TOKEN_WAKE }, std.sys.Interest.of(.Readable))?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    match std.sys.Signals.poll_fd(sig_watcher) {
+        .Some(sfd) => {
+            let _ = try {
+                std.sys.Poll.register_fd(mut poll, sfd, std.sys.Token { raw: TOKEN_SIGNAL }, std.sys.Interest.of(.Readable))?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+        },
+        .None => {},
+    }
+
+    let evt_cap = if cfg.hosts.len() * 8u64 > 256u64 { cfg.hosts.len() * 8u64 } else { 256u64 }
+    let boot_cap = if cfg.hosts.len() > 32u64 { cfg.hosts.len() } else { 32u64 }
+    let evt_ch = std.sync.Channel.new<evotop_collector.CollectorEvent>(evt_cap)
+    let boot_ch = std.sync.Channel.new<evotop_collector.WorkerBoot>(boot_cap)
+    let init_queues: Vec<Vec<evotop_collector.HostCmd>> = []
+    let qi: u64 = 0u64
+    while qi < cfg.hosts.len() {
+        init_queues.push([])
+        let _ = boot_ch.try_send(evotop_collector.WorkerBoot {
+            host_idx: qi,
+            host: cfg.hosts[qi].clone(),
+            interval_ms: cfg.interval_ms,
+        })
+        qi += 1u64
+    }
+    let cmd_queues = std.sync.Mutex.new(move init_queues)
+    let stop_flag = std.sync.Atomic.new(false)
+    let srv = Server.new(cfg)
+    let conns = ConnPool.new()
+
+    std.sys.Stdio.eprintln("evotop: daemon listening on ${sock_path} (${cfg.hosts.len()} hosts)")
+
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let wi: u64 = 0u64
+        while wi < cfg.hosts.len() {
+            let t = fork {
+                evotop_collector.run_worker_from_boot(boot_ch, cmd_queues, stop_flag, evt_ch, wake_sig)
+            }
+            workers.push_linear(move t)
+            wi += 1u64
+        }
+
+        let ready = Vec.with_capacity<std.sys.PollEvent>(64u64)
+        while !srv.stop_requested {
+            ready.clear()
+            let wait_res: i32 = try {
+                let _ = std.sys.Poll.wait(mut poll, mut ready, Option.Some(500000000u64))?
+                1
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind.is_interrupted() { 0 } else { -1 }
+                },
+            }
+            if wait_res == 0 {
+                // Retry Poll.wait on EINTR (e.g. SIGCHLD from SSH child exit or SIGCONT)
+                continue
+            }
+            if wait_res < 0 {
+                break
+            }
+            let ri: u64 = 0u64
+            while ri < ready.len() {
+                let ev = ready[ri]
+                if ev.token.raw == TOKEN_LISTENER {
+                    accept_all(mut conns, mut poll, listener)
+                } else if ev.token.raw == TOKEN_WAKE {
+                    let _ = wake.drain()
+                } else if ev.token.raw == TOKEN_SIGNAL {
+                    let sig_opt: Option<std.sys.Signal> = try { std.sys.Signals.try_recv(sig_watcher)? } catch { std.sys.IoError { .. } => Option.None }
+                    if sig_opt.is_some() {
+                        srv.stop_requested = true
+                    }
+                } else if ev.token.raw >= CLIENT_TOKEN_BASE {
+                    let slot_idx = ev.token.raw - CLIENT_TOKEN_BASE
+                    on_client(mut srv, mut conns, mut poll, slot_idx, ev.writable, ev.hangup, ev.error)
+                }
+                ri += 1u64
+            }
+
+            // Drain all collector events and broadcast to subscribers
+            loop {
+                match evt_ch.try_recv() {
+                    .Ok(cev) => apply_collector_event(mut srv, mut conns, mut poll, move cev),
+                    .Err(_) => break,
+                }
+            }
+
+            // Forward any RPC-queued host commands into worker queues
+            let pending = std.mem.replace(mut srv.pending_cmds, [])
+            if pending.len() > 0u64 {
+                cmd_queues.with { mut qs =>
+                    let pi: u64 = 0u64
+                    while pi < pending.len() {
+                        let (tidx, hc) = pending[pi]
+                        if tidx < qs.len() {
+                            qs[tidx].push(move hc)
+                        }
+                        pi += 1u64
+                    }
+                }
+            }
+        }
+
+        stop_flag.store(true, std.sync.Ordering.Release)
+        std.sync.Channel.close(boot_ch)
+        std.sync.Channel.close(evt_ch)
+        std.Vec.drain_with(move workers) { move t =>
+            std.tasks.Task.join_ok(move t)
+        }
+    }
+
+    // Close all client sockets + listener + signal watcher + poll + wakefd + socket file + lock
+    conns.close_all(mut poll)
+    std.sys.Poll.deregister_fd(mut poll, listener.borrow()) ?? ()
+    match std.sys.Signals.poll_fd(sig_watcher) {
+        .Some(sfd) => { std.sys.Poll.deregister_fd(mut poll, sfd) ?? () },
+        .None => {},
+    }
+    let _ = try { sig_watcher.close()?; true } catch { std.sys.IoError { .. } => false }
+    std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Net.close_quiet(move listener)
+    wake.close()
+    let _ = try { std.sys.Fs.remove(sock_path)?; true } catch { std.sys.IoError { .. } => false }
+    std.sys.Fs.close_quiet(move lock_fd)
+    let _ = std.sync.Mutex.into_inner(move cmd_queues)
+    let _ = std.sync.Atomic.into_inner(move stop_flag)
+    std.sync.Channel.release(move boot_ch)
+    std.sync.Channel.release(move evt_ch)
+    0u8
+}

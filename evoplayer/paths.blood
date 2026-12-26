@@ -1,0 +1,56 @@
+namespace evoplayer
+
+/// Self-contained socket & cache path resolution matching headless `evoplayer/paths`.
+priv fn env_non_empty(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => {
+            let trimmed = v.trim()
+            if trimmed.is_empty() { .None } else { .Some(trimmed) }
+        },
+        .None => .None,
+    }
+}
+
+priv fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    env_non_empty(name) ?? fallback.clone()
+}
+
+priv fn home_dir() -> str needs { std.sys.Env } {
+    env_or("HOME", "/tmp")
+}
+
+priv fn xdg_cache() -> str needs { std.sys.Env } {
+    let fallback = std.path.join(home_dir(), ".cache")
+    env_or("XDG_CACHE_HOME", fallback)
+}
+
+priv fn xdg_runtime() -> str needs { std.sys.Env } {
+    if env_non_empty("XDG_RUNTIME_DIR") is .Some(from_env) {
+        return from_env
+    }
+    match std.os.current_euid() {
+        .Some(uid) => "/tmp/evoplayer-${uid}",
+        .None => std.path.join(xdg_cache(), "evoplayer"),
+    }
+}
+
+pub fn load_socket_path() -> str needs { std.sys.Env } {
+    env_non_empty("EVOPLAYER_SOCKET")
+        ?? env_non_empty("EVOPLAYER_BLOOD_SOCKET")
+        ?? std.path.join(xdg_runtime(), "evoplayer.sock")
+}
+
+pub fn load_cache_dir() -> str needs { std.sys.Env } {
+    env_non_empty("EVO_PLAYER_MUSIC_CACHE")
+        ?? std.path.join(xdg_cache(), "evoplayer")
+}
+
+test "load_socket_path defaults to XDG_RUNTIME_DIR and honors EVOPLAYER_SOCKET" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/seb")
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run/user/1000")
+        assert load_socket_path() == "/run/user/1000/evoplayer.sock"
+        std.sys.Env.Test.set("EVOPLAYER_SOCKET", "/tmp/custom.sock")
+        assert load_socket_path() == "/tmp/custom.sock"
+    }
+}

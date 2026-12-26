@@ -7,14 +7,6 @@ priv fn exit_ok(status: std.sys.Exit) -> bool {
     }
 }
 
-priv fn decode_utf8_opt(bytes: [u8]) -> Option<str> {
-    try {
-        .Some(std.bytes.to_str(bytes)?)
-    } catch {
-        std.Malformed { .. } => .None,
-    }
-}
-
 pub fn capture_output(program: str, args: Vec<str>, limit: u64, timeout_ns: u64) -> (bool, str, str) needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     for a in args {
@@ -25,12 +17,14 @@ pub fn capture_output(program: str, args: Vec<str>, limit: u64, timeout_ns: u64)
     cmd.timeout_ns = timeout_ns
     let out = std.sys.run_bytes(cmd, limit)?
     let ok = !out.timed_out && exit_ok(out.status)
-    let stdout = decode_utf8_opt(out.stdout) ?? ""
-    let stderr = decode_utf8_opt(out.stderr) ?? ""
+    let stdout = std.bytes.Bytes.into_str_lossy(std.bytes.Bytes.from_vec(move out.stdout))
+    let stderr = std.bytes.Bytes.into_str_lossy(std.bytes.Bytes.from_vec(move out.stderr))
     (ok, stdout, stderr)
 }
 
 /// Runs a program with bytes piped on stdin (e.g. `curl -K -` so bearer tokens stay off argv).
+/// Uses interleaved timed stdout/stderr reads with a 30s deadline to prevent pipe deadlocks,
+/// decodes output lossily so invalid UTF-8 never drops data, and returns `ok = false` on truncation.
 pub fn run_stdin(program: str, args: Vec<str>, stdin_data: [u8], limit: u64) -> (bool, str, str) needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     for a in args {
@@ -45,11 +39,16 @@ pub fn run_stdin(program: str, args: Vec<str>, stdin_data: [u8], limit: u64) -> 
     }
     let child = std.sys.spawn_io(cmd, opts)?
     if stdin_data.len() > 0u64 {
-        let _ = try {
+        let write_err: Option<std.sys.IoError> = try {
             std.sys.IoChild.write_all(mut child, stdin_data)?
-            true
+            .None
         } catch {
-            std.sys.IoError { .. } => false,
+            std.sys.IoError { kind: .BrokenPipe, .. } => .None,
+            err => .Some(err),
+        }
+        if write_err is .Some(err) {
+            std.sys.IoChild.abort(move child)
+            fail err
         }
     }
     std.sys.IoChild.close_stdin(mut child)
@@ -60,6 +59,7 @@ pub fn run_stdin(program: str, args: Vec<str>, stdin_data: [u8], limit: u64) -> 
     let out_eof = false
     let err_eof = false
     let timed_out = false
+    let truncated = false
     let last_progress = true
     let deadline_ns = std.sync.wait_clock_ns() + 30_000_000_000u64
 
@@ -84,23 +84,36 @@ pub fn run_stdin(program: str, args: Vec<str>, stdin_data: [u8], limit: u64) -> 
                     out_eof = true
                 } else {
                     progress = true
-                    if out_buf.len() < limit {
-                        let room = limit - out_buf.len()
-                        let take = if out_chunk.len() > room { room } else { out_chunk.len() }
-                        out_buf.push_bytes(out_chunk.view_range(0u64, take))
+                    let room = if out_buf.len() < limit { limit - out_buf.len() } else { 0u64 }
+                    if out_chunk.len() > room {
+                        if room > 0u64 {
+                            out_buf.push_bytes(out_chunk.view_range(0u64, room))
+                        }
+                        truncated = true
+                    } else {
+                        out_buf.push_bytes(out_chunk.view_of())
                     }
                 }
                 true
             } catch {
-                std.sys.IoError { kind, .. } => match kind {
-                    .TimedOut => false,
-                    .WouldBlock => false,
-                    _ => {
-                        out_eof = true
+                std.sys.IoError { kind, .. } => {
+                    if kind.is_interrupted() {
                         false
-                    },
+                    } else {
+                        match kind {
+                            .TimedOut => false,
+                            .WouldBlock => false,
+                            _ => {
+                                out_eof = true
+                                false
+                            },
+                        }
+                    }
                 },
             }
+        }
+        if truncated {
+            break
         }
         if !err_eof {
             err_chunk.clear()
@@ -117,28 +130,42 @@ pub fn run_stdin(program: str, args: Vec<str>, stdin_data: [u8], limit: u64) -> 
                     err_eof = true
                 } else {
                     progress = true
-                    if err_buf.len() < 65536u64 {
-                        let room = 65536u64 - err_buf.len()
-                        let take = if err_chunk.len() > room { room } else { err_chunk.len() }
-                        err_buf.push_bytes(err_chunk.view_range(0u64, take))
+                    let err_cap: u64 = 65536u64
+                    let room = if err_buf.len() < err_cap { err_cap - err_buf.len() } else { 0u64 }
+                    if err_chunk.len() > room {
+                        if room > 0u64 {
+                            err_buf.push_bytes(err_chunk.view_range(0u64, room))
+                        }
+                        truncated = true
+                    } else {
+                        err_buf.push_bytes(err_chunk.view_of())
                     }
                 }
                 true
             } catch {
-                std.sys.IoError { kind, .. } => match kind {
-                    .TimedOut => false,
-                    .WouldBlock => false,
-                    _ => {
-                        err_eof = true
+                std.sys.IoError { kind, .. } => {
+                    if kind.is_interrupted() {
                         false
-                    },
+                    } else {
+                        match kind {
+                            .TimedOut => false,
+                            .WouldBlock => false,
+                            _ => {
+                                err_eof = true
+                                false
+                            },
+                        }
+                    }
                 },
             }
+        }
+        if truncated {
+            break
         }
         last_progress = progress
     }
 
-    let ok = if timed_out {
+    let ok = if timed_out || truncated {
         std.sys.IoChild.abort(move child)
         false
     } else {
@@ -158,8 +185,8 @@ pub fn run_stdin(program: str, args: Vec<str>, stdin_data: [u8], limit: u64) -> 
             },
         }
     }
-    let stdout = decode_utf8_opt(out_buf.view_of()) ?? ""
-    let stderr = decode_utf8_opt(err_buf.view_of()) ?? ""
+    let stdout = std.bytes.Bytes.into_str_lossy(move out_buf)
+    let stderr = std.bytes.Bytes.into_str_lossy(move err_buf)
     (ok, stdout, stderr)
 }
 
@@ -180,5 +207,26 @@ pub fn spawn_detached(program: str, args: Vec<str>) needs { std.sys.Process } {
         true
     } catch {
         std.sys.IoError { .. } => false,
+    }
+}
+
+test "run_stdin preserves non-UTF-8 output lossily and sets ok false on truncation" {
+    provide { std.sys.Host } {
+        let input = std.bytes.Bytes.new()
+        input.push_str("hi ")
+        input.push_byte(0xffu8)
+        input.push_str(" ok")
+        let (ok, out, _) = run_stdin("cat", [], input.view_of(), 1024u64)?
+        assert ok
+        assert out.starts_with("hi ")
+        assert out.ends_with(" ok")
+
+        let big = std.bytes.Bytes.with_capacity(2048u64)
+        for _ in 0u64..2048u64 {
+            big.push_byte('x')
+        }
+        let (over_ok, over_out, _) = run_stdin("cat", [], big.view_of(), 32u64)?
+        assert !over_ok
+        assert over_out.len() == 32u64
     }
 }

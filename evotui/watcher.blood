@@ -1,0 +1,101 @@
+namespace evotui
+
+/// Live `inotify`-backed theme watcher watching `~/.themes`, active theme dir (`~/.themes/current`),
+/// and evoshell state dir. Cleanly `unwatch`es the old active-theme watch descriptor on theme switches.
+pub struct ThemeWatcher {
+    watcher: sys.DirWatcher,
+    theme_dir: str,
+    state_dir: str,
+    current_theme_wd: i32,
+}
+
+pub fn ThemeWatcher.open_dirs(
+    themes_root: str,
+    theme_dir: str,
+    state_dir: str,
+    extra_dirs: Vec<str>,
+) -> ThemeWatcher needs { sys.SysHost } {
+    let w = sys.DirWatcher.open()
+    let current_wd: i32 = -1
+    if w.is_open() {
+        if themes_root.len() > 0u64 {
+            let _ = w.watch_dir(themes_root)
+        }
+        if theme_dir.len() > 0u64 {
+            current_wd = w.watch_dir(theme_dir)
+        }
+        if state_dir.len() > 0u64 {
+            let _ = w.watch_dir(state_dir)
+        }
+        for i in 0u64..extra_dirs.len() {
+            if extra_dirs[i].len() > 0u64 {
+                let _ = w.watch_dir(extra_dirs[i])
+            }
+        }
+    }
+    ThemeWatcher {
+        watcher: w,
+        theme_dir: theme_dir.clone(),
+        state_dir: state_dir.clone(),
+        current_theme_wd: current_wd,
+    }
+}
+
+pub fn ThemeWatcher.open(home: str) -> ThemeWatcher needs { sys.SysHost, std.sys.Env } {
+    if home.len() == 0u64 {
+        return ThemeWatcher {
+            watcher: sys.DirWatcher.open(),
+            theme_dir: "",
+            state_dir: "",
+            current_theme_wd: -1,
+        }
+    }
+    let state_dir = resolve_state_dir(home)
+    ThemeWatcher.open_dirs("${home}/.themes", "${home}/.themes/current", state_dir, [])
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ThemeWatcher.is_open(w: ThemeWatcher) -> bool {
+    w.watcher.is_open()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ThemeWatcher.raw_fd(w: ThemeWatcher) -> i32 {
+    w.watcher.raw_fd()
+}
+
+pub fn ThemeWatcher.watch_extra(w: ThemeWatcher, path: str) -> i32 needs { sys.SysHost } {
+    w.watcher.watch_dir(path)
+}
+
+pub fn ThemeWatcher.unwatch(w: ThemeWatcher, wd: i32) needs { sys.SysHost } {
+    w.watcher.unwatch(wd)
+}
+
+/// Drains pending inotify events and re-arms the active `theme_dir` watch cleanly (unwatching the
+/// previous watch descriptor first so symlink swaps never leak descriptors).
+pub fn ThemeWatcher.drain_and_rearm(mut w: ThemeWatcher) -> i32 needs { sys.SysHost } {
+    if !w.watcher.is_open() {
+        return 0
+    }
+    let n = w.watcher.drain()
+    if w.theme_dir.len() > 0u64 {
+        if w.current_theme_wd >= 0 {
+            w.watcher.unwatch(w.current_theme_wd)
+        }
+        w.current_theme_wd = w.watcher.watch_dir(w.theme_dir)
+    }
+    n
+}
+
+/// Drains events, re-arms `theme_dir`, reloads `TuiPalette`, and returns `.Some(fresh)` iff changed.
+pub fn ThemeWatcher.poll_reload(mut w: ThemeWatcher, cur: TuiPalette) -> Option<TuiPalette> needs { sys.SysHost, std.sys.Fs } {
+    let _ = w.drain_and_rearm()
+    let fresh = load_live_palette_dirs(w.theme_dir, w.state_dir)
+    if fresh != cur { .Some(fresh) } else { .None }
+}
+
+pub fn ThemeWatcher.close(mut w: ThemeWatcher) needs { sys.SysHost } {
+    w.watcher.close()
+    w.current_theme_wd = -1
+}

@@ -1,0 +1,91 @@
+namespace evotop_config
+
+test "default config has single generic local host" {
+    let c = default_config()
+    assert(c.interval_ms == 2000u64)
+    assert(c.hosts.len() == 1u64)
+    assert(c.hosts[0].id == "local")
+    assert(c.hosts[0].label == "local")
+    assert(c.hosts[0].kind == HostKind.Local)
+    assert(c.hosts[0].target == "")
+    assert(c.hosts[0].allow_signals)
+
+    let c2 = default_config_for("workstation")
+    assert(c2.hosts.len() == 1u64)
+    assert(c2.hosts[0].id == "workstation")
+    assert(c2.hosts[0].label == "workstation")
+
+    let c3 = default_config_for("-bad-host")
+    assert(c3.hosts[0].id == "local")
+}
+
+test "valid_host_id and valid_ssh_target reject option injection, whitespace, and control chars" {
+    assert(valid_host_id("box1"))
+    assert(valid_host_id("web_01.lan"))
+    assert(valid_ssh_target("user@host-01.example.com"))
+    assert(valid_ssh_target("_internal"))
+
+    // Reject leading hyphen (SSH option injection)
+    assert(!valid_host_id("-oProxyCommand=id"))
+    assert(!valid_ssh_target("-oProxyCommand=id"))
+    assert(!valid_ssh_target("-Jjump"))
+    assert(!valid_host_id(".dotlead"))
+    assert(!valid_ssh_target("@atlead"))
+
+    // Reject whitespace, shell metacharacters, and control chars
+    assert(!valid_ssh_target("host name"))
+    assert(!valid_ssh_target("host\tname"))
+    assert(!valid_ssh_target("host\nname"))
+    assert(!valid_ssh_target("host;id"))
+    assert(!valid_ssh_target(""))
+}
+
+test "parse_toml overrides settings and hosts" {
+    let txt = "interval_ms = 1000 # fast\ndisk_warn_pct = 85\n\n[[hosts]]\nid = \"localbox\"\nkind = \"local\"\n\n[[hosts]]\nid = \"node1\"\nlabel = \"Node 1\"\nkind = \"ssh\"\ntarget = \"ops@node1.lan\"\nallow_signals = false\n"
+    let c = parse_toml(txt)
+    assert(c.interval_ms == 1000u64)
+    assert(c.disk_warn_pct == 85u64)
+    assert(c.hosts.len() == 2u64)
+    assert(c.hosts[0].id == "localbox")
+    assert(c.hosts[1].label == "Node 1")
+    assert(c.hosts[1].target == "ops@node1.lan")
+    assert(!c.hosts[1].allow_signals)
+}
+
+test "parse_toml clamps invalid interval and rejects bad host ids and targets" {
+    let txt = "interval_ms = 10\nhistory_len = 9999\n[[hosts]]\nid = \"bad;rm -rf\"\nkind = \"ssh\"\n[[hosts]]\nid = \"evil\"\nkind = \"ssh\"\ntarget = \"-oProxyCommand=id\"\n"
+    let c = parse_toml(txt)
+    assert(c.interval_ms == 250u64)
+    assert(c.history_len == 600u64)
+    // Falls back to generic single local default when no valid hosts parsed
+    assert(c.hosts.len() == 1u64)
+    assert(c.hosts[0].id == "local")
+}
+
+test "load reads hosts.toml alongside config.toml" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/evotop-test-cfg-hosts"
+        let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+        let p = evotop_paths.Paths {
+            home: dir.clone(),
+            config_dir: dir.clone(),
+            config_file: "${dir}/config.toml",
+            hosts_file: "${dir}/hosts.toml",
+            state_dir: dir.clone(),
+            log_file: "${dir}/evotop.log",
+            lock_file: "${dir}/evotop.lock",
+            runtime_dir: dir.clone(),
+            socket_path: "${dir}/evotop.sock",
+        }
+        let _ = try { std.sys.write_text(p.config_file, "interval_ms = 1500\n")?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.write_text(p.hosts_file, "[[hosts]]\nid = \"box1\"\nkind = \"local\"\n[[hosts]]\nid = \"box2\"\nkind = \"ssh\"\ntarget = \"ops@box2.lan\"\n")?; true } catch { std.sys.IoError { .. } => false }
+        let cfg = load(p)
+        assert(cfg.interval_ms == 1500u64)
+        assert(cfg.hosts.len() == 2u64)
+        assert(cfg.hosts[0].id == "box1")
+        assert(cfg.hosts[1].target == "ops@box2.lan")
+        let _ = try { std.sys.Fs.remove(p.config_file)?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Fs.remove(p.hosts_file)?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Fs.remove(dir)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}

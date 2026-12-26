@@ -1,7 +1,5 @@
 # Accent and UI colors
 accent = "#f2fcff"
-active_border_color = "#f2fcff"
-active_tab_background = "#6fb8e3"
 
 # Cursor colors
 cursor = "#f2fcff"

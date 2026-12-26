@@ -3,39 +3,75 @@
 
 set -euo pipefail
 
-ROOT="${EVOPLAYER_ROOT:-${HOME}/Projects/evoplayer}"
-EVOPLAYER_BIN="${EVOPLAYER_BIN:-${ROOT}/.build/evoplayer}"
+EVOSHELL_REPO="${EVOSHELL_REPO:-${HOME}/Projects/evoshell}"
+EVOPLAYER_REPO="${EVOPLAYER_REPO:-${HOME}/Projects/evoplayer}"
+DAEMON_BIN="${EVOPLAYER_BIN:-${EVOPLAYER_REPO}/.build/evoplayer}"
+TUI_BIN="${EVOPLAYER_TUI_BIN:-${HOME}/.local/lib/evoshell/libexec/evoplayer}"
 RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 SOCKET="${EVOPLAYER_SOCKET:-${RUNTIME}/evoplayer.sock}"
-DAEMON_LOG="${EVOPLAYER_DAEMON_LOG:-/tmp/evoplayer-daemon.log}"
+STATE_HOME="${XDG_STATE_HOME:-${HOME}/.local/state}"
+DAEMON_LOG="${EVOPLAYER_DAEMON_LOG:-${STATE_HOME}/evoplayer/daemon.log}"
 
-if [[ ! -x "$EVOPLAYER_BIN" ]] && [[ -x "${HOME}/.local/bin/evoplayer" ]]; then
-	EVOPLAYER_BIN="$(readlink -f "${HOME}/.local/bin/evoplayer")"
+if [[ ! -x "$DAEMON_BIN" ]] && [[ -x "${HOME}/.local/bin/evoplayer" ]]; then
+	DAEMON_BIN="$(readlink -f "${HOME}/.local/bin/evoplayer")"
+fi
+if [[ ! -x "$TUI_BIN" ]] && [[ -x "${EVOSHELL_REPO}/.build/evoplayer" ]]; then
+	TUI_BIN="${EVOSHELL_REPO}/.build/evoplayer"
 fi
 
 tui_pids() {
-	pgrep -f 'ghostty.*--class=evoplayer' 2>/dev/null || true
+	pgrep -f '^(/usr/bin/)?ghostty([[:space:]].*)?[[:space:]]--class=(evo\.player|evoplayer)([[:space:]]|$)' 2>/dev/null || true
 }
 
 daemon_ready() {
-	[[ -S "$SOCKET" ]] && pgrep -f '[e]voplayer serve' >/dev/null 2>&1
+	[[ -S "$SOCKET" ]] || return 1
+	python3 - "$SOCKET" <<'PY' >/dev/null 2>&1
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(0.5)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b'{"id":1,"method":"state.get","params":null}\n')
+    data = b""
+    while b"\n" not in data and len(data) < 65536:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    resp = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
+    sys.exit(0 if resp.get("ok") else 1)
+except Exception:
+    sys.exit(1)
+finally:
+    s.close()
+PY
 }
 
 start_daemon() {
 	if daemon_ready; then
 		return 0
 	fi
-	rm -f "$SOCKET"
-	if [[ ! -x "$EVOPLAYER_BIN" ]]; then
-		echo "evoplayer: missing ${EVOPLAYER_BIN}" >&2
+	if [[ ! -x "$DAEMON_BIN" ]]; then
+		echo "evoplayer: missing ${DAEMON_BIN}" >&2
 		return 1
 	fi
+	if [[ -S "$SOCKET" ]]; then
+		EVOPLAYER_SOCKET="$SOCKET" "$DAEMON_BIN" daemon stop >/dev/null 2>&1 || true
+		local w
+		for w in $(seq 30); do
+			[[ ! -S "$SOCKET" ]] && break
+			sleep 0.1
+		done
+	fi
+	local log_dir
+	log_dir="$(dirname "$DAEMON_LOG")"
+	mkdir -p -m 700 "$log_dir"
 	(
-		cd "$ROOT" 2>/dev/null || true
-		env -u EVOPLAYER_ROOT -u EVO_PLAYER_MUSIC_CACHE -u EVO_PLAYER_MUSIC_STATE \
+		cd "$EVOPLAYER_REPO" 2>/dev/null || true
+		env -u EVO_PLAYER_MUSIC_CACHE -u EVO_PLAYER_MUSIC_STATE \
 			EVOPLAYER_SOCKET="$SOCKET" \
-			EVOPLAYER_BIN="$EVOPLAYER_BIN" \
-			setsid "$EVOPLAYER_BIN" serve >>"$DAEMON_LOG" 2>&1 </dev/null &
+			EVOPLAYER_BIN="$DAEMON_BIN" \
+			setsid "$DAEMON_BIN" serve >>"$DAEMON_LOG" 2>&1 </dev/null &
 	)
 	local i
 	for i in $(seq 40); do
@@ -56,25 +92,37 @@ close_panel() {
 		found=1
 		kill "$pid" 2>/dev/null || true
 	done < <(tui_pids)
-	[[ "$found" -eq 1 ]]
+	if [[ "$found" -eq 0 ]]; then
+		return 1
+	fi
+	local i
+	for i in $(seq 40); do
+		[[ -z "$(tui_pids)" ]] && return 0
+		sleep 0.05
+	done
+	while IFS= read -r pid; do
+		[[ -n "$pid" ]] || continue
+		kill -KILL "$pid" 2>/dev/null || true
+	done < <(tui_pids)
+	return 0
 }
 
 open_panel() {
-	if [[ ! -x "$EVOPLAYER_BIN" ]]; then
-		echo "evoplayer: missing ${EVOPLAYER_BIN}" >&2
+	if [[ ! -x "$TUI_BIN" ]]; then
+		echo "evoplayer: missing ${TUI_BIN}" >&2
 		return 1
 	fi
 	start_daemon
 	(
-		cd "$ROOT" 2>/dev/null || true
-		env -u EVOPLAYER_ROOT -u EVO_PLAYER_MUSIC_CACHE -u EVO_PLAYER_MUSIC_STATE \
+		cd "$EVOSHELL_REPO" 2>/dev/null || true
+		env -u EVO_PLAYER_MUSIC_CACHE -u EVO_PLAYER_MUSIC_STATE \
 			EVOPLAYER_SOCKET="$SOCKET" \
-			EVOPLAYER_BIN="$EVOPLAYER_BIN" \
+			EVOPLAYER_BIN="$DAEMON_BIN" \
 			setsid /usr/bin/ghostty \
 			--gtk-single-instance=false \
-			--class=evoplayer \
+			--class=evo.player \
 			--title=Evoplayer \
-			-e "$EVOPLAYER_BIN" >/dev/null 2>&1 </dev/null &
+			-e "$TUI_BIN" >/dev/null 2>&1 </dev/null &
 	)
 }
 

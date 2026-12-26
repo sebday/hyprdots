@@ -1,13 +1,14 @@
 namespace sys
 
-test "DirWatcher watches a directory and drains events on file write" {
+test "DirWatcher watches a directory, drains events, and unwatches cleanly" {
     provide { std.sys.Host, SysHost } {
         let dir = "/tmp/evo-sys-watch-test"
         let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
         let w = DirWatcher.open()
         defer w.close()
         assert w.is_open()
-        assert w.watch_dir(dir)
+        let wd = w.watch_dir(dir)
+        assert wd >= 0
         let _ = w.drain()
 
         let path = "${dir}/ping.json"
@@ -16,7 +17,85 @@ test "DirWatcher watches a directory and drains events on file write" {
         let count = w.drain()
         assert count >= 1
         assert w.drain() == 0
+        w.unwatch(wd)
+        let _ = w.drain()
         let _ = try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+    }
+}
+
+test "WakeFd eventfd signal and drain roundtrip" {
+    provide { SysHost } {
+        let w = WakeFd.open()
+        assert w.is_open()
+        let sig = w.waker()
+        sig.signal()
+        w.signal()
+        let v = w.drain()
+        assert v == 2u64
+        let v2 = w.drain()
+        assert v2 == 0u64
+        w.close()
+    }
+}
+
+test "statvfs, stat_uid, arch, clk_tck, page_size, and send_signal guard" {
+    provide { std.sys.Host, SysHost } {
+        let st = statvfs("/")
+        assert st.ok && st.total_bytes > 0u64
+        assert stat_uid("/").is_some()
+        assert arch().len() > 0u64
+        assert clk_tck() > 0 && page_size() >= 4096
+        let (ok0, _) = send_signal(0, 15)
+        let (ok1, _) = send_signal(1, 15)
+        assert !ok0 && !ok1
+    }
+}
+
+test "ensure_private_dir and listen_unix_0600 refuse bare /tmp and accept private dir" {
+    provide { std.sys.Host, SysHost } {
+        let (tmp_ok, _) = ensure_private_dir("/tmp")
+        assert !tmp_ok
+        let (bad_fd, _) = listen_unix_0600("/tmp/evoshell-should-fail.sock", 8)
+        match move bad_fd {
+            .Some(f) => {
+                std.sys.Net.close_quiet(move f)
+                assert false
+            },
+            .None => {},
+        }
+
+        let dir = "/tmp/evoshell-sys-test-priv-dir"
+        let (ok, _) = ensure_private_dir(dir)
+        assert ok
+        let sock = "${dir}/test.sock"
+        let (l_opt, _) = listen_unix_0600(sock, 8)
+        let .Some(l) = move l_opt else { assert false; return }
+
+        let client: Option<std.os.Fd> = try {
+            Option.Some(std.sys.Unix.connect(sock)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        assert client is .Some(_)
+        let accepted: Option<std.os.Fd> = try {
+            Option.Some(std.sys.Unix.accept(l)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        match move accepted {
+            .Some(af) => {
+                assert check_peercred(af)
+                std.sys.Net.close_quiet(move af)
+            },
+            .None => assert false,
+        }
+        match move client {
+            .Some(cf) => std.sys.Net.close_quiet(move cf),
+            .None => {},
+        }
+        std.sys.Net.close_quiet(move l)
+        let _ = try { std.sys.Fs.remove(sock)?; true } catch { std.sys.IoError { .. } => false }
+        let _ = try { std.sys.Fs.remove(dir)?; true } catch { std.sys.IoError { .. } => false }
     }
 }
 

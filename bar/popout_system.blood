@@ -1,5 +1,9 @@
 namespace bar
 
+priv const CAL_ROW_H: f32 = 28.0
+priv const CAL_TODAY_W: f32 = 28.0
+priv const CAL_TODAY_H: f32 = 24.0
+
 priv fn draw_network_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
 
@@ -33,8 +37,8 @@ priv fn draw_network_popout(mut v: ui.View<Msg>, s: BarState) {
 priv fn draw_bluetooth_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
     let sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
-    let row_st = v.style(theme.row_card_style(pal, true, false))
-    let row_conn_st = v.style(theme.row_card_style(pal, true, true))
+    let row_st = v.style(theme.list_row_style(pal, true))
+    let row_conn_st = v.style(theme.selectable_row_style(pal, pal.mantle, true))
     let name_st = v.style(theme.body_style(pal, true))
     let conn_st = v.style(theme.text_style(pal.green, theme.TYPE_BODY, true))
     let dev_ico_st = v.style(theme.icon_style(pal.muted, theme.ICON_XS))
@@ -124,19 +128,19 @@ priv fn draw_display_popout(mut v: ui.View<Msg>, s: BarState) {
     let np_h = if np_h_raw < 5.0 { 5.0 } else if np_h_raw > 12.0 { 12.0 } else { np_h_raw }
     let np_w_raw = ref_h * 0.28
     let np_w = if np_w_raw < 16.0 { 16.0 } else if np_w_raw > 44.0 { 44.0 } else { np_w_raw }
-    let ws_pad_x = if ref_h > 140.0 { 7.0 } else { theme.SPACE_XS }
-    let ws_pad_y = if ref_h > 140.0 { theme.SPACE_XXS } else { 1.0 }
+    let ws_pad_x = if ref_h > 140.0 { theme.CARD_GAP } else { theme.SPACE_XS }
+    let ws_pad_y = if ref_h > 140.0 { theme.SPACE_XXS } else { theme.SPACE_1 }
 
     let mon_name_st = v.style(theme.text_style(pal.fg, name_pt, true))
     let ws_pill_st = v.style(ui.Style {
         pad: ui.Insets.xy(ws_pad_x, ws_pad_y),
         radius: theme.RADIUS_XS,
-        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.12)),
+        bg: .Some(theme.hover_bar_surface(pal.bg, pal)),
     })
     let ws_act_st = v.style(ui.Style {
         pad: ui.Insets.xy(ws_pad_x, ws_pad_y),
         radius: theme.RADIUS_XS,
-        bg: .Some(ui.Color.over_srgb(pal.bg, pal.accent, 0.20)),
+        bg: .Some(theme.active_surface(pal.bg, pal)),
         border_w: theme.BORDER_THIN,
         border: .Some(pal.accent),
     })
@@ -145,19 +149,19 @@ priv fn draw_display_popout(mut v: ui.View<Msg>, s: BarState) {
     let bar_strip_st = v.style(ui.Style { radius: theme.RADIUS_XS, bg: .Some(bar_col) })
     let edge_hit_st = v.style(ui.Style {
         radius: theme.RADIUS_XS,
-        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.06)),
-        hover_bg: .Some(ui.Color.with_alpha(bar_col, 0.45)),
+        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, theme.ALPHA_SURFACE_SUBTLE)),
+        hover_bg: .Some(ui.Color.with_alpha(bar_col, theme.ALPHA_SCRIM_BORDER)),
     })
     let notif_on_st = v.style(ui.Style { radius: theme.RADIUS_XS, bg: .Some(notif_col) })
     let notif_off_st = v.style(ui.Style {
         radius: theme.RADIUS_XS,
-        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.10)),
-        hover_bg: .Some(ui.Color.with_alpha(notif_col, 0.55)),
+        bg: .Some(theme.hover_surface(pal.bg, pal)),
+        hover_bg: .Some(ui.Color.with_alpha(notif_col, theme.ALPHA_SCRIM_BORDER)),
     })
     let mon_card_st = v.style(ui.Style {
         pad: ui.Insets.all(theme.SPACE_XS),
         radius: theme.RADIUS_SM,
-        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.04)),
+        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, theme.ALPHA_SURFACE_SUBTLE)),
         border_w: theme.BORDER_THIN,
         border: .Some(pal.divider),
         clip_children: true,
@@ -225,10 +229,10 @@ priv fn draw_display_popout(mut v: ui.View<Msg>, s: BarState) {
                                     }
                                 }
                             }
-                            v.col("mid", ui.Box { w: .Fill, h: .Fill, gap: theme.RADIUS_XS, align: .Center, justify: .Center }) { mut v =>
+                            v.col("mid", ui.Box { w: .Fill, h: .Fill, gap: theme.SPACE_3, align: .Center, justify: .Center }) { mut v =>
                                 v.text("mn", m.name.clone(), mon_name_st)
                                 if m.ws_ids.len() > 0u64 {
-                                    v.row("wsr", ui.Box { w: .Hug, h: .Hug, gap: theme.RADIUS_XS, align: .Center, justify: .Center }) { mut v =>
+                                    v.row("wsr", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_3, align: .Center, justify: .Center }) { mut v =>
                                         let wlim = if m.ws_ids.len() > 6u64 { 6u64 } else { m.ws_ids.len() }
                                         let wi: u64 = 0u64
                                         while wi < wlim {
@@ -307,16 +311,13 @@ priv fn draw_calendar_popout(mut v: ui.View<Msg>, s: BarState) {
     let yr_frac = if t.days_in_year > 0 { t.doy.to_f32() / t.days_in_year.to_f32() } else { 0.0 }
     let avail_bar = v.width() - (theme.PANEL_PAD * 2.0) - 82.0
     let bar_w = if avail_bar > 80.0 { avail_bar } else { 80.0 }
-    let fill_w = bar_w * (if yr_frac < 0.0 { 0.0 } else if yr_frac > 1.0 { 1.0 } else { yr_frac })
 
     let yr_lbl_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
     let yr_pct_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, true))
-    let track_bg_st = v.style(ui.Style { radius: theme.SPACE_XXS, bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.14)) })
-    let track_fg_st = v.style(ui.Style { radius: theme.SPACE_XXS, bg: .Some(pal.accent) })
     let mon_lbl_st = v.style(theme.text_style(pal.fg, theme.TYPE_SUB, true))
     let grid_frame = v.style(theme.fieldset_frame_style(pal, ui.Insets.all(theme.CARD_GAP), false))
     let wd_st = v.style(theme.text_style(pal.muted, theme.TYPE_BODY, true))
-    let wk_st = v.style(theme.text_style(ui.Color.over_srgb(pal.mantle, pal.muted, 0.65), theme.TYPE_BODY, false))
+    let wk_st = v.style(theme.text_style(ui.Color.over_srgb(pal.mantle, pal.muted, theme.ALPHA_SCRIM_BORDER), theme.TYPE_BODY, false))
     let day_in_st = v.style(theme.text_style(pal.fg, theme.TYPE_BODY, false))
     let day_out_st = v.style(theme.text_style(ui.Color.over_srgb(pal.mantle, pal.muted, 0.45), theme.TYPE_BODY, false))
     let today_pill_st = v.style(ui.Style { radius: theme.RADIUS_SM, bg: .Some(pal.accent) })
@@ -346,12 +347,7 @@ priv fn draw_calendar_popout(mut v: ui.View<Msg>, s: BarState) {
 
         v.row("yr_bar", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP, align: .Center }) { mut v =>
             v.text("y", "${t.year}", yr_lbl_st)
-            v.stack("tr", ui.Box { w: .Fill, h: .Fixed(theme.SPACE_XS) }) { mut v =>
-                v.rect("bg", ui.Box { style: track_bg_st, w: .Fill, h: .Fixed(theme.SPACE_XS) })
-                if fill_w > 1.0 {
-                    v.rect("fg", ui.Box { style: track_fg_st, w: .Fixed(fill_w), h: .Fixed(theme.SPACE_XS) })
-                }
-            }
+            theme.progress_bar<Msg>(mut v, "tr", yr_frac, bar_w, theme.SPACE_XS, pal.accent, pal)
             v.text("p", "${yr_pct}%", yr_pct_st)
         }
 
@@ -381,7 +377,7 @@ priv fn draw_calendar_popout(mut v: ui.View<Msg>, s: BarState) {
             let r: u64 = 0u64
             while r < weeks.len() {
                 let wk = weeks[r]
-                v.row_at("wr_", r, ui.Box { w: .Fill, h: .Fixed(theme.ICON_BTN_MD), gap: theme.SPACE_XXS, align: .Center }) { mut v =>
+                v.row_at("wr_", r, ui.Box { w: .Fill, h: .Fixed(CAL_ROW_H), gap: theme.SPACE_XXS, align: .Center }) { mut v =>
                     v.row("wn", ui.Box { w: .Fixed(26.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.text("n", "${wk.iso_week}", wk_st)
                     }
@@ -390,7 +386,7 @@ priv fn draw_calendar_popout(mut v: ui.View<Msg>, s: BarState) {
                         let cell = wk.days[c]
                         if cell.is_today {
                             v.row_at("cd_", c, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                                v.row("tp", ui.Box { style: today_pill_st, w: .Fixed(theme.ICON_BTN_MD), h: .Fixed(theme.ICON_BTN_SM), align: .Center, justify: .Center }) { mut v =>
+                                v.row("tp", ui.Box { style: today_pill_st, w: .Fixed(CAL_TODAY_W), h: .Fixed(CAL_TODAY_H), align: .Center, justify: .Center }) { mut v =>
                                     v.text("d", "${cell.day}", today_txt_st)
                                 }
                             }
@@ -540,10 +536,9 @@ priv fn draw_wifi_popout(mut v: ui.View<Msg>, s: BarState) {
     let w = s.wifi
     let ico = wifi_icon(w)
     let sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
-    let row_st = v.style(theme.row_card_style(pal, true, false))
+    let row_st = v.style(theme.list_row_style(pal, true))
     let name_st = v.style(theme.body_style(pal, true))
     let green_st = v.style(theme.text_style(pal.green, theme.TYPE_BODY, true))
-    let accent_st = v.style(theme.text_style(pal.accent, theme.TYPE_BODY, true))
 
     let hdr_sub = if !w.has_device {
         "No adapter"
@@ -587,7 +582,7 @@ priv fn draw_wifi_popout(mut v: ui.View<Msg>, s: BarState) {
                 v.row("ac_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
                     v.row("acl", ui.Box { w: .Hug, h: .Hug, gap: theme.CARD_GAP, align: .Center }) { mut v =>
                         v.text("ai", wifi_signal_icon(w.active_signal, false), v.style(theme.icon_style(pal.green, theme.ICON_SM)))
-                        v.col("at", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.col("at", ui.Box { w: .Hug, h: .Hug, gap: theme.SPACE_1 }) { mut v =>
                             v.text("an", theme.truncate_utf8(w.active_ssid, 18u64), name_st)
                             let sig_meta = if w.active_freq.len() > 0u64 {
                                 "${w.active_signal}% · ${w.active_freq}"
@@ -607,25 +602,11 @@ priv fn draw_wifi_popout(mut v: ui.View<Msg>, s: BarState) {
 
             if s.wifi_prompt_ssid.len() > 0u64 {
                 let g_pw = theme.open_fieldset<Msg>(mut v, "pw_fs", theme.ROW_GAP, false, pal)
-                let box_st = v.style(ui.Style {
-                    pad: ui.Insets.xy(theme.SPACE_MD, theme.SPACE_SM),
-                    radius: theme.RADIUS_SM,
-                    bg: .Some(pal.bg),
-                    border_w: theme.BORDER_THIN,
-                    border: .Some(pal.accent),
-                })
-                let cur_st = v.style(ui.Style { bg: .Some(pal.accent), radius: 1.0 })
-                v.row("pw_inp", ui.Box { style: box_st, w: .Fill, h: .Fixed(30.0), gap: 3.0, align: .Center }) { mut v =>
-                    if s.wifi_prompt_pass.len() > 0u64 {
-                        v.text("pm", mask_passphrase(s.wifi_prompt_pass), accent_st)
-                        v.rect("pc", ui.Box { style: cur_st, w: .Fixed(2.0), h: .Fixed(14.0) })
-                    } else {
-                        v.text("ph", "Type password, press Enter…", sub_st)
-                    }
-                }
+                let masked = if s.wifi_prompt_pass.len() > 0u64 { mask_passphrase(s.wifi_prompt_pass) } else { "" }
+                theme.text_input_box<Msg>(mut v, "pw_inp", "", masked, "Type password, press Enter…", "", 34.0, pal.accent, pal)
                 v.row("pw_act", ui.Box { w: .Fill, h: .Hug, gap: theme.CARD_GAP, justify: .End, align: .Center }) { mut v =>
                     theme.action_btn<Msg>(mut v, "pw_c", "Cancel", Msg.WifiCancelPrompt, pal)
-                    theme.action_btn<Msg>(mut v, "pw_ok", "Connect", Msg.WifiSubmitPassword, pal)
+                    theme.primary_btn<Msg>(mut v, "pw_ok", "Connect", Msg.WifiSubmitPassword, pal)
                 }
                 theme.close_fieldset<Msg>(mut v, move g_pw, "Connect to ${theme.truncate_utf8(s.wifi_prompt_ssid, 22u64)}", pal)
             }

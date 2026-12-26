@@ -6,12 +6,13 @@ pub const CANVAS_STORE_0: u32 = 1u32
 pub const CANVAS_STORE_1: u32 = 2u32
 pub const CANVAS_CF_REQUESTS: u32 = 4u32
 
-pub const SECTION_COUNT: u8 = 5u8
+pub const SECTION_COUNT: u8 = 6u8
 pub const SECTION_STORE_0: u8 = 0u8
 pub const SECTION_STORE_1: u8 = 1u8
-pub const SECTION_MONITOR: u8 = 2u8
-pub const SECTION_AI: u8 = 3u8
-pub const SECTION_CLOUDFLARE: u8 = 4u8
+pub const SECTION_APPS: u8 = 2u8
+pub const SECTION_SCRAPING: u8 = 3u8
+pub const SECTION_AI: u8 = 4u8
+pub const SECTION_CLOUDFLARE: u8 = 5u8
 pub const UNFOCUSED_STORE: u8 = 255u8
 
 // ---- Messages ----
@@ -34,145 +35,30 @@ pub enum Msg {
     Quit
 }
 
-// ---- Theme Bridge (Linear ui.Color -> 24-bit TrueColor tui.Color) ----
-
-@derive(Copy, Eq)
-pub struct DashPalette {
-    pub bg: tui.Color,
-    pub mantle: tui.Color,
-    pub surface: tui.Color,
-    pub fg: tui.Color,
-    pub muted: tui.Color,
-    pub accent: tui.Color,
-    pub urgent: tui.Color,
-    pub green: tui.Color,
-    pub blue: tui.Color,
-    pub yellow: tui.Color,
-    pub cyan: tui.Color,
-    pub magenta: tui.Color,
-    pub orange: tui.Color,
-    pub divider: tui.Color,
-    pub is_light: bool,
-}
-
-priv fn linear_to_srgb_u8(lin: f32) -> u8 {
-    let c = if lin <= 0.0 { 0.0 } else if lin >= 1.0 { 1.0 } else { lin }
-    let s = if c <= 0.0031308 {
-        c * 12.92
-    } else {
-        1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055
-    }
-    let clamped = if s <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { s }
-    let v = (clamped * 255.0 + 0.5).to_i64()
-    if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
-}
-
-pub fn ui_to_tui_color(c: ui.Color) -> tui.Color {
-    tui.Color.rgb(
-        linear_to_srgb_u8(c.r),
-        linear_to_srgb_u8(c.g),
-        linear_to_srgb_u8(c.b),
-    )
-}
-
-pub fn palette_from_theme(p: theme.Palette) -> DashPalette {
-    DashPalette {
-        bg: ui_to_tui_color(p.bg),
-        mantle: ui_to_tui_color(p.mantle),
-        surface: ui_to_tui_color(p.surface),
-        fg: ui_to_tui_color(p.fg),
-        muted: ui_to_tui_color(p.muted),
-        accent: ui_to_tui_color(p.accent),
-        urgent: ui_to_tui_color(p.urgent),
-        green: ui_to_tui_color(p.green),
-        blue: ui_to_tui_color(p.blue),
-        yellow: ui_to_tui_color(p.yellow),
-        cyan: ui_to_tui_color(p.cyan),
-        magenta: ui_to_tui_color(p.magenta),
-        orange: ui_to_tui_color(p.orange),
-        divider: ui_to_tui_color(p.divider),
-        is_light: theme.color_luma(p.bg) > 0.22,
-    }
-}
-
-pub fn default_dash_palette() -> DashPalette {
-    palette_from_theme(theme.default_palette())
-}
-
-pub fn palette_to_tui_theme(p: DashPalette) -> tui.Theme {
-    let mode = if p.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
-    tui.Theme {
-        sunken: p.mantle,
-        base: p.bg,
-        raised: p.surface,
-        overlay: p.surface,
-        selected: tui.Color.tint(p.surface, p.accent, 48u8),
-        text: tui.InkPen { foreground: p.fg, attributes: 0u16 },
-        title: tui.InkPen { foreground: p.fg, attributes: terminal.ATTR_BOLD.bits },
-        quiet: tui.InkPen { foreground: p.muted, attributes: 0u16 },
-        faint: tui.InkPen { foreground: p.divider, attributes: 0u16 },
-        accent: tui.InkPen { foreground: p.accent, attributes: terminal.ATTR_BOLD.bits },
-        link: tui.InkPen { foreground: p.blue, attributes: terminal.ATTR_UNDERLINE.bits },
-        ok: tui.InkPen { foreground: p.green, attributes: 0u16 },
-        warn: tui.InkPen { foreground: p.yellow, attributes: 0u16 },
-        danger: tui.InkPen { foreground: p.urgent, attributes: 0u16 },
-        border: p.divider,
-        border_focus: p.accent,
-        depth: terminal.ColorDepth.Truecolor,
-        mode,
-    }
-}
+// ---- Section Hues & Semantic Colors (backed by shared `evotui.TuiPalette`) ----
 
 @budget(max_heap_allocs: 0)
-pub fn store_accent(pal: DashPalette, index: u64) -> tui.Color {
-    let slot = index % 5u64
-    if slot == 0u64 { return pal.blue }
-    if slot == 1u64 { return pal.green }
-    if slot == 2u64 { return pal.cyan }
-    if slot == 3u64 { return pal.yellow }
-    pal.magenta
-}
-
-/// Refined btop-style per-section border color (muted pastel unfocused, bright lifted hue when focused).
-pub fn section_border_color(hue: tui.Color, focused: bool, pal: DashPalette) -> tui.Color {
-    if focused {
-        tui.Color.tint(hue, pal.fg, 44u8)
-    } else {
-        let base_border = tui.Color.tint(pal.bg, pal.fg, 58u8)
-        tui.Color.tint(base_border, hue, 184u8)
-    }
-}
-
-pub fn section_title_color(hue: tui.Color, focused: bool, pal: DashPalette) -> tui.Color {
-    if focused {
-        tui.Color.tint(hue, pal.fg, 48u8)
-    } else {
-        hue
-    }
-}
-
-@budget(max_heap_allocs: 0)
-pub fn apps_border_hue(pal: DashPalette) -> tui.Color {
+pub fn apps_border_hue(pal: evotui.TuiPalette) -> tui.Color {
     pal.yellow
 }
 
 @budget(max_heap_allocs: 0)
-pub fn scraping_border_hue(pal: DashPalette) -> tui.Color {
+pub fn scraping_border_hue(pal: evotui.TuiPalette) -> tui.Color {
     pal.cyan
 }
 
 @budget(max_heap_allocs: 0)
-pub fn ai_border_hue(pal: DashPalette) -> tui.Color {
+pub fn ai_border_hue(pal: evotui.TuiPalette) -> tui.Color {
     pal.magenta
 }
 
 @budget(max_heap_allocs: 0)
-pub fn cf_border_hue(pal: DashPalette) -> tui.Color {
+pub fn cf_border_hue(pal: evotui.TuiPalette) -> tui.Color {
     pal.orange
 }
 
 @budget(max_heap_allocs: 0)
-pub fn tone_color(tone: i8, pal: DashPalette) -> tui.Color {
+pub fn tone_color(tone: i8, pal: evotui.TuiPalette) -> tui.Color {
     if tone > 0i8 { return pal.green }
     if tone < 0i8 { return pal.urgent }
     pal.muted
@@ -265,7 +151,7 @@ pub struct DashTuiState {
     pub paths: config.Paths,
     pub cfg: config.ShopifyConfig,
     pub monitor_url: str,
-    pub pal: DashPalette,
+    pub pal: evotui.TuiPalette,
     pub shopify: ShopifySnapshot,
     pub monitor: MonitorSnapshot,
     pub cloudflare: CloudflareSnapshot,
@@ -1432,7 +1318,7 @@ priv fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
-pub fn empty_state(pal: DashPalette) -> DashTuiState {
+pub fn empty_state(pal: evotui.TuiPalette) -> DashTuiState {
     DashTuiState {
         paths: config.Paths {
             home: "",
@@ -1509,7 +1395,7 @@ pub fn empty_state(pal: DashPalette) -> DashTuiState {
 }
 
 pub fn load_cached_state(move p: config.Paths, move cfg: config.ShopifyConfig) -> DashTuiState needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let pal = palette_from_theme(theme.load_live_with_looks(p.theme_dir, p.state_dir, p.config_dir))
+    let pal = evotui.load_live_palette_dirs(p.theme_dir, p.state_dir)
     let mon_url = config.load_monitor_url()
     let shop_raw = read_optional(shopify_cache_path(p, cfg.api_url)) ?? ""
     let mon_raw = read_optional("${p.cache_dir}/shopify/bar/monitor-status.json") ?? ""
@@ -1550,7 +1436,7 @@ pub fn load_cached_state(move p: config.Paths, move cfg: config.ShopifyConfig) -
 }
 
 pub fn reload_theme(mut s: DashTuiState) -> bool needs { std.sys.Fs } {
-    let next = palette_from_theme(theme.load_live_with_looks(s.paths.theme_dir, s.paths.state_dir, s.paths.config_dir))
+    let next = evotui.load_live_palette_dirs(s.paths.theme_dir, s.paths.state_dir)
     if next != s.pal {
         s.pal = next
         return true
@@ -1712,8 +1598,9 @@ pub fn focused_section_url(s: DashTuiState) -> str {
             },
         },
         2u8 => if mon_base.len() > 0u64 { "${mon_base}/apps" } else { "" },
-        3u8 => "https://gemini.google.com/u/1/usage",
-        4u8 => cf_dash_url(s.cloudflare.account_id, "home"),
+        3u8 => if mon_base.len() > 0u64 { "${mon_base}/scraping" } else { "" },
+        4u8 => "https://gemini.google.com/u/1/usage",
+        5u8 => cf_dash_url(s.cloudflare.account_id, "home"),
         _ => "",
     }
 }

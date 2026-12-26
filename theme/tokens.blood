@@ -19,12 +19,13 @@ pub const TYPE_KPI_SM: f32 = 21.33 // 16pt — compact KPI stat figures
 pub const TYPE_KPI: f32 = 24.0     // 18pt — primary KPI figures & Now Playing title
 
 // Spacing scale (px) — strictly monotonic
+pub const SPACE_1: f32 = 1.0
 pub const SPACE_XXS: f32 = 2.0
+pub const SPACE_3: f32 = 3.0
 pub const SPACE_XS: f32 = 4.0
 pub const SPACE_SM: f32 = 6.0
 pub const SPACE_MD: f32 = 10.0
 pub const SPACE_LG: f32 = 14.0
-pub const SPACE_XL: f32 = 18.0
 
 // Layout rhythm
 pub const PANEL_PAD: f32 = SPACE_LG
@@ -32,7 +33,9 @@ pub const SECTION_GAP: f32 = SPACE_MD
 pub const CARD_GAP: f32 = 8.0
 pub const ROW_GAP: f32 = SPACE_SM
 
-// Radii & border widths (px)
+// Radii & border widths (px) — strictly monotonic
+pub const RADIUS_HAIRLINE: f32 = 1.0
+pub const RADIUS_XXS: f32 = 2.0
 pub const RADIUS_XS: f32 = 3.0
 pub const RADIUS_SM: f32 = 6.0
 pub const RADIUS_MD: f32 = 8.0
@@ -41,6 +44,17 @@ pub const RADIUS_PILL: f32 = 18.0
 pub const RADIUS_FULL: f32 = 999.0
 pub const BORDER_THIN: f32 = 1.0
 pub const BORDER_PANEL: f32 = 1.5
+pub const BORDER_FOCUS: f32 = 2.0
+pub const BORDER_DRAG: f32 = 2.5
+
+// Semantic surface/state blend alphas
+pub const ALPHA_SURFACE_SUBTLE: f32 = 0.06
+pub const ALPHA_HOVER: f32 = 0.08
+pub const ALPHA_HOVER_BAR: f32 = 0.12
+pub const ALPHA_ACTIVE: f32 = 0.22
+pub const ALPHA_PRESSED: f32 = 0.30
+pub const ALPHA_TRACK: f32 = 0.16
+pub const ALPHA_SCRIM_BORDER: f32 = 0.65
 
 // Icon glyph scale (pt) and icon-button box sizes (px)
 pub const ICON_XS: f32 = 12.0
@@ -55,7 +69,6 @@ pub const ICON_BTN_LG: f32 = 34.0
 // Standard component dimensions (px)
 pub const BAR_HEIGHT: f32 = 28.0
 pub const BAR_HEIGHT_WIN: f32 = 42.0
-pub const POPOUT_MARGIN: i32 = 34
 pub const STAT_BOX_H: f32 = 76.0
 pub const COMPACT_STAT_H: f32 = 70.0
 pub const HEADER_ICON_PT: f32 = 30.0
@@ -63,6 +76,34 @@ pub const HEADER_ICON_BOX: f32 = 36.0
 pub const HEADER_BADGE_H: f32 = 38.0
 pub const POPOUT_W_MD: f32 = 360.0
 pub const POPOUT_W_LG: f32 = 440.0
+
+// ---- Semantic Surface & State Color Helpers ----
+
+@budget(max_heap_allocs: 0)
+pub fn hover_surface(base: ui.Color, p: Palette) -> ui.Color {
+    ui.Color.over_srgb(base, p.fg, ALPHA_HOVER)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn hover_bar_surface(base: ui.Color, p: Palette) -> ui.Color {
+    ui.Color.over_srgb(base, p.fg, ALPHA_HOVER_BAR)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn active_surface(base: ui.Color, p: Palette) -> ui.Color {
+    ui.Color.over_srgb(base, p.accent, ALPHA_ACTIVE)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn pressed_surface(base: ui.Color, p: Palette) -> ui.Color {
+    ui.Color.over_srgb(base, p.accent, ALPHA_PRESSED)
+}
+
+/// Canonical `(top_alpha, bottom_alpha)` pair for GPU area chart gradients.
+@budget(max_heap_allocs: 0)
+pub fn chart_area_alphas() -> (f32, f32) {
+    (0.30, 0.04)
+}
 
 // ---- Font Registration ----
 
@@ -106,18 +147,6 @@ pub fn load_font_family() -> str needs { std.sys.Env, std.sys.Fs } {
         .None => {},
     }
     ""
-}
-
-/// Returns `(regular_spec, bold_spec)` for `Runner.font` / `Window.font`.
-/// Uses the bundled CaskaydiaMono TTF paths for the default face, or the configured
-/// Fontconfig family name (e.g. `"Inter"`) for custom user fonts.
-pub fn resolve_font_specs() -> (str, str) needs { std.sys.Env, std.sys.Fs } {
-    let fam = load_font_family()
-    if fam.len() > 0u64 && fam != "CaskaydiaMono Nerd Font" {
-        (fam.clone(), fam)
-    } else {
-        (FONT_REGULAR_PATH, FONT_BOLD_PATH)
-    }
 }
 
 /// Registers `FACE_REGULAR`, `FACE_BOLD`, and `FACE_ICON` on any `ui.Window` using `family`
@@ -174,7 +203,7 @@ pub fn kpi_unit_style(col: ui.Color) -> ui.Style {
 
 pub fn icon_style(col: ui.Color, size_pt: f32) -> ui.Style {
     ui.Style {
-        pad: ui.Insets.xy(2.0, 0.0),
+        pad: ui.Insets.xy(SPACE_XXS, 0.0),
         color: .Some(col),
         font: ui.Font { face: FACE_ICON, size_pt },
         text_align: .Some(.Center),
@@ -203,16 +232,21 @@ pub fn truncate_utf8(s: str, max_chars: u64) -> str {
 
 // ---- Surface & Component Style Constructors ----
 
-/// Floating popout panel container matching `hypr-looks.json` (`active_opacity` + `corner_radius`).
-pub fn popout_card_style(p: Palette) -> ui.Style {
+/// Canonical floating overlay card shell (`Power`, `Dock`, `OSD`, `Notifications`, `Polkit`, `Clipboard`, `Runner`, `Menu`).
+pub fn overlay_card_style(p: Palette, border_col: ui.Color) -> ui.Style {
     ui.Style {
         pad: ui.Insets.all(PANEL_PAD),
         radius: p.corner_radius,
         bg: .Some(ui.Color.with_alpha(p.bg, p.active_opacity)),
         border_w: BORDER_PANEL,
-        border: .Some(p.accent),
+        border: .Some(border_col),
         clip_children: true,
     }
+}
+
+/// Floating popout panel container matching `hypr-looks.json` (`active_opacity` + `corner_radius`).
+pub fn popout_card_style(p: Palette) -> ui.Style {
+    overlay_card_style(p, p.accent)
 }
 
 /// Inner frame style for FieldsetBox containers (uses `p.mantle`, matching dashboard chart cards).
@@ -221,7 +255,7 @@ pub fn fieldset_frame_style(p: Palette, pad: ui.Insets, clickable: bool) -> ui.S
         pad,
         radius: RADIUS_MD,
         bg: .Some(p.mantle),
-        hover_bg: if clickable { .Some(ui.Color.over_srgb(p.mantle, p.fg, 0.06)) } else { .None },
+        hover_bg: if clickable { .Some(ui.Color.over_srgb(p.mantle, p.fg, ALPHA_SURFACE_SUBTLE)) } else { .None },
         border_w: BORDER_THIN,
         border: .Some(p.divider),
         clip_children: true,
@@ -256,7 +290,19 @@ pub fn list_row_style(p: Palette, clickable: bool) -> ui.Style {
     ui.Style {
         pad: ui.Insets.xy(SPACE_SM, 5.0),
         radius: RADIUS_SM,
-        hover_bg: if clickable { .Some(ui.Color.over_srgb(p.mantle, p.fg, 0.08)) } else { .None },
+        hover_bg: if clickable { .Some(hover_surface(p.mantle, p)) } else { .None },
+        pressed_bg: if clickable { .Some(pressed_surface(p.mantle, p)) } else { .None },
+    }
+}
+
+/// Borderless selectable list row with canonical active / hover / pressed surface states.
+pub fn selectable_row_style(p: Palette, base: ui.Color, selected: bool) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(SPACE_MD, SPACE_SM),
+        radius: RADIUS_SM,
+        bg: if selected { .Some(active_surface(base, p)) } else { .None },
+        hover_bg: .Some(if selected { active_surface(base, p) } else { hover_surface(base, p) }),
+        pressed_bg: .Some(pressed_surface(base, p)),
     }
 }
 
@@ -266,7 +312,8 @@ pub fn row_card_style(p: Palette, clickable: bool, active: bool) -> ui.Style {
         pad: ui.Insets.xy(SPACE_MD, SPACE_SM),
         radius: RADIUS_SM,
         bg: .Some(if active { ui.Color.over_srgb(p.mantle, p.accent, 0.14) } else { p.mantle }),
-        hover_bg: if clickable { .Some(ui.Color.over_srgb(p.mantle, p.fg, 0.07)) } else { .None },
+        hover_bg: if clickable { .Some(hover_surface(p.mantle, p)) } else { .None },
+        pressed_bg: if clickable { .Some(pressed_surface(p.mantle, p)) } else { .None },
         border_w: BORDER_THIN,
         border: .Some(if active { p.accent } else { p.divider }),
     }
@@ -275,7 +322,7 @@ pub fn row_card_style(p: Palette, clickable: bool, active: bool) -> ui.Style {
 /// Compact pill badge (status tags, counts, dirty-repo chips).
 pub fn pill_style(p: Palette, tint: ui.Color, alpha: f32) -> ui.Style {
     ui.Style {
-        pad: ui.Insets.xy(8.0, 2.0),
+        pad: ui.Insets.xy(CARD_GAP, SPACE_XXS),
         radius: RADIUS_LG,
         bg: .Some(ui.Color.over_srgb(p.bg, tint, alpha)),
     }
@@ -303,22 +350,60 @@ pub fn tab_btn_style(p: Palette, active: bool) -> ui.Style {
     ui.Style {
         pad: ui.Insets.xy(SPACE_MD, SPACE_XS),
         radius: RADIUS_SM,
-        bg: .Some(if active { ui.Color.over_srgb(p.bg, p.accent, 0.18) } else { ui.Color.over_srgb(p.bg, p.fg, 0.06) }),
-        hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.22)),
+        bg: .Some(if active { ui.Color.over_srgb(p.bg, p.accent, 0.18) } else { ui.Color.over_srgb(p.bg, p.fg, ALPHA_SURFACE_SUBTLE) }),
+        hover_bg: .Some(active_surface(p.bg, p)),
+        pressed_bg: .Some(pressed_surface(p.bg, p)),
         border_w: BORDER_THIN,
         border: .Some(if active { p.accent } else { p.divider }),
     }
 }
 
-/// Interactive button inside popout panels.
+/// Interactive secondary button inside popout panels and overlays.
 pub fn action_btn_style(p: Palette) -> ui.Style {
     ui.Style {
         pad: ui.Insets.xy(SPACE_MD, SPACE_XS),
         radius: RADIUS_SM,
-        bg: .Some(ui.Color.over_srgb(p.bg, p.fg, 0.07)),
-        hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.22)),
+        bg: .Some(ui.Color.over_srgb(p.bg, p.fg, ALPHA_SURFACE_SUBTLE)),
+        hover_bg: .Some(active_surface(p.bg, p)),
+        pressed_bg: .Some(pressed_surface(p.bg, p)),
         border_w: BORDER_THIN,
         border: .Some(p.divider),
+    }
+}
+
+/// Primary accent-filled button style (e.g. Polkit `"Authorize"`, Wi-Fi `"Connect"`).
+pub fn primary_btn_style(p: Palette) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(SPACE_MD, SPACE_XS),
+        radius: RADIUS_SM,
+        bg: .Some(p.accent),
+        hover_bg: .Some(ui.Color.over_srgb(p.accent, p.fg, ALPHA_HOVER_BAR)),
+        pressed_bg: .Some(ui.Color.over_srgb(p.accent, p.bg, ALPHA_ACTIVE)),
+        border_w: BORDER_THIN,
+        border: .Some(p.accent),
+    }
+}
+
+/// Canonical top-bar pill style (identical horizontal padding active/inactive — zero jitter).
+pub fn bar_pill_style(p: Palette, active: bool, window_mode: bool) -> ui.Style {
+    let py: f32 = if window_mode { SPACE_XS } else { SPACE_XXS }
+    ui.Style {
+        pad: ui.Insets.xy(CARD_GAP, py),
+        radius: RADIUS_SM,
+        bg: .Some(if active { active_surface(p.bg, p) } else { ui.Color.over_srgb(p.bg, p.fg, ALPHA_SURFACE_SUBTLE) }),
+        hover_bg: .Some(if active { pressed_surface(p.bg, p) } else { hover_bar_surface(p.bg, p) }),
+        pressed_bg: .Some(pressed_surface(p.bg, p)),
+    }
+}
+
+/// Canonical top-bar tray icon button style.
+pub fn bar_tray_btn_style(p: Palette, active: bool) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(SPACE_XXS, SPACE_1),
+        radius: RADIUS_SM,
+        bg: if active { .Some(active_surface(p.bg, p)) } else { .None },
+        hover_bg: .Some(if active { pressed_surface(p.bg, p) } else { hover_bar_surface(p.bg, p) }),
+        pressed_bg: .Some(pressed_surface(p.bg, p)),
     }
 }
 
@@ -337,10 +422,10 @@ pub fn kpi_with_unit<M>(
 ) {
     let val_st = v.style(kpi_value_style(col))
     let unit_st = v.style(kpi_unit_style(col))
-    let icon_st = v.style(ui.Style { color: .Some(col), font: ui.Font { face: FACE_ICON, size_pt: 22.0 } })
+    let icon_st = v.style(ui.Style { color: .Some(col), font: ui.Font { face: FACE_ICON, size_pt: TYPE_KPI_SM } })
     v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: .End }) { mut v =>
         if icon.len() > 0u64 {
-            v.row("icw", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 5.0, bottom: 2.0, specified: true } }) { mut v =>
+            v.row("icw", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 5.0, bottom: SPACE_XXS, specified: true } }) { mut v =>
                 v.text("ic", icon, icon_st)
             }
         }
@@ -401,13 +486,99 @@ pub fn fieldset_stat_std<M>(
     fieldset_stat<M>(mut v, key, label, value, val_col, STAT_BOX_H, TYPE_KPI, pal)
 }
 
-/// Renders a canonical text action button inside popout panels.
+/// Renders a canonical secondary text action button inside popout panels and overlays.
 pub fn action_btn<M>(mut v: ui.View<M>, key: str, label: str, move msg: M, pal: Palette) {
     let btn_st = v.style(action_btn_style(pal))
     let txt_st = v.style(body_style(pal, true))
     v.row(key, ui.Box { style: btn_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
         v.on_click(move msg)
         v.text("t", label, txt_st)
+    }
+}
+
+/// Renders a canonical primary accent-filled button with WCAG-checked `on_fill` ink.
+pub fn primary_btn<M>(mut v: ui.View<M>, key: str, label: str, move msg: M, pal: Palette) {
+    let btn_st = v.style(primary_btn_style(pal))
+    let txt_st = v.style(text_style(on_fill(pal.accent, pal), TYPE_BODY, true))
+    v.row(key, ui.Box { style: btn_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.text("t", label, txt_st)
+    }
+}
+
+/// Renders a canonical vertical accent text-input cursor bar.
+pub fn input_cursor<M>(mut v: ui.View<M>, key: str, h: f32, pal: Palette) {
+    let cur_st = v.style(ui.Style { bg: .Some(pal.accent), radius: RADIUS_HAIRLINE })
+    v.rect(key, ui.Box { style: cur_st, w: .Fixed(SPACE_XXS), h: .Fixed(h) })
+}
+
+/// Renders a canonical themed text/password input box (used by Wi-Fi, Polkit, Clipboard, Runner).
+pub fn text_input_box<M>(
+    mut v: ui.View<M>,
+    key: str,
+    icon: str,
+    text: str,
+    placeholder: str,
+    error: str,
+    height: f32,
+    border_col: ui.Color,
+    pal: Palette,
+) {
+    let box_st = v.style(ui.Style {
+        pad: ui.Insets.xy(SPACE_MD, CARD_GAP),
+        radius: RADIUS_MD,
+        bg: .Some(pal.mantle),
+        border_w: BORDER_PANEL,
+        border: .Some(border_col),
+        clip_children: true,
+    })
+    let txt_pt = if height >= 38.0 { TYPE_UI } else { TYPE_SUB }
+    let cur_h = if height >= 38.0 { 18.0 } else { 14.0 }
+    let txt_st = v.style(text_style(pal.fg, txt_pt, true))
+    let ph_st = v.style(muted_style(pal, txt_pt))
+    let err_st = v.style(text_style(pal.urgent, TYPE_BODY, true))
+    v.row(key, ui.Box { style: box_st, w: .Fill, h: .Fixed(height), gap: CARD_GAP, align: .Center }) { mut v =>
+        if icon.len() > 0u64 {
+            v.text("ic", icon, v.style(icon_style(pal.muted, txt_pt)))
+        }
+        if text.len() > 0u64 {
+            v.text("val", text, txt_st)
+            input_cursor<M>(mut v, "cur", cur_h, pal)
+        } else if error.len() > 0u64 {
+            v.text("err", error, err_st)
+        } else {
+            v.text("ph", placeholder, ph_st)
+        }
+    }
+}
+
+/// Renders a canonical horizontal progress bar with `ALPHA_TRACK` background and `fill_col` fill.
+pub fn progress_bar<M>(
+    mut v: ui.View<M>,
+    key: str,
+    ratio: f32,
+    width: f32,
+    height: f32,
+    fill_col: ui.Color,
+    pal: Palette,
+) {
+    let safe_w = if width > 4.0 { width } else { 4.0 }
+    let clamped = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+    let fill_w = safe_w * clamped
+    let rad = if height <= 4.0 { RADIUS_XXS } else { RADIUS_XS }
+    let tr_st = v.style(ui.Style {
+        radius: rad,
+        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, ALPHA_TRACK)),
+        clip_children: true,
+    })
+    let fl_st = v.style(ui.Style {
+        radius: rad,
+        bg: .Some(fill_col),
+    })
+    v.row(key, ui.Box { style: tr_st, w: .Fixed(safe_w), h: .Fixed(height) }) { mut v =>
+        if fill_w > 0.5 {
+            v.rect("fl", ui.Box { style: fl_st, w: .Fixed(fill_w), h: .Fill })
+        }
     }
 }
 
@@ -439,7 +610,7 @@ pub fn pill<M>(
     compact: bool,
     pal: Palette,
 ) {
-    let st = v.style(if compact { compact_pill_style(pal, tint, 0.16) } else { pill_style(pal, tint, 0.16) })
+    let st = v.style(if compact { compact_pill_style(pal, tint, ALPHA_TRACK) } else { pill_style(pal, tint, ALPHA_TRACK) })
     let txt = v.style(text_style(tint, TYPE_BODY, true))
     v.row(key, ui.Box { style: st, w: .Hug, h: .Hug }) { mut v =>
         v.text("t", label, txt)
@@ -459,14 +630,14 @@ pub fn tab_btn<M>(mut v: ui.View<M>, key: str, label: str, active: bool, move ms
 /// Renders a canonical `44x24` ON/OFF toggle pill switch (shared by Bluetooth and Settings).
 pub fn toggle_switch<M>(mut v: ui.View<M>, key: str, on: bool, move msg: M, pal: Palette) {
     let track_bg = if on { pal.green } else { ui.Color.over_srgb(pal.bg, pal.fg, 0.18) }
-    let knob_bg = if on { pal.bg } else { pal.fg }
+    let knob_bg = if on { on_fill(pal.green, pal) } else { pal.fg }
     let track_st = v.style(ui.Style {
-        pad: ui.Insets.all(3.0),
-        radius: 12.0,
+        pad: ui.Insets.all(SPACE_3),
+        radius: RADIUS_FULL,
         bg: .Some(track_bg),
-        hover_bg: .Some(ui.Color.over_srgb(track_bg, pal.fg, 0.10)),
+        hover_bg: .Some(ui.Color.over_srgb(track_bg, pal.fg, ALPHA_HOVER_BAR)),
     })
-    let knob_st = v.style(ui.Style { radius: 9.0, bg: .Some(knob_bg) })
+    let knob_st = v.style(ui.Style { radius: RADIUS_FULL, bg: .Some(knob_bg) })
     let just: ui.Justify = if on { .End } else { .Start }
     v.row(key, ui.Box { style: track_st, w: .Fixed(44.0), h: .Fixed(24.0), align: .Center, justify: just }) { mut v =>
         v.on_click(move msg)
@@ -524,7 +695,7 @@ pub fn fieldset_stat_unit<M>(
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
         v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: fieldset_wrap_pad() }) { mut v =>
             v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                v.row("vu", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .End }) { mut v =>
+                v.row("vu", ui.Box { w: .Hug, h: .Hug, gap: SPACE_XS, align: .End }) { mut v =>
                     v.text("v", value, val_st)
                     v.row("uw", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.5, specified: true } }) { mut v =>
                         v.text("u", unit, unit_st)
@@ -556,7 +727,7 @@ pub fn fieldset_stat_sub<M>(
     let sub_st = v.style(muted_style(pal, TYPE_BODY))
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
         v.col("fwrap", ui.Box { w: .Fill, h: .Fill, pad: fieldset_wrap_pad() }) { mut v =>
-            v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
+            v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, gap: SPACE_XXS, align: .Center, justify: .Center }) { mut v =>
                 match move click_msg {
                     .Some(m) => { v.on_click(move m) },
                     .None => {},
@@ -587,7 +758,7 @@ pub fn panel_header_left<M>(
         v.row("icb", ui.Box { w: .Fixed(HEADER_ICON_BOX), h: .Fixed(HEADER_ICON_BOX), align: .Center, justify: .Center }) { mut v =>
             v.text_box("ic", icon, .Fill, .Hug, icon_st)
         }
-        v.col("ht", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+        v.col("ht", ui.Box { w: .Hug, h: .Hug, gap: SPACE_1 }) { mut v =>
             v.text("t", title, title_st)
             if subtitle.len() > 0u64 {
                 v.text("s", subtitle, sub_st)
@@ -605,11 +776,11 @@ pub fn panel_header_badge<M>(
     pal: Palette,
 ) {
     let badge_st = v.style(ui.Style {
-        pad: ui.Insets.xy(11.0, 4.0),
-        radius: 19.0,
+        pad: ui.Insets.xy(11.0, SPACE_XS),
+        radius: RADIUS_FULL,
         bg: .Some(ui.Color.over_srgb(pal.bg, tint, 0.14)),
     })
-    let badge_txt = v.style(text_style(tint, 17.0, true))
+    let badge_txt = v.style(text_style(tint, TYPE_TERM, true))
     v.row(key, ui.Box { style: badge_st, w: .Hug, h: .Fixed(HEADER_BADGE_H), align: .Center, justify: .Center }) { mut v =>
         v.text("cnt", value, badge_txt)
     }
@@ -629,7 +800,7 @@ pub fn slider<M>(
 ) {
     let safe_w = if width > 40.0 { width } else { 40.0 }
     let thumb_sz: f32 = 16.0
-    let track_h: f32 = 6.0
+    let track_h: f32 = SPACE_SM
     let hit_h: f32 = 24.0
     let span_v = if max_v > min_v { (max_v - min_v).to_f32() } else { 1.0 }
     let clamped_v = if value < min_v { min_v } else if value > max_v { max_v } else { value }
@@ -639,18 +810,18 @@ pub fn slider<M>(
     let fill_w = if ratio > 0.0 { thumb_x + thumb_sz * 0.5 } else { 0.0 }
 
     let track_st = v.style(ui.Style {
-        radius: 3.0,
-        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.16)),
+        radius: RADIUS_XS,
+        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, ALPHA_TRACK)),
         clip_children: true,
     })
     let fill_st = v.style(ui.Style {
-        radius: 3.0,
+        radius: RADIUS_XS,
         bg: .Some(fill_col),
     })
     let thumb_st = v.style(ui.Style {
-        radius: 8.0,
+        radius: RADIUS_MD,
         bg: .Some(pal.fg),
-        border_w: 1.5,
+        border_w: BORDER_PANEL,
         border: .Some(fill_col),
     })
     let hit_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })

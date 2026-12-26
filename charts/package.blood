@@ -2,6 +2,7 @@ Package {
     name: "charts"
     version: "0.1.0"
     deps: [
+        Dep { name: "theme", source: .Path { path: "../theme" } }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
     test_deps: [Dep { name: "verify", source: .Blood }]

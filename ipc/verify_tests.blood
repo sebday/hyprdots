@@ -1,0 +1,187 @@
+namespace ipc
+
+priv fn clean_ascii_line(raw: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b >= 32u8 && b <= 126u8 && b != '\n' && b != '\r' {
+            out.push(b)
+        }
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+test "take_line consumes malformed UTF-8 frame without wedging subsequent lines" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("ab")
+    buf.push_byte(0xffu8)
+    buf.push_byte(0xfeu8)
+    buf.push_byte('\n')
+    buf.push_str("{\"event\":\"state\"}\n")
+    let bad_at: u64 = try {
+        let _ = take_line(mut buf)?
+        999u64
+    } catch {
+        std.Malformed { at } => at,
+    }
+    assert bad_at == 2u64
+    let next = take_line(mut buf)? ?? ""
+    assert next == "{\"event\":\"state\"}"
+    assert buf.len() == 0u64
+}
+
+test "response_protocol_version defaults legacy v1 responses and reads explicit version" {
+    let legacy_data = std.json.object()
+    legacy_data.push("pong", std.json.Value.Bool(true))
+    let legacy_resp = Response { id: 1, ok: true, code: "", error: "", data: legacy_data.finish() }
+    assert response_protocol_version(legacy_resp) == 1u64
+    assert response_protocol_version(legacy_resp) != PROTOCOL_VERSION
+
+    let cur_data = std.json.object()
+    cur_data.push("pong", std.json.Value.Bool(true))
+    cur_data.push("protocol_version", std.json.Value.from_u64(PROTOCOL_VERSION))
+    let cur_resp = Response { id: 1, ok: true, code: "", error: "", data: cur_data.finish() }
+    assert response_protocol_version(cur_resp) == PROTOCOL_VERSION
+}
+
+test "property: take_line reassembles exact lines across arbitrary chunk splits" {
+    verify.property(.{ name: "ipc_take_line_framing", seed: 201u64, trials: 150u64 }) { mut t =>
+        let count = t.uint_span(1u64, 8u64)
+        let expected: Vec<str> = []
+        let wire = std.bytes.Bytes.new()
+        for _i in 0u64..count {
+            let body = clean_ascii_line(t.ascii(24u64))
+            expected.push(body.clone())
+            wire.push_str(body)
+            wire.push_str("\n")
+        }
+        let buf = std.bytes.Bytes.new()
+        let got: Vec<str> = []
+        let at: u64 = 0u64
+        let ok = true
+        loop {
+            if !ok || at >= wire.len() { break }
+            let rem = wire.len() - at
+            let step = t.uint_span(1u64, if rem < 12u64 { rem } else { 12u64 })
+            buf.push_bytes(wire.view_of()[at..at + step])
+            at += step
+            loop {
+                let maybe: Option<str> = try {
+                    take_line(mut buf)?
+                } catch {
+                    std.Malformed { .. } => {
+                        ok = false
+                        .None
+                    },
+                }
+                match maybe {
+                    .Some(line) => got.push(line),
+                    .None => break,
+                }
+            }
+        }
+        if !ok || buf.len() != 0u64 || got.len() != expected.len() {
+            false
+        } else {
+            let same = true
+            for i in 0u64..expected.len() {
+                if got[i] != expected[i] {
+                    same = false
+                    break
+                }
+            }
+            same
+        }
+    }
+}
+
+test "property: encode_request and parse_request round-trip arbitrary ids and methods" {
+    verify.property(.{ name: "ipc_request_roundtrip", seed: 202u64, trials: 150u64 }) { mut t =>
+        let id = t.int_span(-1000000, 1000000)
+        let raw_method = clean_ascii_line(t.ascii(20u64))
+        let method = if raw_method.len() == 0u64 { "state.get" } else { raw_method }
+        let msg = clean_ascii_line(t.ascii(24u64))
+        let params = std.json.object()
+        params.push("k", std.json.Value.Str(msg.clone()))
+        let line = encode_request(id, method, params.finish())
+        match parse_request(line) {
+            .Some(req) => {
+                let got_k = match req.params.get_view("k") {
+                    .Some(v) => v.as_str() ?? "",
+                    .None => "",
+                }
+                req.id == id && req.method == method && got_k == msg
+            },
+            .None => false,
+        }
+    }
+}
+
+test "property: coalesce_events keeps latest viz, state, and job frames" {
+    verify.property(.{ name: "ipc_stream_coalesce", seed: 204u64, trials: 120u64 }) { mut t =>
+        let n = t.uint_span(1u64, 16u64)
+        let lines: Vec<str> = []
+        let want_state: i64 = -1
+        let want_viz: i64 = -1
+        let want_job: i64 = -1
+        let want_count: u64 = 0u64
+        for i in 0u64..n {
+            let kind = t.pick(5u64)
+            let seq = i.to_i64() + 1
+            if kind == 0u64 {
+                lines.push("{\"event\":\"state\",\"data\":{\"seq\":${seq}}}")
+                want_state = seq
+                want_count += 1u64
+            } else if kind == 1u64 {
+                lines.push("{\"event\":\"viz\",\"data\":{\"seq\":${seq}}}")
+                want_viz = seq
+                want_count += 1u64
+            } else if kind == 2u64 {
+                lines.push("{\"event\":\"job\",\"data\":{\"seq\":${seq}}}")
+                want_job = seq
+                want_count += 1u64
+            } else if kind == 3u64 {
+                lines.push("{\"id\":${seq},\"ok\":true}")
+            } else {
+                lines.push("not json at all")
+            }
+        }
+        let batch = coalesce_events(lines)
+        let st_ok = match batch.state {
+            .Some(v) => want_state >= 0 && field_i64(v, "seq", -2) == want_state,
+            .None => want_state < 0,
+        }
+        let vz_ok = match batch.viz {
+            .Some(v) => want_viz >= 0 && field_i64(v, "seq", -2) == want_viz,
+            .None => want_viz < 0,
+        }
+        let jb_ok = match batch.job {
+            .Some(v) => want_job >= 0 && field_i64(v, "seq", -2) == want_job,
+            .None => want_job < 0,
+        }
+        !batch.disconnected && batch.count == want_count && st_ok && vz_ok && jb_ok
+    }
+}
+
+test "Stream.drain clears buffer and disconnects on oversized unterminated line" {
+    provide { std.sys.Host } {
+        let (a, b) = std.sys.Unix.pair_nonblocking()?
+        defer std.sys.Net.close_quiet(move b)
+        let big = std.bytes.Bytes.with_capacity(MAX_LINE_BYTES)
+        let chunk = std.bytes.Bytes.with_capacity(4096u64)
+        for _ in 0u64..4096u64 {
+            chunk.push_byte('a')
+        }
+        loop {
+            if big.len() >= MAX_LINE_BYTES {
+                break
+            }
+            big.push_bytes(chunk.view_of())
+        }
+        let s = stream_for_test(move a, move big)
+        let (after, batch) = Stream.drain(move s)
+        assert batch.disconnected
+        assert !Stream.is_connected(after)
+        Stream.close(move after)
+    }
+}

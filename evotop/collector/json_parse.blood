@@ -1,0 +1,332 @@
+namespace evotop_collector
+
+pub enum RemoteMessage {
+    Sample { sample: evotop_model.HostSample }
+    Ack { req_id: u64, ok: bool, error: str }
+    Ignore
+}
+
+priv fn j_str(obj: std.json.Value, key: str, fb: str) -> str {
+    match obj.get_view(key) {
+        .Some(v) => v.as_str() ?? fb,
+        .None => fb,
+    }
+}
+
+priv fn j_f64(obj: std.json.Value, key: str, fb: f64) -> f64 {
+    match obj.get_view(key) {
+        .Some(v) => v.as_f64() ?? fb,
+        .None => fb,
+    }
+}
+
+priv fn j_opt_f64(obj: std.json.Value, key: str) -> Option<f64> {
+    match obj.get_view(key) {
+        .Some(v) => v.as_f64(),
+        .None => .None,
+    }
+}
+
+priv fn j_i64(obj: std.json.Value, key: str, fb: i64) -> i64 {
+    match obj.get_view(key) {
+        .Some(v) => match v.as_i64() {
+            .Some(n) => n,
+            .None => match v.as_f64() {
+                .Some(f) => f.to_i64(),
+                .None => fb,
+            },
+        },
+        .None => fb,
+    }
+}
+
+priv fn j_u64(obj: std.json.Value, key: str, fb: u64) -> u64 {
+    let n = j_i64(obj, key, fb.to_i64())
+    if n < 0 { 0u64 } else { n.to_u64() }
+}
+
+priv fn j_bool(obj: std.json.Value, key: str, fb: bool) -> bool {
+    match obj.get_view(key) {
+        .Some(v) => v.as_bool() ?? fb,
+        .None => fb,
+    }
+}
+
+pub fn parse_remote_line(line: str, fallback_host: str) -> RemoteMessage {
+    let trimmed = line.trim()
+    if !trimmed.starts_with("{") {
+        return RemoteMessage.Ignore
+    }
+    let root = try {
+        std.json.Value.parse(trimmed)?
+    } catch {
+        std.json.Bad { .. } => return RemoteMessage.Ignore,
+    }
+    let typ = j_str(root, "t", "")
+    if typ == "ack" {
+        let req_id = j_u64(root, "id", 0u64)
+        let ok = j_bool(root, "ok", false)
+        let err = j_str(root, "err", "")
+        return RemoteMessage.Ack { req_id, ok, error: err }
+    }
+    if typ != "sample" {
+        return RemoteMessage.Ignore
+    }
+
+    let hostname = j_str(root, "host", fallback_host)
+    let arch = j_str(root, "arch", "")
+    let cpu_model = j_str(root, "cpu_model", "")
+    let uptime_sec = j_u64(root, "uptime", 0u64)
+    let load1 = j_f64(root, "l1", 0.0)
+    let load5 = j_f64(root, "l5", 0.0)
+    let load15 = j_f64(root, "l15", 0.0)
+    let total_procs = j_u64(root, "nprocs", 0u64).to_u32()
+    let ts_ms = j_i64(root, "ts_ms", 0)
+
+    let cpu = evotop_model.CpuSample.empty()
+    match root.get_view("cpu") {
+        .Some(co) => {
+            cpu.total_pct = evotop_model.clamp_pct(j_f64(co, "total", 0.0))
+            cpu.user_pct = evotop_model.clamp_pct(j_f64(co, "user", 0.0))
+            cpu.sys_pct = evotop_model.clamp_pct(j_f64(co, "sys", 0.0))
+            cpu.iowait_pct = evotop_model.clamp_pct(j_f64(co, "iowait", 0.0))
+            cpu.freq_mhz = j_f64(co, "freq_mhz", 0.0)
+            cpu.pkg_temp_c = j_opt_f64(co, "temp_c")
+            cpu.watts = j_opt_f64(co, "watts")
+            match co.get_view("cores") {
+                .Some(arr) => match arr {
+                    .List { items } => {
+                        let i: u64 = 0u64
+                        while i < items.len() {
+                            let item = items[i]
+                            cpu.cores.push(evotop_model.CoreSample {
+                                id: j_u64(item, "id", i).to_u32(),
+                                pct: evotop_model.clamp_pct(j_f64(item, "pct", 0.0)),
+                                temp_c: j_opt_f64(item, "temp_c"),
+                            })
+                            i += 1u64
+                        }
+                    },
+                    _ => {},
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+
+    let gpu: Option<evotop_model.GpuSample> = match root.get_view("gpu") {
+        .Some(go) => match go.get_view("busy") {
+            .Some(_) => .Some(evotop_model.GpuSample {
+                name: j_str(go, "name", "GPU"),
+                busy_pct: evotop_model.clamp_pct(j_f64(go, "busy", 0.0)),
+                vram_used_bytes: j_u64(go, "vram_used", 0u64),
+                vram_total_bytes: j_u64(go, "vram_total", 0u64),
+                temp_c: j_opt_f64(go, "temp_c"),
+                watts: j_opt_f64(go, "watts"),
+            }),
+            .None => .None,
+        },
+        .None => .None,
+    }
+
+    let mem = evotop_model.MemSample.empty()
+    match root.get_view("mem") {
+        .Some(mo) => {
+            mem.total_bytes = j_u64(mo, "total", 0u64)
+            mem.used_bytes = j_u64(mo, "used", 0u64)
+            mem.available_bytes = j_u64(mo, "avail", 0u64)
+            mem.cached_bytes = j_u64(mo, "cached", 0u64)
+            mem.free_bytes = j_u64(mo, "free", 0u64)
+            mem.swap_total_bytes = j_u64(mo, "swap_total", 0u64)
+            mem.swap_used_bytes = j_u64(mo, "swap_used", 0u64)
+        },
+        .None => {},
+    }
+
+    let disks: Vec<evotop_model.DiskSample> = []
+    match root.get_view("disks") {
+        .Some(arr) => match arr {
+            .List { items } => {
+                let i: u64 = 0u64
+                while i < items.len() {
+                    let d = items[i]
+                    disks.push(evotop_model.DiskSample {
+                        mount: j_str(d, "mount", "/"),
+                        label: j_str(d, "label", "root"),
+                        fs_type: j_str(d, "fs", ""),
+                        fsid: j_u64(d, "fsid", 0u64),
+                        total_bytes: j_u64(d, "total", 0u64),
+                        used_bytes: j_u64(d, "used", 0u64),
+                        avail_bytes: j_u64(d, "avail", 0u64),
+                        read_bps: j_f64(d, "r_bps", 0.0),
+                        write_bps: j_f64(d, "w_bps", 0.0),
+                        io_pct: evotop_model.clamp_pct(j_f64(d, "io_pct", 0.0)),
+                    })
+                    i += 1u64
+                }
+            },
+            _ => {},
+        },
+        .None => {},
+    }
+
+    let nets: Vec<evotop_model.NetSample> = []
+    match root.get_view("nets") {
+        .Some(arr) => match arr {
+            .List { items } => {
+                let i: u64 = 0u64
+                while i < items.len() {
+                    let n = items[i]
+                    nets.push(evotop_model.NetSample {
+                        iface: j_str(n, "iface", ""),
+                        rx_bps: j_f64(n, "rx_bps", 0.0),
+                        tx_bps: j_f64(n, "tx_bps", 0.0),
+                        rx_total_bytes: j_u64(n, "rx_tot", 0u64),
+                        tx_total_bytes: j_u64(n, "tx_tot", 0u64),
+                        is_up: j_bool(n, "up", true),
+                    })
+                    i += 1u64
+                }
+            },
+            _ => {},
+        },
+        .None => {},
+    }
+
+    let procs: Vec<evotop_model.ProcRow> = []
+    match root.get_view("procs") {
+        .Some(arr) => match arr {
+            .List { items } => {
+                let i: u64 = 0u64
+                while i < items.len() {
+                    let p = items[i]
+                    procs.push(evotop_model.ProcRow {
+                        pid: j_i64(p, "pid", 0).to_i32(),
+                        ppid: j_i64(p, "ppid", 0).to_i32(),
+                        user: j_str(p, "user", ""),
+                        name: j_str(p, "name", ""),
+                        cmd: j_str(p, "cmd", ""),
+                        state: j_str(p, "st", "S"),
+                        cpu_pct: j_f64(p, "cpu", 0.0),
+                        mem_bytes: j_u64(p, "mem", 0u64),
+                        mem_pct: evotop_model.clamp_pct(j_f64(p, "mem_pct", 0.0)),
+                        threads: j_i64(p, "thr", 1).to_i32(),
+                        nice: j_i64(p, "ni", 0).to_i32(),
+                        elapsed_sec: j_u64(p, "elap", 0u64),
+                        io_read_bytes: j_u64(p, "io_r", 0u64),
+                        io_write_bytes: j_u64(p, "io_w", 0u64),
+                        io_bps: j_f64(p, "io_bps", 0.0),
+                    })
+                    i += 1u64
+                }
+            },
+            _ => {},
+        },
+        .None => {},
+    }
+
+    RemoteMessage.Sample {
+        sample: evotop_model.HostSample {
+            hostname,
+            arch,
+            cpu_model,
+            uptime_sec,
+            load1,
+            load5,
+            load15,
+            cpu,
+            gpu,
+            mem,
+            disks,
+            nets,
+            procs,
+            total_procs,
+            ts_ms,
+        },
+    }
+}
+
+pub fn sample_to_json(s: evotop_model.HostSample) -> std.json.Value {
+    let o = std.json.object()
+    o.push("hostname", std.json.Value.Str(s.hostname.clone()))
+    o.push("arch", std.json.Value.Str(s.arch.clone()))
+    o.push("cpu_model", std.json.Value.Str(s.cpu_model.clone()))
+    o.push("uptime_sec", std.json.Value.from_u64(s.uptime_sec))
+    o.push("load1", std.json.Value.from_f64(s.load1))
+    o.push("load5", std.json.Value.from_f64(s.load5))
+    o.push("load15", std.json.Value.from_f64(s.load15))
+
+    let cpu_o = std.json.object()
+    cpu_o.push("total_pct", std.json.Value.from_f64(s.cpu.total_pct))
+    cpu_o.push("user_pct", std.json.Value.from_f64(s.cpu.user_pct))
+    cpu_o.push("sys_pct", std.json.Value.from_f64(s.cpu.sys_pct))
+    cpu_o.push("freq_mhz", std.json.Value.from_f64(s.cpu.freq_mhz))
+    match s.cpu.pkg_temp_c {
+        .Some(t) => cpu_o.push("temp_c", std.json.Value.from_f64(t)),
+        .None => cpu_o.push("temp_c", std.json.Value.Null),
+    }
+    match s.cpu.watts {
+        .Some(w) => cpu_o.push("watts", std.json.Value.from_f64(w)),
+        .None => cpu_o.push("watts", std.json.Value.Null),
+    }
+    cpu_o.push("core_count", std.json.Value.from_u64(s.cpu.cores.len()))
+    o.push("cpu", cpu_o.finish())
+
+    match s.gpu {
+        .Some(g) => {
+            let go = std.json.object()
+            go.push("name", std.json.Value.Str(g.name.clone()))
+            go.push("busy_pct", std.json.Value.from_f64(g.busy_pct))
+            go.push("vram_used_bytes", std.json.Value.from_u64(g.vram_used_bytes))
+            go.push("vram_total_bytes", std.json.Value.from_u64(g.vram_total_bytes))
+            match g.temp_c {
+                .Some(t) => go.push("temp_c", std.json.Value.from_f64(t)),
+                .None => go.push("temp_c", std.json.Value.Null),
+            }
+            match g.watts {
+                .Some(w) => go.push("watts", std.json.Value.from_f64(w)),
+                .None => go.push("watts", std.json.Value.Null),
+            }
+            o.push("gpu", go.finish())
+        },
+        .None => o.push("gpu", std.json.Value.Null),
+    }
+
+    let mem_o = std.json.object()
+    mem_o.push("total_bytes", std.json.Value.from_u64(s.mem.total_bytes))
+    mem_o.push("used_bytes", std.json.Value.from_u64(s.mem.used_bytes))
+    mem_o.push("used_pct", std.json.Value.from_f64(s.mem.used_pct()))
+    mem_o.push("avail_bytes", std.json.Value.from_u64(s.mem.available_bytes))
+    o.push("mem", mem_o.finish())
+
+    let d_arr: Vec<std.json.Value> = []
+    let di: u64 = 0u64
+    while di < s.disks.len() {
+        let d = s.disks[di]
+        let dj = std.json.object()
+        dj.push("mount", std.json.Value.Str(d.mount.clone()))
+        dj.push("label", std.json.Value.Str(d.label.clone()))
+        dj.push("used_pct", std.json.Value.from_f64(d.used_pct()))
+        dj.push("total_bytes", std.json.Value.from_u64(d.total_bytes))
+        dj.push("avail_bytes", std.json.Value.from_u64(d.avail_bytes))
+        d_arr.push(dj.finish())
+        di += 1u64
+    }
+    o.push("disks", std.json.Value.List { items: d_arr.items })
+
+    o.push("proc_count", std.json.Value.from_u64(s.procs.len()))
+    o.push("total_procs", std.json.Value.from_u64(s.total_procs.to_u64()))
+    o.finish()
+}
+
+pub fn ring_to_json(rb: evotop_model.RingBuf) -> std.json.Value {
+    let n = rb.len()
+    let arr: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(n)
+    let i: u64 = 0u64
+    while i < n {
+        arr.push(std.json.Value.from_f64(rb.get(i)))
+        i += 1u64
+    }
+    std.json.Value.List { items: arr.items }
+}

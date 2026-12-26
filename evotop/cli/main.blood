@@ -1,0 +1,401 @@
+namespace evotop
+
+priv fn write_stdout(s: str) needs { std.sys.Stdio } {
+    let b: [u8] = s
+    let _ = try { std.sys.Stdio.write_out(b)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn spawn_detached(program: str, args: Vec<str>) needs { std.sys.Process } {
+    let cmd = std.sys.command("bash")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "setsid \"$@\" >/dev/null 2>&1 </dev/null &")
+    std.sys.arg(mut cmd, "_")
+    std.sys.arg(mut cmd, program)
+    let i: u64 = 0u64
+    while i < args.len() {
+        std.sys.arg(mut cmd, args[i])
+        i += 1u64
+    }
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Null
+    cmd.timeout_ns = 3000000000u64
+    let _ = try {
+        let _ = std.sys.run_bytes(cmd, 1024u64)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn ensure_daemon(p: evotop_paths.Paths) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    match ipc.ping_version(p.socket_path) {
+        .Some(v) => {
+            if v == ipc.PROTOCOL_VERSION {
+                return true
+            }
+            // Running daemon speaks an incompatible wire schema — stop it cleanly before starting ours.
+            let _ = try {
+                let _ = ipc.call_timeout(p.socket_path, 1, "daemon.stop", std.json.Value.Null, 1500u64)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+                std.Malformed { .. } => false,
+                ipc.ProtocolError { .. } => false,
+            }
+            let stop_tries: u32 = 0u32
+            while stop_tries < 30u32 && ipc.ping_version(p.socket_path).is_some() {
+                let _ = try { std.tasks.sleep(std.time.millis(100))?; true } catch { std.tasks.Cancelled { .. } => false }
+                stop_tries += 1u32
+            }
+        },
+        .None => {},
+    }
+    let self_bin = try {
+        std.sys.Process.self_path()?
+    } catch {
+        std.sys.IoError { .. } => "evotop",
+    }
+    spawn_detached(self_bin, ["serve"])
+    let tries: u32 = 0u32
+    while tries < 40u32 {
+        let _ = try { std.tasks.sleep(std.time.millis(100))?; true } catch { std.tasks.Cancelled { .. } => false }
+        if ipc.ping(p.socket_path) {
+            return true
+        }
+        tries += 1u32
+    }
+    false
+}
+
+priv fn run_check_hosts(cfg: evotop_config.AppConfig) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, sys.SysHost } {
+    let all_ok = true
+    let i: u64 = 0u64
+    while i < cfg.hosts.len() {
+        let h = cfg.hosts[i]
+        if h.kind == evotop_config.HostKind.Local {
+            let lc = evotop_collector.LocalCollector.new(h.label)
+            let _ = try { std.tasks.sleep(std.time.millis(200))?; true } catch { std.tasks.Cancelled { .. } => false }
+            let sample = lc.sample()
+            let gpu_s = match sample.gpu { .Some(g) => " gpu=${evotop_model.format_pct_int(g.busy_pct)}", .None => "" }
+            write_stdout("[OK]   ${h.label} (local, ${sample.arch}, ${sample.cpu.cores.len()} cores, cpu=${evotop_model.format_pct_int(sample.cpu.total_pct)}, mem=${evotop_model.format_bytes_iec(sample.mem.total_bytes)}, procs=${sample.procs.len()}${gpu_s})\n")
+        } else {
+            let (ok, sample, err) = evotop_collector.fetch_ssh_once(h)
+            if ok {
+                write_stdout("[OK]   ${h.label} (ssh:${h.target}, ${sample.arch}, ${sample.cpu.cores.len()} cores, cpu=${evotop_model.format_pct_int(sample.cpu.total_pct)}, mem=${evotop_model.format_bytes_iec(sample.mem.total_bytes)}, procs=${sample.procs.len()})\n")
+            } else {
+                all_ok = false
+                write_stdout("[FAIL] ${h.label} (ssh:${h.target}): ${err}\n")
+            }
+        }
+        i += 1u64
+    }
+    if all_ok { 0u8 } else { 1u8 }
+}
+
+priv fn print_daemon_status(data: std.json.Value, as_json: bool) needs { std.sys.Stdio } {
+    if as_json {
+        write_stdout("${data.encode()}\n")
+        return
+    }
+    match data.get_view("hosts") {
+        .Some(arr) => match arr {
+            .List { items } => {
+                let i: u64 = 0u64
+                while i < items.len() {
+                    let h = items[i]
+                    let lbl = match h.get_view("cfg") {
+                        .Some(c) => match c.get_view("label") { .Some(v) => v.as_str() ?? "host", .None => "host" },
+                        .None => "host",
+                    }
+                    let st = match h.get_view("status") { .Some(v) => v.as_str() ?? "offline", .None => "offline" }
+                    if st == "online" {
+                        match h.get_view("sample") {
+                            .Some(smp) => {
+                                let cpu_pct = match smp.get_view("cpu") {
+                                    .Some(co) => match co.get_view("total_pct") { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 },
+                                    .None => 0.0,
+                                }
+                                let temp_opt: Option<f64> = match smp.get_view("cpu") {
+                                    .Some(co) => match co.get_view("pkg_temp_c") { .Some(v) => v.as_f64(), .None => .None },
+                                    .None => .None,
+                                }
+                                let mem_pct = match smp.get_view("mem") {
+                                    .Some(mo) => {
+                                        let tot = match mo.get_view("total_bytes") { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                                        let used = match mo.get_view("used_bytes") { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                                        if tot > 0 { (used.to_f64() / tot.to_f64()) * 100.0 } else { 0.0 }
+                                    },
+                                    .None => 0.0,
+                                }
+                                let nprocs = match smp.get_view("total_procs") { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                                let up = match smp.get_view("uptime_sec") { .Some(v) => (v.as_i64() ?? 0).to_u64(), .None => 0u64 }
+                                let ts = evotop_model.format_temp_opt(temp_opt)
+                                write_stdout("${lbl}: cpu=${evotop_model.format_pct_int(cpu_pct)} ${ts} mem=${evotop_model.format_pct_int(mem_pct)} procs=${nprocs} ${evotop_model.format_uptime(up)}\n")
+                            },
+                            .None => write_stdout("${lbl}: online\n"),
+                        }
+                    } else {
+                        let err = match h.get_view("error") { .Some(v) => v.as_str() ?? "", .None => "" }
+                        if err.len() > 0u64 {
+                            write_stdout("${lbl}: ${st} (${err})\n")
+                        } else {
+                            write_stdout("${lbl}: ${st}\n")
+                        }
+                    }
+                    i += 1u64
+                }
+            },
+            _ => {},
+        },
+        .None => {},
+    }
+}
+
+priv fn run_status(p: evotop_paths.Paths, cfg: evotop_config.AppConfig, as_json: bool) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, sys.SysHost } {
+    // Fast path: query running headless daemon in <5ms
+    let live: Option<std.json.Value> = try {
+        let resp = ipc.call(p.socket_path, 1, "state.get", std.json.Value.Null)?
+        if resp.ok { Option.Some(resp.data) } else { Option.None }
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+        std.Malformed { .. } => Option.None,
+        ipc.ProtocolError { .. } => Option.None,
+    }
+    match move live {
+        .Some(data) => {
+            print_daemon_status(data, as_json)
+            return 0u8
+        },
+        .None => {},
+    }
+
+    // Fallback: direct one-shot collection when daemon isn't running
+    let arr: Vec<std.json.Value> = []
+    let i: u64 = 0u64
+    while i < cfg.hosts.len() {
+        let h = cfg.hosts[i]
+        let (ok, sample, err) = if h.kind == evotop_config.HostKind.Local {
+            let lc = evotop_collector.LocalCollector.new(h.label)
+            let _ = try { std.tasks.sleep(std.time.millis(200))?; true } catch { std.tasks.Cancelled { .. } => false }
+            let s = lc.sample()
+            (true, s, "")
+        } else {
+            evotop_collector.fetch_ssh_once(h)
+        }
+        if as_json {
+            let ho = std.json.object()
+            ho.push("id", std.json.Value.Str(h.id.clone()))
+            ho.push("label", std.json.Value.Str(h.label.clone()))
+            ho.push("ok", std.json.Value.Bool(ok))
+            ho.push("error", std.json.Value.Str(err.clone()))
+            ho.push("sample", evotop_collector.sample_to_json(sample))
+            arr.push(ho.finish())
+        } else if ok {
+            let t_s = evotop_model.format_temp_opt(sample.cpu.pkg_temp_c)
+            write_stdout("${h.label}: cpu=${evotop_model.format_pct_int(sample.cpu.total_pct)} ${t_s} mem=${evotop_model.format_pct_int(sample.mem.used_pct())} procs=${sample.procs.len()} ${evotop_model.format_uptime(sample.uptime_sec)}\n")
+        } else {
+            write_stdout("${h.label}: OFFLINE (${err})\n")
+        }
+        i += 1u64
+    }
+    if as_json {
+        let root = std.json.object()
+        root.push("hosts", std.json.Value.List { items: arr.items })
+        write_stdout("${root.finish().encode()}\n")
+    }
+    0u8
+}
+
+priv fn parse_i64_arg(s: str, fb: i64) -> i64 {
+    try {
+        std.num.parse_i64(s.trim())?
+    } catch {
+        std.Malformed { .. } => fb,
+        std.Overflow { .. } => fb,
+    }
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    write_stdout("evotop — headless multi-host telemetry daemon, CLI, and terminal UI\n\nUsage:\n  evotop                           Start daemon if needed and open the terminal UI\n  evotop tui                       Start daemon if needed and run terminal TUI\n  evotop serve                     Run foreground daemon on $$XDG_RUNTIME_DIR/evotop.sock\n  evotop ping                      Exit 0 if daemon is reachable on socket, 1 otherwise\n  evotop start | stop | restart    Manage background daemon\n  evotop status [--json]           Multi-host telemetry summary (fast via daemon)\n  evotop check-hosts               Verify local sensors and remote SSH hosts\n  evotop signal <host> <pid> [sig] Send signal (default 15) via daemon\n  evotop nice <host> <pid> <prio>  Set nice priority (-20..19) via daemon\n  evotop interval <ms>             Change daemon sampling interval\n  evotop reconnect [host]          Reconnect remote SSH stream(s)\n")
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        sys.SysHost,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        let p = evotop_paths.load()
+        let cfg = evotop_config.load(p)
+        let args = std.os.args()
+
+        if args.len() == 0u64 {
+            let _ = ensure_daemon(p)
+            return provide {
+                terminal.HostSys,
+                terminal.TermWakeCtlSys,
+                terminal.TermWakeSys,
+                std.os.Libc,
+                std.os.ExitCleanup,
+            } {
+                evotop_tui.run_tui()
+            }
+        }
+
+        let cmd = args[0]
+        if cmd == "tui" {
+            let _ = ensure_daemon(p)
+            return provide {
+                terminal.HostSys,
+                terminal.TermWakeCtlSys,
+                terminal.TermWakeSys,
+                std.os.Libc,
+                std.os.ExitCleanup,
+            } {
+                evotop_tui.run_tui()
+            }
+        }
+        if cmd == "serve" {
+            return evotop_daemon.serve(p, cfg)
+        }
+        if cmd == "ping" {
+            return if ipc.ping(p.socket_path) { 0u8 } else { 1u8 }
+        }
+        if cmd == "start" {
+            if ensure_daemon(p) {
+                write_stdout("evotop daemon running (${p.socket_path})\n")
+                return 0u8
+            }
+            std.sys.Stdio.eprintln("evotop: daemon failed to start")
+            return 1u8
+        }
+        if cmd == "stop" {
+            let ok = try {
+                let r = ipc.call(p.socket_path, 1, "daemon.stop", std.json.Value.Null)?
+                r.ok
+            } catch {
+                std.sys.IoError { .. } => false,
+                std.Malformed { .. } => false,
+                ipc.ProtocolError { .. } => false,
+            }
+            if ok {
+                write_stdout("evotop daemon stopped\n")
+                return 0u8
+            }
+            write_stdout("evotop daemon not running\n")
+            return 0u8
+        }
+        if cmd == "restart" {
+            let _ = try {
+                let _ = ipc.call(p.socket_path, 1, "daemon.stop", std.json.Value.Null)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+                std.Malformed { .. } => false,
+                ipc.ProtocolError { .. } => false,
+            }
+            let wait_tries: u32 = 0u32
+            while wait_tries < 30u32 && ipc.ping(p.socket_path) {
+                let _ = try { std.tasks.sleep(std.time.millis(100))?; true } catch { std.tasks.Cancelled { .. } => false }
+                wait_tries += 1u32
+            }
+            if ensure_daemon(p) {
+                write_stdout("evotop daemon restarted\n")
+                return 0u8
+            }
+            return 1u8
+        }
+        if cmd == "check-hosts" {
+            return run_check_hosts(cfg)
+        }
+        if cmd == "status" {
+            let as_json = args.len() > 1u64 && args[1] == "--json"
+            return run_status(p, cfg, as_json)
+        }
+        if cmd == "signal" {
+            if args.len() < 3u64 {
+                std.sys.Stdio.eprintln("usage: evotop signal <host> <pid> [sig]")
+                return 1u8
+            }
+            let host = args[1]
+            let pid = parse_i64_arg(args[2], 0)
+            let sig = if args.len() >= 4u64 { parse_i64_arg(args[3], 15) } else { 15 }
+            let params = std.json.object()
+            params.push("host", std.json.Value.Str(host.clone()))
+            params.push("pid", std.json.Value.from_i64(pid))
+            params.push("sig", std.json.Value.from_i64(sig))
+            params.push("wait", std.json.Value.Bool(true))
+            let ok = try {
+                let r = ipc.call_timeout(p.socket_path, 1, "proc.signal", params.finish(), 5000u64)?
+                if !r.ok { std.sys.Stdio.eprintln("error: ${r.error}") }
+                r.ok
+            } catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("evotop: daemon not running or timed out"); false },
+                std.Malformed { .. } => { std.sys.Stdio.eprintln("evotop: malformed daemon response"); false },
+                ipc.ProtocolError { .. } => { std.sys.Stdio.eprintln("evotop: protocol error"); false },
+            }
+            return if ok { 0u8 } else { 1u8 }
+        }
+        if cmd == "nice" {
+            if args.len() < 4u64 {
+                std.sys.Stdio.eprintln("usage: evotop nice <host> <pid> <prio>")
+                return 1u8
+            }
+            let params = std.json.object()
+            params.push("host", std.json.Value.Str(args[1].clone()))
+            params.push("pid", std.json.Value.from_i64(parse_i64_arg(args[2], 0)))
+            params.push("prio", std.json.Value.from_i64(parse_i64_arg(args[3], 0)))
+            params.push("wait", std.json.Value.Bool(true))
+            let ok = try {
+                let r = ipc.call_timeout(p.socket_path, 1, "proc.nice", params.finish(), 5000u64)?
+                if !r.ok { std.sys.Stdio.eprintln("error: ${r.error}") }
+                r.ok
+            } catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("evotop: daemon not running or timed out"); false },
+                std.Malformed { .. } => { std.sys.Stdio.eprintln("evotop: malformed daemon response"); false },
+                ipc.ProtocolError { .. } => { std.sys.Stdio.eprintln("evotop: protocol error"); false },
+            }
+            return if ok { 0u8 } else { 1u8 }
+        }
+        if cmd == "interval" {
+            if args.len() < 2u64 {
+                std.sys.Stdio.eprintln("usage: evotop interval <ms>")
+                return 1u8
+            }
+            let params = std.json.object()
+            params.push("ms", std.json.Value.from_i64(parse_i64_arg(args[1], 2000)))
+            let ok = try {
+                let r = ipc.call(p.socket_path, 1, "config.interval", params.finish())?
+                r.ok
+            } catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("evotop: daemon not running"); false },
+                std.Malformed { .. } => { std.sys.Stdio.eprintln("evotop: malformed daemon response"); false },
+                ipc.ProtocolError { .. } => { std.sys.Stdio.eprintln("evotop: protocol error"); false },
+            }
+            return if ok { 0u8 } else { 1u8 }
+        }
+        if cmd == "reconnect" {
+            let params = std.json.object()
+            if args.len() >= 2u64 {
+                params.push("host", std.json.Value.Str(args[1].clone()))
+            }
+            let ok = try {
+                let r = ipc.call(p.socket_path, 1, "host.reconnect", params.finish())?
+                r.ok
+            } catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("evotop: daemon not running"); false },
+                std.Malformed { .. } => { std.sys.Stdio.eprintln("evotop: malformed daemon response"); false },
+                ipc.ProtocolError { .. } => { std.sys.Stdio.eprintln("evotop: protocol error"); false },
+            }
+            return if ok { 0u8 } else { 1u8 }
+        }
+        if cmd == "-h" || cmd == "--help" || cmd == "help" {
+            print_usage()
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("evotop: unknown command: ${cmd}")
+        print_usage()
+        1u8
+    }
+}

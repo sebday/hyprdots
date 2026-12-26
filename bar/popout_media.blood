@@ -7,7 +7,7 @@ priv fn draw_steam_popout(mut v: ui.View<Msg>, s: BarState) {
     let play_st = v.style(theme.text_style(pal.accent, theme.TYPE_SUB, true))
     let cover_frame = v.style(ui.Style {
         radius: theme.RADIUS_SM,
-        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.06)),
+        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, theme.ALPHA_SURFACE_SUBTLE)),
         clip_children: true,
     })
     let ph_ico_st = v.style(theme.icon_style(pal.muted, theme.ICON_XL))
@@ -101,7 +101,7 @@ priv fn draw_watch_popout(mut v: ui.View<Msg>, s: BarState) {
     let row_st = v.style(theme.list_row_style(pal, true))
     let thumb_st = v.style(ui.Style {
         radius: theme.RADIUS_XS,
-        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.06)),
+        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, theme.ALPHA_SURFACE_SUBTLE)),
         clip_children: true,
     })
     let ph_ico_st = v.style(theme.icon_style(pal.muted, theme.ICON_XS))
@@ -221,14 +221,6 @@ priv fn draw_now_playing_popout(mut v: ui.View<Msg>, s: BarState) {
     let pal = s.pal
     let title_st = v.style(theme.text_style(pal.fg, theme.TYPE_TERM, true))
     let sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
-    let badge_st = v.style(ui.Style {
-        pad: ui.Insets.xy(theme.SPACE_MD, theme.RADIUS_XS),
-        radius: theme.RADIUS_LG,
-        bg: .Some(pal.mantle),
-        border_w: theme.BORDER_THIN,
-        border: .Some(pal.divider),
-    })
-    let badge_txt = v.style(theme.body_style(pal, false))
     let art_frame = v.style(ui.Style {
         radius: theme.RADIUS_MD,
         bg: .Some(pal.mantle),
@@ -245,14 +237,6 @@ priv fn draw_now_playing_popout(mut v: ui.View<Msg>, s: BarState) {
     })
     let icon_big_st = v.style(theme.icon_style(pal.muted, theme.HEADER_ICON_PT))
     let icon_sm_st = v.style(theme.icon_style(pal.muted, theme.ICON_MD))
-    let track_bg_st = v.style(ui.Style {
-        radius: theme.SPACE_XXS,
-        bg: .Some(ui.Color.over_srgb(pal.bg, pal.fg, 0.14)),
-    })
-    let track_fill_st = v.style(ui.Style {
-        radius: theme.SPACE_XXS,
-        bg: .Some(pal.accent),
-    })
     let row_hover_st = v.style(theme.list_row_style(pal, true))
     let row_title_st = v.style(theme.text_style(pal.fg, theme.TYPE_SUB, true))
     let row_sub_st = v.style(theme.muted_style(pal, theme.TYPE_BODY))
@@ -268,6 +252,7 @@ priv fn draw_now_playing_popout(mut v: ui.View<Msg>, s: BarState) {
     }
     let track_meta = theme.truncate_utf8(track_meta_raw, 36u64)
     let status_lbl = if !np.connected { "Offline" } else if np.playing { "Playing" } else { "Paused" }
+    let status_tint = if !np.connected { pal.muted } else if np.playing { pal.green } else { pal.yellow }
     let frac: f32 = if np.duration_sec > 0.1 {
         let f = (np.position_sec / np.duration_sec).to_f32()
         if f < 0.0 { 0.0 } else if f > 1.0 { 1.0 } else { f }
@@ -276,7 +261,6 @@ priv fn draw_now_playing_popout(mut v: ui.View<Msg>, s: BarState) {
     }
     let avail_bar = v.width() - (theme.PANEL_PAD * 2.0) - 96.0 - theme.SPACE_LG
     let bar_w: f32 = if avail_bar > 60.0 { avail_bar } else { 60.0 }
-    let fill_w: f32 = bar_w * frac
 
     v.col("np_pop", ui.Box { w: .Fill, h: .Hug, gap: theme.SECTION_GAP }) { mut v =>
         v.row("hero", ui.Box { w: .Fill, h: .Fixed(98.0), gap: theme.SPACE_LG, align: .Center }) { mut v =>
@@ -288,22 +272,17 @@ priv fn draw_now_playing_popout(mut v: ui.View<Msg>, s: BarState) {
                 }
             }
             v.col("meta", ui.Box { w: .Fill, h: .Fill, gap: theme.SPACE_SM, justify: .SpaceBetween }) { mut v =>
-                v.col("top", ui.Box { w: .Fill, h: .Hug, gap: theme.RADIUS_XS }) { mut v =>
+                v.col("top", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_3 }) { mut v =>
                     v.row("tr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: theme.CARD_GAP }) { mut v =>
                         v.text("tt", track_title, title_st)
-                        v.row("st", ui.Box { style: badge_st, w: .Hug, h: .Hug }) { mut v =>
+                        v.row("st", ui.Box { w: .Hug, h: .Hug }) { mut v =>
                             v.on_click(Msg.TogglePlayer)
-                            v.text("sl", status_lbl, badge_txt)
+                            theme.pill<Msg>(mut v, "sp", status_lbl, status_tint, false, pal)
                         }
                     }
                     v.text("sub", track_meta, sub_st)
                 }
-                v.stack("prog", ui.Box { w: .Fill, h: .Fixed(theme.SPACE_XS) }) { mut v =>
-                    v.rect("pbg", ui.Box { style: track_bg_st, w: .Fill, h: .Fixed(theme.SPACE_XS) })
-                    if fill_w > 1.0 {
-                        v.rect("pfg", ui.Box { style: track_fill_st, w: .Fixed(fill_w), h: .Fixed(theme.SPACE_XS) })
-                    }
-                }
+                theme.progress_bar<Msg>(mut v, "prog", frac, bar_w, theme.SPACE_XS, pal.accent, pal)
                 v.row("ctl", ui.Box { w: .Fill, h: .Hug, gap: theme.SPACE_LG, justify: .Center, align: .Center }) { mut v =>
                     theme.icon_btn<Msg>(mut v, "prev", "󰒮", theme.ICON_BTN_LG, theme.ICON_MD, pal.fg, pal.bg, Msg.PlaybackPrev)
                     theme.icon_btn<Msg>(mut v, "play", if np.playing { "󰏤" } else { "󰐊" }, theme.ICON_BTN_LG, theme.ICON_LG, pal.fg, pal.bg, Msg.TogglePlayback)
